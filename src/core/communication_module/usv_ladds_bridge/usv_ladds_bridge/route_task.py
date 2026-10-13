@@ -28,6 +28,18 @@ class RouteWaypoint:
     speed_mps: float
 
 
+# 0212 矢量靠离泊的泊位：operation 为 BERTH（靠泊）或 UNBERTH（离泊）；x/y 为靠好时船心的 ENU 坐标（米），
+# yaw 为靠好时的艏向（ROS yaw，弧度）。泊前点/离泊点仍放在 RouteTask.points[0]。
+@dataclass(frozen=True)
+class BerthTarget:
+    """Berthed pose of a 0212 task executed by vector translation."""
+
+    operation: str
+    x: float
+    y: float
+    yaw: float
+
+
 @dataclass(frozen=True)
 class RouteTask:
     """One immutable, ordered route received in a single 0211 packet."""
@@ -42,6 +54,8 @@ class RouteTask:
     warnings: Tuple[str, ...] = ()
     protocol: str = "0211"
     task_finish: int = 1
+    # 只有带泊位中心和泊位艏向的 0212 才有值，此时走决策的靠离泊服务而不是航路服务。
+    berth: Optional[BerthTarget] = None
 
     @property
     def guard_on_arrival(self) -> bool:

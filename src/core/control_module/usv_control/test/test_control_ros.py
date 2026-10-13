@@ -776,3 +776,184 @@ def test_fixed_propeller_vessel_has_no_angle_topics():
         assert h.control.angle_pubs == []
         names = [name for name, _ in h.control.get_topic_names_and_types()]
         assert not any(name.endswith('_thrust_angle') for name in names)
+
+
+# ---- 矢量平移（motion_mode: TRANSLATE，靠离泊） ----
+
+TRANSLATION = 'usv_simulation.controller.translation_controller.'
+# 测试里艇不会动：到位驻留时间缩短，参考点加速度放大，其余沿用控制器默认值。
+TRANSLATING_VESSEL = (*AZIMUTH_VESSEL, '-p', TRANSLATION + 'settle_time:=0.2',
+                      '-p', TRANSLATION + 'acceleration:=1.0')
+
+
+# 平移参考：goal 为终点和保持艏向，折线放在 route_x/route_y，没有轨迹点。
+def translate_reference(h, path=((0., 3.),), heading=0., task=1, goal=None):
+    goal = path[-1] if goal is None else goal
+    message = h.reference(task=task, goal=goal, points=False)
+    message.motion_mode = 'TRANSLATE'
+    message.goal.theta = heading
+    message.route_x, message.route_y = [float(p[0]) for p in path], [float(p[1]) for p in path]
+    return message
+
+
+# 目标在正左舷：只出横向力。两台全回转桨外八约 23.4 度（atan(1.027 / 2.374)），左桨倒推、右桨正推，合成向左舷的力。
+def test_translate_pure_sway_vectors_both_azimuth_thrusters():
+    with control_harness(extra_args=TRANSLATING_VESSEL) as h:
+        h.ready()
+        # 先让控制拍跑起来：仿真时钟从 0 跳到 10 秒后的第一拍 dt 过大，筛查会拒绝，那不是这里要看的。
+        for _ in range(6):
+            h.step()
+        h.send_reference(translate_reference(h))
+        h.until(lambda: h.reports and h.reports[-1].state == 'TRANSLATING' and h.reports[-1].lateral > 0
+                and h.vector and h.vector[-1].mode == 1, reference=False)
+        report, setpoint = h.reports[-1], h.vector[-1]
+        assert report.reason == 'MOVE' and not report.task_finished
+        assert report.left == pytest.approx(0., abs=1e-9) and report.right == pytest.approx(0., abs=1e-9)
+        angle = math.atan(1.027 / 2.374)
+        assert setpoint.left_angle == pytest.approx(-angle, abs=1e-6)
+        assert setpoint.right_angle == pytest.approx(angle, abs=1e-6)
+        assert setpoint.left_rpm < 0 < setpoint.right_rpm
+        assert h.control.counters['thruster_output_errors'] == 0
+        assert h.control.counters['motion_safety_blocks'] == 0
+
+
+# 艇已在终点且静止：驻留期满后报完成、推力归零、任务关闭；同一任务迟到的参考不能再把它启动。
+def test_translate_finishes_with_zero_thrust_and_closes_the_task():
+    with control_harness(extra_args=TRANSLATING_VESSEL) as h:
+        h.ready()
+        h.send_reference(translate_reference(h, path=((0., 0.),)))
+        h.until(lambda: h.reports and h.reports[-1].task_finished, reference=False)
+        report = h.reports[-1]
+        assert report.state == 'GOAL_REACHED'
+        assert report.left == report.right == report.lateral == 0.
+        assert h.control.motion_mode == 'NAVIGATE' and h.control._translation is None
+        h.send_reference(translate_reference(h, path=((0., 3.),)))
+        for _ in range(4):
+            h.step()
+        assert h.control.counters['closed_task_references'] == 1
+        assert h.reports[-1].state == 'GOAL_REACHED' and h.reports[-1].lateral == 0.
+
+
+# 艏向没对准时先原地转（ALIGN），这一阶段不向终点平移。
+def test_translate_aligns_heading_before_moving():
+    with control_harness(extra_args=TRANSLATING_VESSEL) as h:
+        h.ready()
+        h.send_reference(translate_reference(h, heading=.5))
+        h.until(lambda: h.reports and h.reports[-1].state == 'TRANSLATING'
+                and h.reports[-1].right > h.reports[-1].left, reference=False)
+        assert h.reports[-1].reason == 'ALIGN'
+        assert h.control.translation_controller._distance == 0.
+
+
+# 没有横向力的船模（Otter）不接受平移参考。
+def test_translate_is_rejected_for_a_vessel_without_lateral_force():
+    with control_harness() as h:
+        h.ready()
+        h.send_reference(translate_reference(h))
+        h.until(lambda: h.reports and h.reports[-1].state == 'INVALID_REFERENCE')
+        assert 'lateral force' in h.reports[-1].reason
+        assert h.reports[-1].left == h.reports[-1].right == h.reports[-1].lateral == 0.
+
+
+# 折线缺失、两数组不等长、点数过多、末点不是 goal、超长、艏向非有限、坐标系不对：整条参考无效，输出为零。
+@pytest.mark.parametrize('case', ['empty', 'ragged', 'too_many', 'end', 'long', 'heading', 'frame'])
+def test_malformed_translate_reference_is_rejected(case):
+    with control_harness(extra_args=TRANSLATING_VESSEL) as h:
+        h.ready()
+        message = translate_reference(h)
+        if case == 'empty':
+            message.route_x, message.route_y = [], []
+        elif case == 'ragged':
+            message.route_y = [3., 4.]
+        elif case == 'too_many':
+            message.route_x, message.route_y = [0.] * 17, [3. * i / 16 for i in range(17)]
+        elif case == 'end':
+            message.goal.y = 2.
+        elif case == 'long':
+            message.route_x, message.route_y, message.goal.y = [0., 0.], [0., 40.], 40.
+        elif case == 'heading':
+            message.goal.theta = math.nan
+        else:
+            message.header.frame_id = 'elsewhere/map'
+        h.send_reference(message)
+        h.until(lambda: h.reports and h.reports[-1].state == 'INVALID_REFERENCE')
+        assert h.reports[-1].left == h.reports[-1].right == h.reports[-1].lateral == 0.
+        assert h.control._translation is None and h.control.counters['invalid_references'] == 1
+
+
+# 单点目标离艇太远：折线本身不超长，要等控制器以当时船位为入口连上折线才发现，报控制错误并保持零推力。
+def test_translate_to_a_far_single_target_is_refused_by_the_controller():
+    with control_harness(extra_args=TRANSLATING_VESSEL) as h:
+        h.ready()
+        h.send_reference(translate_reference(h, path=((0., 40.),)))
+        h.until(lambda: h.reports and h.reports[-1].state == 'CONTROL_ERROR')
+        assert 'max_path_length' in h.reports[-1].reason
+        assert h.reports[-1].left == h.reports[-1].right == h.reports[-1].lateral == 0.
+        assert not h.reports[-1].task_finished
+
+
+# 首个参考锁存目标：同一任务后续的平移参考只续租，不能挪终点；同一任务也不能改回普通导航。
+def test_translate_target_is_latched_for_the_task():
+    with control_harness(extra_args=TRANSLATING_VESSEL) as h:
+        h.ready()
+        h.send_reference(translate_reference(h))
+        h.until(lambda: h.reports and h.reports[-1].state == 'TRANSLATING' and h.reports[-1].lateral > 0)
+        moved = translate_reference(h, path=((0., -3.),))
+        h.send_reference(moved)
+        h.until(lambda: h.reports and h.reports[-1].reference_sequence == moved.sequence)
+        assert h.control._translation.path == ((0., 3.),) and h.control.goal == (0., 3., 0.)
+        assert h.reports[-1].state == 'TRANSLATING' and h.reports[-1].lateral > 0
+        h.send_reference(h.reference())
+        h.until(lambda: h.reports and h.reports[-1].state == 'INVALID_REFERENCE')
+        assert 'new task' in h.reports[-1].reason
+        assert h.reports[-1].left == h.reports[-1].right == h.reports[-1].lateral == 0.
+        # 新任务可以正常导航。
+        h.send_reference(h.reference(task=2))
+        h.until(lambda: h.reports and h.reports[-1].state == 'NAVIGATING')
+
+
+# 平移靠决策续租：参考停发超过 trajectory_timeout 后停推等待，恢复续租后继续平移。
+def test_translate_lease_expires_without_refresh_and_resumes():
+    with control_harness(extra_args=TRANSLATING_VESSEL) as h:
+        h.ready()
+        h.send_reference(translate_reference(h))
+        h.until(lambda: h.reports and h.reports[-1].state == 'TRANSLATING' and h.reports[-1].lateral > 0)
+        h.until(lambda: h.reports and h.reports[-1].state == 'WAITING_REFERENCE')
+        assert h.reports[-1].left == h.reports[-1].right == h.reports[-1].lateral == 0.
+        assert h.reports[-1].reason == ''
+        assert not h.reports[-1].task_finished and h.control._translation is not None
+        h.send_reference(translate_reference(h))
+        h.until(lambda: h.reports and h.reports[-1].state == 'TRANSLATING' and h.reports[-1].lateral > 0)
+
+
+# 平移输出同样过滑行尾迹筛查：艇带着前进速度、停止距离内有障碍时，换成制动或停推，状态名带 TRANSLATE 前缀。
+def test_translate_output_is_screened_against_the_stopping_tail():
+    with control_harness(extra_args=TRANSLATING_VESSEL) as h:
+        h.speed = .2
+        # x=1.25 m is outside the measured hull, but inside its stopping sweep.
+        h.blocked_cells = [(45, 40)]
+        h.ready()
+        h.send_reference(translate_reference(h))
+        screened = ('TRANSLATE_BRAKING', 'TRANSLATE_BLOCKED')
+        h.until(lambda: any(report.state in screened for report in h.reports))
+        for report in h.reports:
+            assert not report.task_finished
+            if report.state == 'TRANSLATE_BLOCKED':
+                assert report.left == report.right == report.lateral == 0.
+            if report.state == 'TRANSLATE_BRAKING':
+                # 制动候选不用侧推。
+                assert report.lateral == 0.
+        assert h.control.counters['motion_safety_blocks'] >= int(
+            any(report.state == 'TRANSLATE_BLOCKED' for report in h.reports))
+
+
+# 主动制动可以打断平移（0331）：平移目标清除，转入制动。
+def test_brake_preempts_translation_with_a_new_task():
+    with control_harness(extra_args=TRANSLATING_VESSEL) as h:
+        h.ready()
+        h.send_reference(translate_reference(h))
+        h.until(lambda: h.reports and h.reports[-1].state == 'TRANSLATING' and h.reports[-1].lateral > 0)
+        h.speed = .3
+        h.send_reference(motion_reference(h, 'BRAKE', task=2))
+        h.until(lambda: h.reports and h.reports[-1].state == 'BRAKING', reference='BRAKE')
+        assert h.control._translation is None and h.reports[-1].lateral == 0.

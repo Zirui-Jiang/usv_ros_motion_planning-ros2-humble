@@ -7,6 +7,7 @@ import pytest
 from common.models import USVModel
 from controller.lateral_thrust import LateralThrust
 from controller.thruster_output import ThrusterOutput
+from controller.translation_controller import TranslationController
 from usv_navigation.configuration import (
     C, HOT_PARAMETERS, load_project_parameters, resolve_parameters, section, validate_update)
 
@@ -84,3 +85,55 @@ def test_lateral_controller_parameters_are_not_hot():
         validate_update(values, {LATERAL + "k_p_lateral": 80.0})
     with pytest.raises(ValueError, match="Restart required"):
         validate_update(values, {LATERAL + "enabled": False})
+
+
+TRANSLATION = C + "translation_controller."
+
+
+# 矢量平移控制器参数：WAM-V 项目 YAML 给出船型专用值并通过推力包络校验；Otter 不写这一段，落到控制器自带默认值。
+def test_translation_controller_parameters_resolve_per_vessel():
+    wamv = project_parameters("wamv")
+    model = USVModel.from_mapping(section(wamv, "dynamics."))
+    controller = TranslationController(model, section(wamv, TRANSLATION))
+    assert controller.lateral is not None
+    assert (wamv[TRANSLATION + "translate_speed"], wamv[TRANSLATION + "approach_speed"]) == (0.3, 0.1)
+    assert (wamv[TRANSLATION + "position_tolerance"], wamv[TRANSLATION + "heading_tolerance_deg"]) == (0.1, 2.0)
+    assert wamv["navigation.translation_start_tolerance"] == 1.0
+    otter = project_parameters("otter")
+    assert section(otter, TRANSLATION) == TranslationController.DEFAULTS
+    # 没有横向力的船模只校验配置，不建横向环。
+    assert TranslationController(USVModel.from_mapping(section(otter, "dynamics.")),
+                                 section(otter, TRANSLATION)).lateral is None
+
+
+@pytest.mark.parametrize("overrides, message", [
+    # 横向力限幅超过船模的横向力基准。
+    ({TRANSLATION + "lateral_force_max": 250.0}, "stay within"),
+    # 三个限幅合起来超过单台全回转桨的最大推力。
+    ({TRANSLATION + "force_max": 200.0, TRANSLATION + "force_min": -200.0,
+      TRANSLATION + "command_limit": 1.0}, "one azimuth thruster"),
+    ({TRANSLATION + "translate_speed": 3.0}, "velocity_max"),
+    ({TRANSLATION + "position_tolerance": 0.0}, "must be positive"),
+    ({"navigation.translation_start_tolerance": 0.0}, "must be positive"),
+])
+def test_inconsistent_translation_settings_are_rejected(overrides, message):
+    values = project_parameters("wamv")
+    with pytest.raises(ValueError, match=message):
+        resolve_parameters({**values, **overrides})
+
+
+# 控制频率改成别的值时不必跟着改平移控制器的 sample_time：它只是默认步长，实际步长取观测时间戳之差。
+def test_translation_controller_does_not_pin_the_control_frequency():
+    values = project_parameters("wamv")
+    station = C + "station_adrc_controller."
+    adjusted = resolve_parameters({**values, C + "control_frequency": 20.0, station + "sample_time": 0.05,
+                                   C + "adrc_controller.sample_time": 0.05})
+    assert adjusted[TRANSLATION + "sample_time"] == 0.1
+
+
+# 平移控制器参数不是热参数，在线修改要求重启。
+def test_translation_controller_parameters_are_not_hot():
+    assert not any(key.startswith(TRANSLATION) for key in HOT_PARAMETERS)
+    assert "navigation.translation_start_tolerance" not in HOT_PARAMETERS
+    with pytest.raises(ValueError, match="Restart required"):
+        validate_update(project_parameters("wamv"), {TRANSLATION + "translate_speed": 0.2})

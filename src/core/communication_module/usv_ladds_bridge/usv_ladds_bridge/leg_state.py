@@ -191,7 +191,8 @@ class LegBook:
             record.arrival_confirmed = True
             self.active = None
             return record
-        if state in {'CANCELLED', 'MODULE_RESTART', 'CLOCK_RESET', 'SHUTDOWN', 'INVALID_GOAL', 'STOPPING', 'STOPPED'}:
+        if state in {'CANCELLED', 'MODULE_RESTART', 'CLOCK_RESET', 'SHUTDOWN', 'INVALID_GOAL', 'STOPPING', 'STOPPED',
+                     'BERTH_FAILED'}:
             record.state, record.reason = 'ABORTED', str(state)
             self.active = None
         elif state == 'GUARDING':

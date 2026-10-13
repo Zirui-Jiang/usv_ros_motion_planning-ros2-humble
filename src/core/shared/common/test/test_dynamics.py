@@ -166,3 +166,46 @@ def test_all_braking_candidates_remain_rejected_for_an_occupied_current_hull():
                    for command in commands)
     invalid = module.braking_candidates(VesselState(u=math.nan), USVModel())
     assert all(command.status == AlgorithmStatus.INVALID_INPUT for command in invalid)
+
+
+# 能产生横向力的船模（两台全回转桨的 WAM-V）：侧推命令乘横向力基准进入横向动力学，阶跃响应匹配一阶解析解。
+LATERAL_VESSEL = USVModel(name="wamv", type="Azimuth", max_force=250., max_lateral_force=200., mass=250.,
+                          i_z=500., D=1.027, thruster_x=-2.374, x_dot_u=0., y_dot_v=0., n_dot_r=0.,
+                          x_u=-100., y_v=-100., n_r=-800.)
+
+
+def test_lateral_thrust_drives_sway_of_a_lateral_capable_vessel():
+    module = dynamics()
+    # 0.25 × 200 N = 50 N 向左舷；阻尼 100 N·s/m、质量 250 kg。
+    state = module.step_dynamics(VesselState(), ControlCommand(lateral=.25), LATERAL_VESSEL, 1.)
+    assert state.v == pytest.approx(.5 * (1 - math.exp(-.4)), abs=1e-6)
+    assert state.y > 0 and abs(state.x) < 1e-9 and abs(state.psi) < 1e-9 and abs(state.u) < 1e-9
+    # 艏向朝北时左舷是 -x 方向。
+    north = module.step_dynamics(VesselState(psi=math.pi / 2), ControlCommand(lateral=.25), LATERAL_VESSEL, 1.)
+    assert north.x == pytest.approx(-state.y, abs=1e-9) and abs(north.y) < 1e-9
+
+
+# 带侧推的命令先执行一拍，之后的制动尾迹不用侧推，横向速度靠船体阻尼衰减到停；尾迹扫到障碍时照样拒绝。
+def test_stopping_tail_of_a_lateral_command_decays_by_hull_damping():
+    module = dynamics()
+    state = VesselState(v=.1)
+    path, stopped = module.predict_control_path(state, ControlCommand(lateral=.3), LATERAL_VESSEL, .1)
+    assert stopped
+    # 自由衰减的滑行距离约 (v - 0.02) × m / d = 0.2 米；这一拍 60 N 的侧推还让它多走几厘米。
+    assert .3 > path[-1, 1] > (.1 - .02) * 2.5
+    assert abs(path[-1, 0]) < 1e-6 and abs(path[-1, 2]) < 1e-6
+    clear = dict(length=5.7, width=2.5)
+    assert module.clear_control(state, ControlCommand(lateral=.3), grid_at_obstacle(), LATERAL_VESSEL, .1, **clear)
+    # 船宽一半 1.25 米加余量 0.1 米，再加约 0.2 米滑行：左舷 1.5 米处的障碍会被扫到。
+    assert not module.clear_control(state, ControlCommand(lateral=.3), grid_at_obstacle(0, 1.5),
+                                    LATERAL_VESSEL, .1, **clear)
+    assert module.clear_control(VesselState(), ControlCommand(), grid_at_obstacle(0, 1.5), LATERAL_VESSEL, .1, **clear)
+
+
+# 没有横向力的船模（Otter）仍然拒绝侧推输入。
+def test_vessel_without_lateral_force_still_rejects_lateral_commands():
+    module = dynamics()
+    for call in (lambda: module.step_dynamics(VesselState(), ControlCommand(lateral=.1), USVModel(), .1),
+                 lambda: module.predict_control_path(VesselState(), ControlCommand(lateral=.1), USVModel(), .1)):
+        with pytest.raises(ValueError):
+            call()

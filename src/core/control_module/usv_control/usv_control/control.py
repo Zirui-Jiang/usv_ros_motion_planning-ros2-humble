@@ -1,9 +1,10 @@
-# 导航/主动制动/终点微控共用 ROS 节点和唯一推进输出，任务切换不启动第二个桨命令发布源。
-"""Navigation, active braking and holding through the sole propulsion adapter.
+# 导航/主动制动/终点微控/矢量平移共用 ROS 节点和唯一推进输出，任务切换不启动第二个桨命令发布源。
+"""Navigation, active braking, holding and translation through the sole propulsion adapter.
 
 Planning and reference collision checks belong to the decision process. This
 node retains the original per-tick measured-hull check and controller lifecycle.
-Braking/holding additionally screen every output and its predicted stopping tail.
+Braking/holding/translation additionally screen every output and its predicted
+stopping tail.
 """
 from dataclasses import replace
 import json
@@ -21,6 +22,7 @@ from controller.active_braking_controller import ActiveBrakingController
 from controller.controller_factory import create_controller
 from controller.station_keeping_controller import StationKeepingController
 from controller.thruster_output import ThrusterOutput, ThrusterSetpoint
+from controller.translation_controller import TranslationController, TranslationTarget
 from usv_navigation.configuration import C, DEFAULTS, HOT_PARAMETERS, resolve_parameters, section, validate_update
 from usv_navigation.protocol import trajectory_from_message
 from usv_navigation.state_rules import fresh, readiness
@@ -31,6 +33,12 @@ from usv_navigation.node_runner import run_node
 # A repeated /clock sample is normal when Gazebo runs below real time. Only a
 # sustained wall-time stall counts as a pause; checked on every steady timer tick.
 CLOCK_STALL_TIMEOUT = 0.5
+# 平移折线最多允许的点数：靠离泊只有泊前点和泊位点，留有余量。
+TRANSLATION_PATH_LIMIT = 16
+# 制动、值守、平移三种模式正常执行时的状态名，以及安全筛查换成制动、完全受阻时的状态名。
+MOTION_STATES = {'BRAKE': ('BRAKING', 'BRAKING', 'BRAKE_BLOCKED'),
+                 'HOLD': ('GUARDING', 'GUARD_BRAKING', 'GUARD_BLOCKED'),
+                 'TRANSLATE': ('TRANSLATING', 'TRANSLATE_BRAKING', 'TRANSLATE_BLOCKED')}
 
 
 # 会话号区分进程重启，任务号区分目标，序号拒绝旧参考；控制循环独立于规划进程运行。
@@ -45,6 +53,10 @@ class ControlNode(NavigationInputs):
         self.brake_controller = ActiveBrakingController(self.model)
         self.station_controller = StationKeepingController(
             self.model, section(self.config, C + 'station_adrc_controller.'))
+        # 矢量平移（靠离泊）控制器；没有横向力的船模也能构造，收到 TRANSLATE 参考时再拒绝。
+        self.translation_controller = TranslationController(
+            self.model, section(self.config, C + 'translation_controller.'))
+        self._translation = None
         self.motion_mode = 'NAVIGATE'
         self.guard_on_arrival = False
         self.guard_heading = None
@@ -89,7 +101,8 @@ class ControlNode(NavigationInputs):
         self.controller.reset()
         self.brake_controller.reset()
         self.station_controller.reset()
-        self.motion_mode, self._hold_target = 'NAVIGATE', None
+        self.translation_controller.reset()
+        self.motion_mode, self._hold_target, self._translation = 'NAVIGATE', None, None
         self.guard_on_arrival, self.guard_heading = False, None
         self.mode, self.reason = mode, reason
         self.reference_state, self.reference_reason = mode, reason
@@ -140,7 +153,8 @@ class ControlNode(NavigationInputs):
             self.controller.reset()
             self.brake_controller.reset()
             self.station_controller.reset()
-            self.motion_mode, self._hold_target = 'NAVIGATE', None
+            self.translation_controller.reset()
+            self.motion_mode, self._hold_target, self._translation = 'NAVIGATE', None, None
             self.guard_on_arrival, self.guard_heading = False, None
             self.goal = self.trajectory = None
             self.task_finished = self.clock_reset = False
@@ -161,6 +175,8 @@ class ControlNode(NavigationInputs):
             self.controller.on_control_hold()
             self.brake_controller.reset()
             self.station_controller.reset()
+            self.translation_controller.reset()
+            self._translation = None
             self._publish_command(ControlCommand())
             self._publish_report()
             return
@@ -174,7 +190,7 @@ class ControlNode(NavigationInputs):
             return
         try:
             motion_mode = getattr(message, 'motion_mode', '') or 'NAVIGATE'
-            if motion_mode not in ('NAVIGATE', 'BRAKE', 'HOLD'):
+            if motion_mode not in ('NAVIGATE', 'BRAKE', 'HOLD', 'TRANSLATE'):
                 raise ValueError('Unknown motion mode')
             heading_enabled = getattr(message, 'guard_heading_enabled', False)
             guard_heading = float(message.guard_heading) if heading_enabled else None
@@ -192,7 +208,7 @@ class ControlNode(NavigationInputs):
                 entering_brake = self.motion_mode != 'BRAKE'
                 self.goal = self.trajectory = None
                 self.motion_mode, self._motion_stamp = 'BRAKE', stamp
-                self._hold_target = None
+                self._hold_target = self._translation = None
                 # A lease refresh does not imply that the input/safety gates
                 # passed. Preserve the last control tick's actual result.
                 if entering_brake:
@@ -204,6 +220,9 @@ class ControlNode(NavigationInputs):
             goal = (float(message.goal.x), float(message.goal.y), float(message.goal.theta))
             if not all(math.isfinite(value) for value in goal):
                 raise ValueError('Navigation goal is nonfinite')
+            if motion_mode == 'TRANSLATE' or self._translation is not None:
+                self._accept_translation(message, goal, stamp, motion_mode)
+                return
             trajectory = trajectory_from_message(message)
             if trajectory is not None and trajectory.frame_id != self.frame:
                 raise ValueError('Navigation reference frame differs from control map frame')
@@ -233,7 +252,50 @@ class ControlNode(NavigationInputs):
             self.controller.on_control_hold()
             self.brake_controller.reset()
             self.station_controller.reset()
+            self.translation_controller.reset()
+            self._translation = None
             self._publish_command(ControlCommand())
+        self._publish_report()
+
+    # 矢量平移参考：首个参考锁存折线和艏向，同一任务的后续参考只续租；想换目标或换模式必须换任务。
+    def _accept_translation(self, message, goal, stamp, motion_mode):
+        """Latch a TRANSLATE target once per task; later references renew the lease.
+
+        ``goal`` is (x, y, heading to hold); the polyline comes from
+        ``route_x/route_y`` because a reference without trajectory points carries
+        no ``Trajectory``. Raises ValueError for an unusable reference.
+        """
+        if self._translation is not None:
+            if motion_mode != 'TRANSLATE':
+                raise ValueError('A translation task cannot change motion mode without a new task')
+            self._motion_stamp = stamp
+            self._publish_report()
+            return
+        if self.goal is not None or self._hold_target is not None:
+            raise ValueError('Translation must start as a new task')
+        if not self.model.max_lateral_force > 0:
+            raise ValueError('Translation needs a vessel that can produce lateral force')
+        xs, ys = list(message.route_x), list(message.route_y)
+        if len(xs) != len(ys) or not 1 <= len(xs) <= TRANSLATION_PATH_LIMIT:
+            raise ValueError(f'Translation path needs 1 to {TRANSLATION_PATH_LIMIT} points')
+        path = tuple((float(x), float(y)) for x, y in zip(xs, ys))
+        if not all(math.isfinite(value) for point in path for value in point):
+            raise ValueError('Translation path is nonfinite')
+        if math.hypot(path[-1][0] - goal[0], path[-1][1] - goal[1]) > 1e-6:
+            raise ValueError('Translation path must end at the goal')
+        length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:]))
+        if length > self.config[C + 'translation_controller.max_path_length']:
+            raise ValueError('Translation path is longer than max_path_length')
+        self.goal, self.trajectory = goal, None
+        self._translation = TranslationTarget(path, goal[2])
+        self.motion_mode, self._motion_stamp = 'TRANSLATE', stamp
+        self.guard_on_arrival, self.guard_heading = False, None
+        self.controller.reset()
+        self.station_controller.reset()
+        self.translation_controller.reset()
+        # 变化率限幅从实际已发布的命令起算。
+        self.translation_controller.observe_command(self.last_published_command)
+        self.mode, self.reason = 'TRANSLATING', 'Awaiting a valid translation control tick'
         self._publish_report()
 
     def _start_guarding(self):
@@ -268,12 +330,13 @@ class ControlNode(NavigationInputs):
         probe = ControlCommand() if command.status == AlgorithmStatus.GOAL_REACHED else command
         if self._clear_motion(probe, dt):
             return command, True
+        _, braking, blocked = MOTION_STATES.get(self.motion_mode, MOTION_STATES['BRAKE'])
         for alternative in reversed(braking_candidates(self.state, self.model)):
             if self._clear_motion(alternative, dt):
-                self.mode = 'GUARD_BRAKING' if self.motion_mode == 'HOLD' else 'BRAKING'
+                self.mode = braking
                 self.reason = 'Requested motion unsafe; screened braking replacement'
                 return alternative, True
-        self.mode = 'GUARD_BLOCKED' if self.motion_mode == 'HOLD' else 'BRAKE_BLOCKED'
+        self.mode = blocked
         self.reason = 'No command passes full-hull execution and stopping-tail check'
         self.counters['motion_safety_blocks'] += 1
         return ControlCommand(), False
@@ -282,6 +345,10 @@ class ControlNode(NavigationInputs):
         if self.motion_mode == 'BRAKE':
             self.mode, self.reason = 'BRAKING', ''
             command = self.brake_controller.compute(self.state, dt)
+        elif self.motion_mode == 'TRANSLATE':
+            command = self.translation_controller.compute(self.state, self._translation, dt)
+            # 阶段名（ALIGN / MOVE / SETTLE）随状态报出，便于观察平移进行到哪一步。
+            self.mode, self.reason = 'TRANSLATING', command.message
         else:
             self.mode, self.reason = 'GUARDING', ''
             command = self.station_controller.compute(self.state, self._hold_target, dt)
@@ -361,7 +428,7 @@ class ControlNode(NavigationInputs):
             elif not self.peers_ready('decision', 'perception'):
                 self.mode, self.reason = 'WAITING_MODULES', 'Waiting for fresh decision and perception heartbeats'
             elif self.goal is not None or self.motion_mode == 'BRAKE':
-                special = self.motion_mode in ('BRAKE', 'HOLD')
+                special = self.motion_mode in MOTION_STATES
                 ready = self._motion_ready(now) if special else readiness(
                     now, self.state, self.grid, self.trajectory, self.config)
                 # 即使参考尚未到来，也检查最新实测船体；碰撞撤销参考但不将任务标为完成。
@@ -397,14 +464,18 @@ class ControlNode(NavigationInputs):
                     if wall_now - self.last_clock_progress_wall < CLOCK_STALL_TIMEOUT:
                         # 等待下一条 /clock：保留已发布命令，不重复计算/积分。
                         # 就绪、碰撞和对端检查仍在前面执行，取消/无效参考也会立即归零。
-                        self.mode, self.reason = ('BRAKING' if self.motion_mode == 'BRAKE' else
-                                                 'GUARDING' if self.motion_mode == 'HOLD' else 'NAVIGATING'), ''
+                        self.mode = MOTION_STATES.get(self.motion_mode, ('NAVIGATING',))[0]
+                        # 平移时 reason 里是阶段名；仿真慢于实时的时候这种拍很多，沿用当前阶段，状态里不来回闪。
+                        self.reason = ((self.translation_controller.phase or '')
+                                       if self.motion_mode == 'TRANSLATE' else '')
                         command = self.last_published_command
                         tracking = True
                         if special:
-                            # 制动/值守不用侧推：沿用的上一拍命令若来自导航，先去掉侧推分量再做尾迹检查。
+                            # 制动/值守不用侧推：沿用的上一拍命令若来自导航，先去掉侧推分量再做尾迹检查。平移保留侧推。
+                            if self.motion_mode != 'TRANSLATE':
+                                command = replace(command, lateral=0.)
                             command, tracking = self._screen_motion(
-                                replace(command, lateral=0.), 1. / self.config[C + 'control_frequency'])
+                                command, 1. / self.config[C + 'control_frequency'])
                     else:
                         self.mode, self.reason = 'SIMULATION_PAUSED', 'Simulation clock stalled for at least 0.5 wall seconds'
                 else:
@@ -412,6 +483,9 @@ class ControlNode(NavigationInputs):
                             and self.reference_state not in ('NAVIGATING', 'SETTLING')):
                         self.mode, self.reason = self.reference_state or ready, self.reference_reason
                     else:
+                        if self.motion_mode == 'TRANSLATE' and ready != 'CURRENT_FOOTPRINT_BLOCKED':
+                            # 平移时 reason 里是阶段名；转入等待后不再带着它。
+                            self.reason = ''
                         self.mode = ready
             else:
                 self.mode, self.reason = self.reference_state, self.reference_reason
@@ -426,8 +500,12 @@ class ControlNode(NavigationInputs):
             self.controller.on_control_hold()
             self.brake_controller.reset()
             self.station_controller.reset()
+            # 平移目标保留：恢复跟踪后以当时船位为入口，从离它最近的折线点继续。
+            self.translation_controller.reset()
         if self.motion_mode == 'HOLD':
             self.station_controller.observe_command(command)
+        elif self.motion_mode == 'TRANSLATE':
+            self.translation_controller.observe_command(command)
         elapsed = (time.perf_counter() - begun) * 1000
         if elapsed >= 1000. / self.config[C + 'control_frequency']:
             self.counters['control_overruns'] += 1

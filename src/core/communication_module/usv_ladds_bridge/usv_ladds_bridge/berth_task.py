@@ -1,4 +1,4 @@
-"""0212 靠离泊解析：本阶段只取一个导航点，当成普通单点航路。"""
+"""0212 靠离泊解析：带泊位中心和泊位艏向时按矢量平移靠离泊执行，否则只取一个导航点当成普通单点航路。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ import json
 import math
 from typing import Any
 
-from common.geodesy import GeoReference
+from common.geodesy import GeoReference, heading_to_yaw
 
-from .route_task import RouteTask, RouteWaypoint, _required_point
+from .route_task import BerthTarget, RouteTask, RouteWaypoint, _required_point
 from .single_leg import (
     KNOT_TO_METRES_PER_SECOND,
     _required,
@@ -33,13 +33,19 @@ _IGNORED_BERTH_FIELDS = (
     'guardingHeading',
     'guardingRadius',
 )
+# 决定是否按矢量平移靠离泊执行的三个字段：任一非 null 就要求三个都有效。
+_VECTOR_BERTH_FIELDS = ('berthCenterLat', 'berthCenterLon', 'berthHeading')
+# 矢量靠离泊时仍未使用的泊位描述字段，非 null 时给出警告。
+_UNUSED_VECTOR_BERTH_FIELDS = ('berthDir', 'berthLength', 'berthWidth')
 
 
-# 0212 单点靠离泊。联调报文用 outBerthLat/outBerthLon 和 berthSpeed 组成一个航路点；
-# 没有这两个坐标时，仍接受旧的 points 单点。协议原文 1 离泊、2 靠泊，联调约定 3 离泊、
-# 4 靠泊，都按普通单点航路执行。
+# 0212 靠离泊。联调报文用 outBerthLat/outBerthLon 和 berthSpeed 组成一个航路点；
+# 没有这两个坐标时，仍接受旧的 points 单点。协议原文 1 离泊、2 靠泊，联调约定 3 离泊、4 靠泊。
+# 报文另带 berthCenterLat/berthCenterLon/berthHeading 时按矢量平移靠离泊执行：outBerth 是泊前点（靠泊）或
+# 离泊点（离泊），berthCenter 是靠好时的船心，berthHeading 是靠好时的艏向（真北顺时针度）。这三个字段的含义
+# 仓库里没有协议原文，是按字段名推断的。三个都为 null 时仍按普通单点航路执行。
 def parse_berth(text: str, origin: GeoReference) -> RouteTask:
-    """Parse one 0212 waypoint as an ordinary single-point RouteTask."""
+    """Parse a 0212 task: vector berthing when the berth pose is given, else one waypoint."""
     if not isinstance(text, str):
         raise ValueError("berth task must be JSON text")
     try:
@@ -107,7 +113,8 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
     if not math.isfinite(x) or not math.isfinite(y):
         raise ValueError("cannot convert points[0] to finite ENU coordinates")
 
-    warnings = list(_unused_berth_field_warnings(content))
+    berth, berth_summary = _vector_berth(content, origin, task_type, lat_name == "outBerthLat")
+    warnings = list(_unused_berth_field_warnings(content, berth is not None))
 
     summary = {
         "point": {
@@ -120,6 +127,8 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
         "taskType": task_type,
         "travelId": travel_id,
     }
+    if berth is not None:
+        summary["berth"] = berth_summary
     canonical = json.dumps(
         summary, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
@@ -139,7 +148,47 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
         # 靠泊（taskType 2 或 4）完成回 4，离泊（1 或 3）回 3。
         task_finish=4 if task_type in (2, 4) else 3,
         warnings=tuple(warnings),
+        berth=berth,
     )
+
+
+# 取出矢量靠离泊的泊位位姿；三个字段都为 null（或缺省）时返回 (None, None)，沿用单点航路。
+def _vector_berth(content: dict[str, Any], origin: GeoReference, task_type: int, out_berth: bool):
+    """Return (BerthTarget, fingerprint summary) or (None, None) for a single-point task."""
+    # 0 度是合法艏向，这里只能按 None 判断缺省。
+    if all(content.get(name) is None for name in _VECTOR_BERTH_FIELDS):
+        return None, None
+    if not out_berth:
+        raise ValueError("berthCenterLat/berthCenterLon/berthHeading require outBerthLat/outBerthLon")
+    latitude = _require_finite_number("berthCenterLat", _required_value(content, "berthCenterLat"))
+    longitude = _require_finite_number("berthCenterLon", _required_value(content, "berthCenterLon"))
+    heading = _require_finite_number("berthHeading", _required_value(content, "berthHeading"))
+    if not -90.0 <= latitude <= 90.0:
+        raise ValueError("berthCenterLat must be in [-90, 90]")
+    if not -180.0 <= longitude <= 180.0:
+        raise ValueError("berthCenterLon must be in [-180, 180]")
+    if not 0 <= heading <= 360:
+        raise ValueError("berthHeading must be true-north clockwise degrees in [0, 360]")
+    try:
+        x, y, _ = origin.to_local(latitude, longitude)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError(f"cannot convert berthCenter to ENU: {exc}") from exc
+    if not math.isfinite(x) or not math.isfinite(y):
+        raise ValueError("cannot convert berthCenter to finite ENU coordinates")
+    target = BerthTarget(
+        operation="BERTH" if task_type in (2, 4) else "UNBERTH",
+        x=x, y=y, yaw=heading_to_yaw(heading),
+    )
+    return target, {"latitude": latitude, "longitude": longitude, "heading": heading}
+
+
+def _required_value(content: dict[str, Any], name: str):
+    value = content.get(name)
+    if value is None:
+        raise ValueError(
+            f"missing required field: {name} (vector berthing needs "
+            "berthCenterLat, berthCenterLon and berthHeading together)")
+    return value
 
 
 def _legacy_single_point(content: dict[str, Any]) -> tuple[float, float, float, int]:
@@ -173,15 +222,17 @@ def _legacy_single_point(content: dict[str, Any]) -> tuple[float, float, float, 
     return latitude, longitude, speed_knots, point_type
 
 
-def _unused_berth_field_warnings(content: dict[str, Any]) -> tuple[str, ...]:
+def _unused_berth_field_warnings(content: dict[str, Any], vector: bool = False) -> tuple[str, ...]:
     warnings = []
-    for name in _IGNORED_BERTH_FIELDS:
-        if name not in content:
+    for name in _IGNORED_BERTH_FIELDS + (_UNUSED_VECTOR_BERTH_FIELDS if vector else ()):
+        # 矢量靠离泊已经使用 berthHeading。
+        if name not in content or (vector and name == 'berthHeading'):
             continue
         value = content[name]
         if _is_absent_constraint(value):
             continue
         warnings.append(
+            f'未应用靠泊字段 {name}：本版本按泊前点、泊位中心和泊位艏向做矢量平移靠离泊' if vector else
             f'未应用靠泊字段 {name}：本版本将 0212 作为单点航路执行，不做真正靠离泊'
         )
     return tuple(warnings)

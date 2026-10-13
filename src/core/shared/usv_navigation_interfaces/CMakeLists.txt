@@ -16,6 +16,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/NavigateTo.srv"
   "srv/NavigateRoute.srv"
   "srv/StopNavigation.srv"
+  "srv/Berth.srv"
   DEPENDENCIES std_msgs geometry_msgs)
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()

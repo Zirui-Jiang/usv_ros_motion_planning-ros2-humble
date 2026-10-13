@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | `0211` | `taskType: 16`、1–255 个航点 | 正常航路；最终点到达且低速后回一次 `0052`，`taskFinish: 1` |
 | `0211` | `taskType: 80`、1–255 个航点 | 到最终点进入值守时回一次 `0052`，`taskType: 80`、`taskFinish: 2`，随后持续定点微控 |
-| `0212` | `outBerthLat`/`outBerthLon` 格式：`taskType` `1`/`3` 离泊、`2`/`4` 靠泊；旧 `points` 格式：`3` 离泊或 `4` 靠泊、`count: 1` 的单导航点 | 本阶段当普通单点航路；到点停稳后回一次 `0052`，离泊 `taskFinish: 3`、靠泊 `taskFinish: 4`，并回传本次 `taskType` |
+| `0212` | `outBerthLat`/`outBerthLon` 格式：`taskType` `1`/`3` 离泊、`2`/`4` 靠泊；旧 `points` 格式：`3` 离泊或 `4` 靠泊、`count: 1` 的单导航点 | `berthCenterLat`/`berthCenterLon`/`berthHeading` 都为 null 时当普通单点航路；三项都有值（只限 `outBerth` 格式）时按矢量平移靠离泊执行。两种方式都在停稳后回一次 `0052`，离泊 `taskFinish: 3`、靠泊 `taskFinish: 4`，并回传本次 `taskType` |
 | `0331` | `{}` 或 `{"head":{},"content":{}}` | 立即打断航路/值守/0212，主动刹停；停稳后零输出，不保持原地 |
 
 0331 不要求经纬度、艏向或时长。为兼容旧工具，旧 `longitude`、`latitude`、
@@ -74,7 +74,10 @@
 `null`。恢复普通航路时改为类型 16，并将值守参数置空。每次收到合法 0211 都是
 新执行；不要使用工具的定时循环发送。
 
-需要靠离泊（本阶段当单点航路）时，在另一个 **DDS 主题 `0212`** 发送一次，报文见
+需要靠离泊时，在另一个 **DDS 主题 `0212`** 发送一次。带 `berthCenterLat`、`berthCenterLon`、`berthHeading` 的报文按矢量平移靠离泊执行：
+`outBerth` 是泊前点（靠泊）或离泊点（离泊），`berthCenter` 是靠好时的船心，`berthHeading` 是靠好时的艏向（真北顺时针度）；
+这需要能出横向力的船（WAM-V），Otter 会拒收。字段含义、流程和限制见 [`docs/wamv-berthing.md`](../../../../docs/wamv-berthing.md)。
+这三项都为 null 时仍当单点航路，报文见
 [`docs/examples/ladds-0212-single-waypoint.json`](../../../../docs/examples/ladds-0212-single-waypoint.json)。
 该示例是旧 `points` 格式，`taskType` 只能是 `3`（离泊）或 `4`（靠泊）；协议原文的
 `outBerthLat`/`outBerthLon`/`berthSpeed` 格式还接受 `1`（离泊）、`2`（靠泊）。到点停稳后回

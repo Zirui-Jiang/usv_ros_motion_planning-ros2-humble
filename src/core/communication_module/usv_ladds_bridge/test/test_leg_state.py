@@ -328,3 +328,15 @@ def test_new_planner_acceptance_before_its_status_preserves_completion_correlati
     assert record.planner_session == 'planner-b'
     assert record.task_id == 1
     assert book.observe(status(record, state='GOAL_REACHED', task=1, session='planner-b')) is record
+
+
+# 靠泊平移前的检查没通过时决策报 BERTH_FAILED：这次执行中止，不产生到达回报。
+def test_berth_failure_aborts_the_execution_without_feedback():
+    book = LegBook()
+    _, record = book.receive(leg())
+    book.acknowledge(record.request_id, True, 'planner-a', 7, '')
+    assert book.observe(status(record, state='TRANSLATING')) is None
+    assert record.state == 'ACTIVE' and book.active is record
+    assert book.observe(status(record, state='BERTH_FAILED')) is None
+    assert record.state == 'ABORTED' and record.reason == 'BERTH_FAILED'
+    assert book.active is None

@@ -1,4 +1,4 @@
-"""0211 航路适配节点：把完整 points 提交到 NavigateRoute。"""
+"""0211 航路适配节点：把完整 points 提交到 NavigateRoute；带泊位位姿的 0212 提交到靠离泊服务 Berth。"""
 import json
 import math
 import time
@@ -11,7 +11,7 @@ from rcl_interfaces.msg import ParameterDescriptor
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from usv_navigation_interfaces.msg import RouteWaypoint as RouteWaypointMessage
-from usv_navigation_interfaces.srv import NavigateRoute, StopNavigation
+from usv_navigation_interfaces.srv import Berth, NavigateRoute, StopNavigation
 from common.geodesy import GeoReference
 
 from .berth_task import parse_berth
@@ -45,6 +45,8 @@ class RouteNode(Node):
         namespace = values['navigation_namespace'].rstrip('/')
         self.client = self.create_client(
             NavigateRoute, namespace + '/navigation/navigate_route')
+        # 带泊位中心和泊位艏向的 0212 走矢量平移靠离泊服务；应答字段与 NavigateRoute 相同。
+        self.berth_client = self.create_client(Berth, namespace + '/navigation/berth')
         self.cancel_client = self.create_client(Trigger, namespace + '/cancel_navigation')
         self.stop_client = self.create_client(StopNavigation, namespace + '/navigation/stop')
         self.tx = self.create_publisher(String, values['transmit_topic'], 10)
@@ -91,6 +93,7 @@ class RouteNode(Node):
             f'{self.origin.longitude}; frame={self.frame}; speed unit=knots; '
             f'waypoint radius={self.waypoint_radius} m; '
             'configure DDS receive=0211+0331+0212 and send=0052+0053; '
+            '0212 with berthCenterLat/Lon and berthHeading runs as vector berthing; '
             'each received 0211 or 0212 starts a new execution, so send once per execution')
 
     def _notice(self, state, reason='', record=None):
@@ -182,7 +185,7 @@ class RouteNode(Node):
         self._queue_route(leg)
 
     def _receive_berth(self, message):
-        """0212 单点靠离泊：本阶段按普通单点航路排队，与 0211 互相替换。"""
+        """0212 靠离泊：与 0211 进同一条执行队列、互相替换；提交到哪个服务由 _client_for 决定。"""
         try:
             leg = parse_berth(message.data, self.origin)
         except (ValueError, TypeError) as error:
@@ -358,7 +361,7 @@ class RouteNode(Node):
         if self.cancel_required:
             self._cancel_previous(session)
             return
-        if not self.client.service_is_ready():
+        if not self._client_for(waiting.leg).service_is_ready():
             self._notice('WAITING_NAVIGATION', 'Navigation service unavailable', waiting)
             return
         self.stop_record = None
@@ -439,10 +442,31 @@ class RouteNode(Node):
         self.navigation_status = dict(self.navigation_status, goal=None)
         self._advance()
 
+    # 带泊位位姿的 0212 用靠离泊服务，其余用航路服务。
+    def _client_for(self, leg):
+        return self.berth_client if getattr(leg, 'berth', None) is not None else self.client
+
+    # 靠离泊请求：泊位位姿取自 berthCenter/berthHeading，泊前点（离泊点）和航渡航速取自 outBerth 这个航路点。
+    def _berth_request(self, record):
+        leg = record.leg
+        request = Berth.Request()
+        request.request_id = record.request_id
+        request.header.frame_id = self.frame
+        request.header.stamp = self.get_clock().now().to_msg()
+        berthing = leg.berth.operation == 'BERTH'
+        request.operation = Berth.Request.BERTH if berthing else Berth.Request.UNBERTH
+        request.berth.x, request.berth.y, request.berth.theta = leg.berth.x, leg.berth.y, leg.berth.yaw
+        request.approach.x, request.approach.y = leg.points[0].x, leg.points[0].y
+        request.desired_speed_mps = leg.points[0].speed_mps if berthing else 0.0
+        return request
+
     def _submit(self, record):
         try:
             generation = self.book.begin_submission(record.request_id)
         except ValueError:
+            return
+        if getattr(record.leg, 'berth', None) is not None:
+            self._call(self.berth_client, self._berth_request(record), record, generation)
             return
         request = NavigateRoute.Request()
         request.request_id = record.request_id
@@ -461,10 +485,13 @@ class RouteNode(Node):
             waypoint.pose.theta = 0.0
             waypoint.desired_speed_mps = point.speed_mps
             request.waypoints.append(waypoint)
+        self._call(self.client, request, record, generation)
+
+    def _call(self, client, request, record, generation):
         self.submitted_at = time.monotonic()
         self.submitted_status_serial = self.navigation_status_serial
         try:
-            future = self.client.call_async(request)
+            future = client.call_async(request)
             self.future = future
             future.add_done_callback(
                 lambda result: self._accepted(record.request_id, generation, result))
@@ -544,7 +571,7 @@ class RouteNode(Node):
         if (record is not None and record.state == 'RETRY_PENDING'
                 and record.planner_session == session
                 and self.navigation_status_serial > self.retry_after_status_serial
-                and self.client.service_is_ready()
+                and self._client_for(record.leg).service_is_ready()
                 and not (self.waiting_record is not None and record.task_id >= 0)):
             self._submit(record)
         self._advance()

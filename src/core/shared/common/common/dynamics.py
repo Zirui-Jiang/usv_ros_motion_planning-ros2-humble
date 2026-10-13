@@ -1,5 +1,5 @@
-# 低速平面三自由度 Otter 数值预测，用于命令筛查与回放；保留当前模型阻尼与刚体速度耦合。
-"""Low-speed planar Otter prediction for command screening and numeric replay.
+# 低速平面三自由度数值预测，用于命令筛查与回放；保留当前模型阻尼与刚体速度耦合。
+"""Low-speed planar vessel prediction for command screening and numeric replay.
 
 The effective inertia is rigid-body plus configured added mass. Rigid-body
 surge/sway coupling is retained; configured drag coefficients already carry
@@ -53,19 +53,28 @@ def allocate_force(surge, yaw, model, command_limit=.4):
     return ControlCommand(left / scale, right / scale)
 
 
-# 使用最大 50 毫秒的 RK4 子步推进带符号船体系 u/v/r 与世界系 x/y/yaw，拒绝侧推输入。
+# 船模不能产生横向力时，带侧推的命令无法执行，预测一律拒绝。
+def _lateral_rejected(command, model):
+    return command.lateral != 0 and not model.max_lateral_force > 0
+
+
+# 使用最大 50 毫秒的 RK4 子步推进带符号船体系 u/v/r 与世界系 x/y/yaw；船模不能产生横向力时拒绝侧推输入。
 def step_dynamics(state, command, model, dt):
     """Advance signed BODY u/v/r and world pose using RK4, at <= 50 ms steps.
 
-    Lateral actuation is rejected: the current Otter has two longitudinal
-    propellers. Frame and simulation timestamp are preserved/advanced.
+    Lateral actuation is accepted only for a vessel that can produce lateral
+    force (``max_lateral_force > 0``); the Otter has two longitudinal propellers
+    and rejects it. The lateral force acts at the centre of rotation: for two
+    stern thrusters ``ThrusterOutput`` already cancels the yaw moment that the
+    force would add. Frame and simulation timestamp are preserved/advanced.
     """
-    if (not state.is_finite() or not command.is_valid() or command.lateral != 0
+    if (not state.is_finite() or not command.is_valid() or _lateral_rejected(command, model)
             or not math.isfinite(dt) or not 0 < dt <= 8):
         raise ValueError("Invalid planar dynamics input")
     inverse, drag, quadratic = _model_matrices(model)
-    # 左右桨和产生纵向力，右减左乘力臂产生正偏航力矩，横向执行力固定为零。
-    tau = np.array([(command.left + command.right) * model.max_force, 0.,
+    # 左右桨和产生纵向力，右减左乘力臂产生正偏航力矩；侧推命令乘横向力基准得横向力，向左舷为正。
+    tau = np.array([(command.left + command.right) * model.max_force,
+                    command.lateral * model.max_lateral_force,
                     (command.right - command.left) * model.max_force * model.D])
     vector = np.array([state.x, state.y, state.psi, state.u, state.v, state.r], dtype=float)
 
@@ -133,11 +142,13 @@ def predict_control_path(state, command, model, dt, step=.05, horizon=8.):
 
     Full tick execution always precedes rest detection. Braking is recomputed
     each step until speed <= .02 m/s and yaw rate <= .01 rad/s. Failure to stop
-    inside the total horizon is explicit; callers must fail closed.
+    inside the total horizon is explicit; callers must fail closed. A command
+    with lateral thrust is executed for its tick; the braking tail never uses
+    lateral thrust, so sway decays through hull damping alone.
     """
     if (not all(math.isfinite(v) and v > 0 for v in (dt, step, horizon))
             or dt > horizon or step > .05 or horizon > 8
-            or not state.is_finite() or not command.is_valid() or command.lateral != 0):
+            or not state.is_finite() or not command.is_valid() or _lateral_rejected(command, model)):
         raise ValueError("Invalid control prediction input")
     points, elapsed, predicted = [state.pose], 0., state
     while elapsed < horizon - 1e-10:

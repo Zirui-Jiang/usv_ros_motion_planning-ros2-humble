@@ -1,5 +1,5 @@
 # WAM-V 普通导航控制参数：结构与 Otter 相同，另加 0924 横向控制器段；横向力由两台全回转桨偏转桨角合成。
-# 力/力矩类限幅按 WAM-V 的质量、转动惯量和阻尼相对 Otter 等比放大得到，属于仿真起点，不是实船标定值。
+# ADRC 与值守的增益是针对官方 VRX 最新版水动力阻尼（见 dynamics_wamv.yaml）在无界面仿真里调出来的，不是实船标定值；PID、LQR 没有在这套阻尼下重新验证。
 controller:
   controller_name: adrc
   # 历史拼写由 configuration.normalize_parameters 映射到 control_frequency，单位 Hz。
@@ -37,19 +37,22 @@ controller:
     command_limit: 1.0
     sample_time: 0.1
     max_sample_gap: 0.5
-    # 航速环输出纵向力（牛顿）。1 m/s 巡航的稳态阻力约 124 N，由积分项提供；限幅取两台艉推合力 500 N。
-    k_p_speed: 80.0
-    k_i_speed: 40.0
+    # 航速环输出纵向力（牛顿）。1 m/s 巡航的稳态阻力约 250 N，由积分项提供；限幅取两台艉推合力 500 N。
+    # 沿用 VRX Classic 阻尼（同航速阻力 124 N）时的 80 / 40，积分攒得慢，10 米航段最高只到 0.89 m/s；加大后为 0.97 m/s。
+    k_p_speed: 200.0
+    k_i_speed: 150.0
     force_min: -500.0
     force_max: 500.0
     speed_integral_min: -500.0
     speed_integral_max: 500.0
-    # 艏向环输出转艏力矩（牛·米）。按 i_z = 500.5、n_r = -400 取与 Otter 相近的自然频率和阻尼比。
-    k_p_heading: 300.0
-    k_d_heading: 400.0
+    # 艏向环输出转艏力矩（牛·米）。转艏阻尼为 800 + 800|r|：沿用 VRX Classic 阻尼时的 300 / 400、限幅 300，
+    # 最多只转到 0.29 弧度/秒，三航点航路的转角冲出 3.1 米。限幅取 500，接近两台艉推纯差动能给出的最大力矩
+    # （2 × 250 × 1.027 ≈ 513）；船体自身阻尼已经够大，微分增益减半。调整后同一转角冲出 1.4–1.6 米。
+    k_p_heading: 600.0
+    k_d_heading: 200.0
     k_i_heading: 1.0
-    moment_min: -300.0
-    moment_max: 300.0
+    moment_min: -500.0
+    moment_max: 500.0
     heading_integral_min: -100.0
     heading_integral_max: 100.0
     error_reset_deg: 20.0
@@ -57,29 +60,37 @@ controller:
     filter_window_length: 10
     filter_history_length: 50
 
-  # 终点/独立定点值守：数值沿用 Otter 标定，尚未针对 WAM-V 调整；值守不使用侧推。
+  # 终点/独立定点值守：已针对 WAM-V 在无界面仿真里调整（航路到点、定艏向、目标在正侧方 1.3 米三个场景），不是实船标定值；值守不使用侧推。
   station_adrc_controller:
-    position_tolerance: 0.5
+    # 位置容差，单位米：离目标超过 0.7 倍或侧向偏差超过 0.5 倍时转入回位，回位进到 0.3 倍以内才算到位。
+    # WAM-V 的转动中心在 base_link 后方（两台发动机挂在艉部；VRX Classic 阻尼下量到约 0.19 米），按 Otter 的 0.5 米时
+    # 到位门限只有 0.15 米，比这个偏移还小，艇会绕着目标原地打转（Classic 阻尼下实测）；取 1.0 米后到位门限为 0.3 米。
+    position_tolerance: 1.0
     heading_tolerance_deg: 5.0
-    position_speed_gain: 0.5
-    recover_speed: 0.3
-    recover_speed_tolerance: 0.04
+    # 位置偏差换算成期望航速的比例（1/秒）和回位航速上限（米/秒）。比例取小一些，近处先把艏向转正再靠过去。
+    position_speed_gain: 0.2
+    recover_speed: 0.2
+    # 回位转入保持时允许的艇速（米/秒）。原地转艏时 base_link 自身有 0.02–0.04 米/秒的横向速度，门限须高于它。
+    recover_speed_tolerance: 0.08
     alignment_time: 1.0
     alignment_yaw_rate: 0.02
-    free_heading_yaw_damping: 10.0
-    k_p_speed: 30.0
-    k_i_speed: 0.8
-    force_min: -20.0
-    force_max: 20.0
-    speed_integral_min: -8.0
-    speed_integral_max: 8.0
-    k_p_heading: 12.0
-    k_d_heading: 10.0
-    k_i_heading: 0.03
-    moment_min: -8.0
-    moment_max: 8.0
-    heading_integral_min: -0.25
-    heading_integral_max: 0.25
+    # 不定艏向保持时的转艏阻尼（牛·米·秒/弧度），为船体自身线性转艏阻尼 800 的一半。
+    free_heading_yaw_damping: 400.0
+    # 航速环输出纵向力（牛顿）：比例增益为纵向线性阻尼 100 的 2.5 倍。
+    k_p_speed: 250.0
+    k_i_speed: 7.0
+    force_min: -150.0
+    force_max: 150.0
+    speed_integral_min: -60.0
+    speed_integral_max: 60.0
+    # 艏向环输出转艏力矩（牛·米）。限幅 190 对应稳态转艏约 0.2 弧度/秒（800r + 800r² = 190）。
+    k_p_heading: 250.0
+    k_d_heading: 150.0
+    k_i_heading: 1.0
+    moment_min: -190.0
+    moment_max: 190.0
+    heading_integral_min: -10.0
+    heading_integral_max: 10.0
     sample_time: 0.1
     max_sample_gap: 0.5
     error_reset_deg: 20.0
@@ -112,8 +123,8 @@ controller:
     sample_time: 0.1
     # 相邻两次观测间隔超过该值（秒）时清除横向环历史。
     max_sample_gap: 0.5
-    # 比例加微分。横移方向质量约 290 千克、线性阻尼只有 40 牛·秒/米，纯比例欠阻尼，仿真中绕航线 ±0.35 米来回摆；
-    # 微分取 150 后转弯场景 15 秒后的偏差最大 0.07 米。
+    # 比例加微分。这组增益是在 VRX Classic 阻尼（横向线性 40 牛·秒/米）下调的：纯比例欠阻尼，仿真中绕航线 ±0.35 米来回摆，
+    # 微分取 150 后转弯场景 15 秒后的偏差最大 0.07 米。换成官方最新阻尼后没有改动；转艏变慢，同一场景约 19 秒后才回到 0.1 米以内。
     k_p_lateral: 60.0
     k_d_lateral: 150.0
     # 积分取零：转弯时偏差短暂变大，积分攒下的单侧力之后退不掉，仿真中使艇停在航线一侧 0.1–0.2 米。
@@ -126,4 +137,68 @@ controller:
     distance_deadband: 0.02
     velocity_deadband: 0.02
     # 横向偏差绝对值超过该距离（米）时清除积分。
+    error_reset_distance: 2.0
+
+  # 矢量平移控制器（靠离泊，motion_mode: TRANSLATE）：保持艏向，把船沿折线平移到终点并停稳。只有它在 NAVIGATE 之外使用侧推。
+  # 三个内环都是交付代码：艏向用 0914 艏向控制器，纵向用 0914 航速 PI，横向用 0924 横向控制器；增益沿用上面值守和横向环已调好的值。
+  translation_controller:
+    # 参考点沿折线的巡航速度和最后 slow_distance 米内的速度（米/秒），加减速度（米/秒²）。
+    # 贴岸前的速度决定制动尾迹：横向没有主动制动，靠船体阻尼衰减（时间常数约 2.5 秒），0.1 米/秒时还会滑约 0.2 米。
+    translate_speed: 0.3
+    approach_speed: 0.1
+    slow_distance: 2.0
+    acceleration: 0.03
+    # 船离参考点超过该距离（米）时参考点停下等船。
+    max_tracking_error: 1.0
+    # 纵向位置偏差换算成期望航速的比例（1/秒）及其上限（米/秒）：0.24 × k_p_speed 250 相当于 60 牛/米，与横向环的比例增益一致。
+    position_speed_gain: 0.24
+    max_correction_speed: 0.3
+    command_limit: 0.6
+    command_slew_rate: 0.6
+    # 起步前先原地转到目标艏向：误差和转艏角速度连续 align_time 秒都在门限内才开始平移。
+    align_tolerance_deg: 3.0
+    align_yaw_rate: 0.02
+    align_time: 1.0
+    # 到位判定：位置、艏向、航速、转艏角速度连续 settle_time 秒都在门限内才报完成并把推力归零。
+    # 位置 0.10 米、艏向 2 度是靠泊用代价地图（0.1 米一格）留给贴岸船位的误差预算，见 docs/wamv-berthing.md。
+    position_tolerance: 0.10
+    heading_tolerance_deg: 2.0
+    settle_speed: 0.03
+    settle_yaw_rate: 0.01
+    settle_time: 2.0
+    sample_time: 0.1
+    max_sample_gap: 0.5
+    # 平移折线（含入口点接上折线的一段）的最大长度，米。
+    max_path_length: 30.0
+    # 纵向航速环，增益同值守。力限幅收到 ±100 牛：与下面的力矩、横向力限幅合起来，单台桨合力不超过 250 牛
+    # （0.5×100 + 0.5×(150 + 2.374×100)/1.027 = 238.6），推力分配不必再整体缩小。
+    k_p_speed: 250.0
+    k_i_speed: 7.0
+    force_min: -100.0
+    force_max: 100.0
+    speed_integral_min: -60.0
+    speed_integral_max: 60.0
+    # 艏向环，增益同值守；力矩限幅收到 ±150 牛·米。
+    k_p_heading: 250.0
+    k_d_heading: 150.0
+    k_i_heading: 1.0
+    moment_min: -150.0
+    moment_max: 150.0
+    heading_integral_min: -10.0
+    heading_integral_max: 10.0
+    error_reset_deg: 20.0
+    acceleration_gain: 0.0
+    filter_window_length: 10
+    filter_history_length: 50
+    # 横向位置环，增益和限幅同 lateral_controller；输入是参考点相对船的横向偏差。
+    k_p_lateral: 60.0
+    k_d_lateral: 150.0
+    k_i_lateral: 0.0
+    lateral_force_min: -100.0
+    lateral_force_max: 100.0
+    lateral_integral_min: -30.0
+    lateral_integral_max: 30.0
+    # 死区取零：侧推恰为零时两台全回转桨会回正，到位附近桨角会在 0 和 ±23 度之间来回摆。
+    distance_deadband: 0.0
+    velocity_deadband: 0.0
     error_reset_distance: 2.0

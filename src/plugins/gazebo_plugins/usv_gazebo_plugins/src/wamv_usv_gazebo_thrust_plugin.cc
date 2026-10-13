@@ -397,6 +397,18 @@ void WamvUsvThrust::UpdateEngineJoint(WamvThruster& _thruster)
   const double error = target - _thruster.engineJoint->Position(0);
   const double cmdVel = std::min(std::max(2.0 * error, -1.0), 1.0);
   _thruster.engineJoint->SetParam("vel", 0, cmdVel);
+
+  // Report the measured steering angle; without this the joint state stays
+  // at its initial zero and RViz always draws the engines pointing straight aft.
+  for (size_t i = 0; i < this->jointStateMsg.name.size(); ++i)
+  {
+    if (this->jointStateMsg.name[i] == _thruster.engineJoint->GetName())
+    {
+      this->jointStateMsg.position[i] = _thruster.engineJoint->Position(0);
+      this->jointStateMsg.velocity[i] = _thruster.engineJoint->GetVelocity(0);
+      break;
+    }
+  }
 }
 
 //////////////////////////////////////////////////

@@ -9,6 +9,7 @@ from common.models import USVModel
 from controller.controller import validate_goal_distance_tolerance
 from controller.lateral_thrust import LateralThrust
 from controller.thruster_output import ThrusterOutput
+from controller.translation_controller import TranslationController
 
 C = "usv_simulation.controller."
 T = "usv_simulation.trajectory_planner."
@@ -37,6 +38,14 @@ DEFAULTS = {
     "navigation.planning_timeout": 1.0, "navigation.max_expansions": 500000,
     "navigation.costmap_topic": "costmap_raw",
     "navigation.footprint_length": 2.2, "navigation.footprint_width": 1.2,
+    # 离泊下发时允许船位偏离泊位点的最大距离，米；超过则拒绝，避免从别处按泊位的平移路线走。
+    "navigation.translation_start_tolerance": 1.0,
+    # 靠泊任务中，船进入泊前点周围这个距离（米）以内时请求感知把代价地图切到靠泊用的细格；须小于细格窗口边长的一半。
+    "navigation.berth_costmap_switch_distance": 40.0,
+    # 允许开始平移的最粗代价地图分辨率，米/格；地图比它粗时在 PREPARE 阶段等待。
+    "navigation.translation_max_resolution": 0.25,
+    # PREPARE 阶段等细代价地图和船舶状态的最长时间，秒；超时任务以 BERTH_FAILED 结束。
+    "navigation.berth_map_timeout": 15.0,
     C + "control_frequency": 10.0, C + "controller_name": "pid",
     C + "pid_controller.goal_distance_tolerance": 1.5,
     C + "pid_controller.goal_speed_tolerance": 0.25,
@@ -137,6 +146,8 @@ DEFAULTS = {
     T + "los.slowdown_distance": 3.0,
 }
 DEFAULTS.update({"dynamics." + k: v for k, v in asdict(USVModel()).items()})
+# 矢量平移控制器（靠离泊）：键和默认值取自控制器自身，内环默认沿用交付代码，船型专用值写在船模的控制 YAML 里。
+DEFAULTS.update({C + "translation_controller." + k: v for k, v in TranslationController.DEFAULTS.items()})
 # 允许在线改动的是 PID 六个增益与 LOS 四个导引参数；模型、频率、容差等保持启动时值。
 HOT_PARAMETERS = frozenset(
     C + "pid_controller." + k for k in
@@ -312,6 +323,9 @@ def validate_parameters(values):
     ThrusterOutput(model, section(values, C + "thrust_allocator."))
     # 横向环同样随船模校验：启用时船模须能产生横向力，横向力限幅含零且不超过 max_lateral_force。
     LateralThrust(model, section(values, C + "lateral_controller."))
+    # 矢量平移控制器也随船模校验：内环配置、速度上限和推力包络；没有横向力的船模只校验配置本身。
+    # 它的 sample_time 只是首拍和观测中断后的默认步长，实际步长取相邻观测时间戳之差，所以不要求等于控制周期。
+    TranslationController(model, section(values, C + "translation_controller."))
     return values
 
 

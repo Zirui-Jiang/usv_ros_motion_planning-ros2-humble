@@ -11,7 +11,9 @@
 | 文档 | 内容 |
 | --- | --- |
 | [项目 README](../README.md) | 环境、构建、启动、下发目标、配置入口、测试 |
+| [部署手册](deployment-guide.md) | 在另一台电脑上装环境、搬代码、构建、验证，含 LaDDS 联调的前提 |
 | [三模块普通导航](distributed-navigation/README.md) | 模块划分、分模块启动、YAML 加载顺序、话题与任务接口全表 |
+| [WAM-V 矢量平移靠离泊](wamv-berthing.md) | 靠泊/离泊流程、启动命令、服务调用、细代价地图、0212 字段对应 |
 | [自动验收入口](../scripts/validation/README.md) | Gazebo 场景验收、重复试验、指标与对比 |
 
 ### LaDDS 联调
@@ -22,7 +24,7 @@
 | [0411 本船导航](ladds-0411-quickstart.md) | 仿真真值 → 0411 → 内部 odom 的链路 |
 | [0141 目标运动联调](ladds-0141-quickstart.md) | 接收 0141 障碍、障碍栅格、双容器提示 |
 | [LaDDS 通信桥](../src/core/communication_module/usv_ladds_bridge/README.md) | 桥的原理、0054 推力、0051 心跳、话题表、排错 |
-| [0331 刹停与终点值守](../src/core/communication_module/usv_ladds_bridge/README.stop-guard.md) | 0331 主动刹停、0211 taskType=80 终点值守、0212 靠离泊 |
+| [0331 刹停与终点值守](../src/core/communication_module/usv_ladds_bridge/README.stop-guard.md) | 0331 主动刹停、0211 taskType=80 终点值守、0212 靠离泊（单点航路或矢量平移） |
 | [报文样例](examples/) | 0211、0212、0141 的 JSON 样例 |
 
 ### 控制器

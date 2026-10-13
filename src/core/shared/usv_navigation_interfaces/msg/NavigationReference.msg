@@ -14,6 +14,7 @@ bool active
 # 中间必经点为 true，控制器不得应用终点停车判定；缺省 false 保持单目标语义。
 bool pass_through
 # 空值与 NAVIGATE 均表示普通导航；BRAKE 不要求位置目标，HOLD 持续保持 goal。
+# TRANSLATE 为矢量平移：保持 goal.theta 艏向沿 route_x/route_y 折线平移到 goal，停稳后任务完成；只用于能产生横向力的船模。
 string motion_mode
 # 仅最终航段允许转入持续保持；艏向启用标志与零度艏向必须分开。
 bool guard_on_arrival
@@ -21,6 +22,7 @@ bool guard_heading_enabled
 # 当前 header.frame_id 下的 ROS yaw，单位弧度；disabled 时忽略。
 float64 guard_heading
 # 真实导航目标 (x米, y米, theta弧度)，完成判定不使用量化后的栅格终点。
+# 普通导航不使用 theta；TRANSLATE 时 theta 是平移全程保持的艏向（header.frame_id 下的 ROS yaw）。
 geometry_msgs/Pose2D goal
 string state
 string reason
@@ -35,5 +37,6 @@ usv_navigation_interfaces/TrajectoryPoint[] points
 # Part of the global route near the vessel, in trajectory_frame; never a collision permission.
 # 艇附近的一段全局航线折线，trajectory_frame 下的 x/y（米），两数组等长；航控据此求艇到航线的横向偏差。
 # 为空表示本参考不提供航线，航控的横向环不出力。
+# TRANSLATE 时改为平移折线（header.frame_id 下，1~16 点，末点等于 goal 的 x/y），points 为空。
 float64[] route_x
 float64[] route_y

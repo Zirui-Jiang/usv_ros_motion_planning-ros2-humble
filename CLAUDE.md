@@ -54,7 +54,7 @@ python3 scripts/validation/ros_acceptance.py --workspace "$(pwd)" --distributed 
 - **节点包**（`usv_decision`、`usv_control`、`usv_perception`）：ROS 消息、参数、TF、定时器、发布。
 - **算法包**（`path_planner`、`path_processor`、`trajectory_planner`、`controller`、`perception`、`shared/common`）：与 ROS 解耦的纯 Python，可独立测试复用。
 - **`shared/usv_navigation`**：公共配置解析（`configuration.py`）、节点基类 `NavigationInputs`（`ros_support.py`：odom/costmap 订阅、心跳、会话、当前船体占用检查）、轨迹编解码（`protocol.py`）、就绪判定（`state_rules.py`）、launch 公共参数。它不安装业务节点。
-- **`shared/usv_navigation_interfaces`**：模块间消息 `NavigationReference`、`ControlReport`、`ModuleHeartbeat` 及服务 `NavigateTo`/`NavigateRoute`/`StopNavigation`。改消息需同时更新决策、控制和 LaDDS 适配器。
+- **`shared/usv_navigation_interfaces`**：模块间消息 `NavigationReference`、`ControlReport`、`ModuleHeartbeat` 及服务 `NavigateTo`/`NavigateRoute`/`StopNavigation`/`Berth`（靠离泊）。改消息需同时更新决策、控制和 LaDDS 适配器。
 - **`sim_env`**：Gazebo 世界、船模、`fake_localization`（定位/TF 取仿真真值）及 `main.launch.py` 组合入口。`sim_env/sim_env/{configuration,runtime,simulation}.py` 只是旧导入路径的兼容转发。
 
 ### 进程与数据流
@@ -65,12 +65,12 @@ python3 scripts/validation/ros_acceptance.py --workspace "$(pwd)" --distributed 
 - **任务身份**：`task_id`（目标生命周期）、`revision/version`（规划版本）、`sequence`（快照内容），加上 planner/control/perception 三方进程 `session`（经心跳发现）。任一模块重启后旧任务不会恢复，必须重新下发目标；同一任务内参考替换不重置 PID。
 - **碰撞检查位置**（ADR 0002）：轨迹扫掠检查在决策侧；当前船体占用检查在航控的每个控制周期。航控也读取 costmap，但地图所有权属于感知。
 - **完成判定**用用户请求的精确目标坐标，而非栅格中心；LOS 停止半径会据此收缩。
-- `cancel_navigation` 要等航控确认已发布零推力才返回成功；零推力≠船已停止。`motion_mode` 除 `NAVIGATE` 外还有 `BRAKE`（0331 主动刹停）和 `HOLD`（0211/taskType=80 终点值守），见 `usv_ladds_bridge/README.stop-guard.md`。
+- `cancel_navigation` 要等航控确认已发布零推力才返回成功；零推力≠船已停止。`motion_mode` 除 `NAVIGATE` 外还有 `BRAKE`（0331 主动刹停）、`HOLD`（0211/taskType=80 终点值守）和 `TRANSLATE`（矢量平移靠离泊，见 `docs/wamv-berthing.md`；靠离泊期间决策经 `navigation/costmap_profile` 请求感知把代价地图在线切到细格，任务结束切回），见 `usv_ladds_bridge/README.stop-guard.md`。
 
 ### 算法选择与配置
 - 四份共享算法 YAML 只维护一份：`src/core/shared/usv_navigation/config/`（动力学、控制器、LOS、全局规划）；感知专属的 mapping/costmap YAML 在 `usv_perception/config/`。决策与航控加载同一份。
 - 加载顺序：项目 YAML → 非空 launch 覆盖（`planner_name` ∈ astar/dijkstra/gbfs/hybrid_astar，`controller_name` ∈ pid/lqr/adrc，`trajectory_name` = los；空值保留 YAML）→ namespace → 规范化与校验。YAML 被展平成点分键；**新增参数必须在 `configuration.py` 的 `DEFAULTS` 中登记**，历史拼写别名也在此处理。`ros2 param dump` 的输出不能当项目 YAML 用。
-- 船型由 launch 参数 `robot_type`（`otter` / `wamv`）选择，默认值取用户场景配置 `user_config.yaml` 的 `robot1_type`（查找顺序：环境变量 `USV_USER_CONFIG` → 安装区所在工作区的 `src/user_config/user_config.yaml`，直接读源码、不用重建 → `~/.rmp_user_config.yaml`；`world` 默认值同源；根目录 `conftest.py` 把该环境变量指向空设备，测试不受本机文件影响）：它决定仿真船模 xacro、`robots/<robot_type>/` 下的默认船模、控制器、代价地图 YAML，以及 `robot_namespace` 的默认值（与船型同名，即 `/otter/...` 或 `/wamv/...`；显式传入时以其为准）。LaDDS 桥配置和 `start_ladds_*.bash` 仍只按 Otter 写。WAM-V 是 `type: Azimuth`（两台艉部全回转桨，仿真用 H 布局；另支持 `Differential` 和带独立侧推器的 `Omni`）。横向力需求由 0924 横向控制器给出，`thruster_output.py` 把纵向力、转艏力矩和横向力一起分给两台桨（横向力按纵向推力大小分摊、桨角不超过 `thrust_allocator.max_deflection`、补偿艉部力臂 `thruster_x`），并多发 `thrusters/*_thrust_angle` 两路桨角；交付分配器的 mode 1 几何没有采用。横向环只在 `NAVIGATE` 跟踪时出力，输入是艇到航线最近点的横向偏差（决策在 `NavigationReference.route_x/route_y` 里附上艇附近的一段航线，多航点航路模式下航线随船走、偏差约为零）；`BRAKE`/`HOLD` 及其制动尾迹预测不含侧推，相关增益仍是 Otter 标定值。船体占用尺寸 `navigation.footprint_*` 随船模 YAML 给出。
+- 船型由 launch 参数 `robot_type`（`otter` / `wamv`）选择，默认值取用户场景配置 `user_config.yaml` 的 `robot1_type`（查找顺序：环境变量 `USV_USER_CONFIG` → 安装区所在工作区的 `src/user_config/user_config.yaml`，直接读源码、不用重建 → `~/.rmp_user_config.yaml`；`world` 默认值同源；根目录 `conftest.py` 把该环境变量指向空设备，测试不受本机文件影响）：它决定仿真船模 xacro、`robots/<robot_type>/` 下的默认船模、控制器、代价地图 YAML，以及 `robot_namespace` 的默认值（与船型同名，即 `/otter/...` 或 `/wamv/...`；显式传入时以其为准）。LaDDS 桥配置和 `start_ladds_*.bash` 仍只按 Otter 写。WAM-V 是 `type: Azimuth`（两台艉部全回转桨，仿真用 H 布局；另支持 `Differential` 和带独立侧推器的 `Omni`）。横向力需求由 0924 横向控制器给出，`thruster_output.py` 把纵向力、转艏力矩和横向力一起分给两台桨（横向力按纵向推力大小分摊、桨角不超过 `thrust_allocator.max_deflection`、补偿艉部力臂 `thruster_x`），并多发 `thrusters/*_thrust_angle` 两路桨角；交付分配器的 mode 1 几何没有采用。横向环只在 `NAVIGATE` 跟踪时出力，输入是艇到航线最近点的横向偏差（决策在 `NavigationReference.route_x/route_y` 里附上艇附近的一段航线，多航点航路模式下每次规划从当前船位重新连线，横向环不会把船拉回航点间的原连线）；`BRAKE`/`HOLD` 及所有制动尾迹预测不含侧推，`TRANSLATE`（矢量平移靠离泊）用平移控制器自己的一份横向环出侧推；WAM-V 的水动力阻尼取官方 VRX 最新版（`main` 分支）的数值，仿真 xacro 与 `dynamics_wamv.yaml` 两处须一致；ADRC 和值守增益是在这套阻尼下调的（值守位置容差 1.0 米），PID、LQR 未在其下重新验证，制动增益仍是 Otter 标定值。船体占用尺寸 `navigation.footprint_*` 随船模 YAML 给出。
 - 在线可改的只有 `HOT_PARAMETERS`（PID 6 个增益 + LOS 4 个导引参数）。改 LOS 参数会提升规划版本并使当前轨迹失效；航控会校验收到的参数快照与启动配置只在 HOT 键上有差异。
 - 工厂：`path_planner/utils/path_planner_factory.py`（`AStarPathPlanner` 一个类实现 astar/dijkstra/gbfs，`hybrid_astar` 走独立实现）、`controller/controller_factory.py`（船模 `otter` / `wamv`；船模能产生横向力且启用横向环时在所选算法外叠加 `lateral_thrust.py`）、`trajectory_planner_factory.py`。Hybrid A* 带 `preserves_kinematics`：走 `hybrid_path_reuse` 复用路线、不做直连简化，且必须精确连到目标。
 

@@ -43,3 +43,38 @@ def path_is_clear(grid, path, threshold=254, unknown_is_obstacle=True):
             if grid.is_blocked(*(p + f*(q-p)), threshold, unknown_is_obstacle):
                 return False
     return True
+
+
+# 平移参考折线：入口点先接到原折线上离它最近的点，再沿原折线走到终点；去掉相邻重合点。
+# 决策的扫掠检查与航控的平移控制器共用，保证检查过的路径就是实际要走的路径。
+def translation_polyline(entry, path):
+    """Return an (M, 2) polyline from ``entry`` onto ``path`` and along it to its end.
+
+    ``path`` is a nonempty sequence of points whose last point is the target.
+    A one-point path gives a straight leg. Otherwise the entry joins the path at
+    its closest point, so a vessel that starts beside the first leg does not go
+    back to the first vertex. M >= 1; consecutive points closer than 1e-6 m are
+    merged, which leaves a single point when the entry is already at the target.
+    """
+    points = np.asarray(path, dtype=float)
+    start = np.asarray(entry, dtype=float)
+    if (points.ndim != 2 or points.shape[1] != 2 or not len(points) or start.shape != (2,)
+            or not np.isfinite(points).all() or not np.isfinite(start).all()):
+        raise ValueError("translation polyline needs a finite entry and a nonempty (N, 2) path")
+    if len(points) == 1:
+        joined = [start, points[0]]
+    else:
+        begin, delta = points[:-1], np.diff(points, axis=0)
+        squared = np.sum(delta * delta, axis=1)
+        # 零长度线段退化为它的起点，避免除零。
+        safe = np.where(squared > 0, squared, 1.)
+        fraction = np.clip(np.sum((start - begin) * delta, axis=1) / safe, 0., 1.)
+        fraction = np.where(squared > 0, fraction, 0.)
+        candidates = begin + fraction[:, None] * delta
+        nearest = int(np.argmin(np.sum((candidates - start) ** 2, axis=1)))
+        joined = [start, candidates[nearest], *points[nearest + 1:]]
+    result = [joined[0]]
+    for point in joined[1:]:
+        if np.linalg.norm(point - result[-1]) > 1e-6:
+            result.append(point)
+    return np.asarray(result, dtype=float)

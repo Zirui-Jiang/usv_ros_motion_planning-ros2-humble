@@ -81,8 +81,42 @@ def test_standalone_perception_starts_only_its_three_business_nodes(monkeypatch)
     assert (mapping["width"], mapping["resolution"], mapping["offset_x"], mapping["offset_y"]) == (
         1473, 1.0, 23.0, -10.0)
     monitor = _parameters(context, nodes[("usv_perception", "perception_monitor")])
-    assert set(monitor) == {"watched_topics", "use_sim_time"}
+    # Otter 没有靠泊用的代价地图 YAML，只有启动时的航路档，监控节点不会切换分辨率。
+    assert set(monitor) == {"watched_topics", "use_sim_time", "costmap_node", "route_costmap"}
     assert list(monitor["watched_topics"]) == ["odom", "costmap_raw", "map"]
+    assert monitor["costmap_node"] == "costmap"
+    assert list(monitor["route_costmap"]) == [0.5, 400.0, 400.0]
+
+
+# 验证：WAM-V 默认带上靠泊档，两个档位分别取自航路和靠泊两份代价地图 YAML 的分辨率与窗口边长；
+# 代价地图节点仍按航路配置启动。
+def test_wamv_monitor_receives_route_and_berth_costmap_profiles(monkeypatch):
+    context, actions = _launch_graph(monkeypatch, {"robot_type": "wamv"})
+    nodes = _nodes(context, actions)
+    monitor = _parameters(context, nodes[("usv_perception", "perception_monitor")])
+    assert list(monitor["route_costmap"]) == [5.0, 8500.0, 8500.0]
+    assert list(monitor["berth_costmap"]) == [0.1, 100.0, 100.0]
+    costmap = _parameters(context, nodes[("usv_perception", "costmap_support_node")])
+    assert (costmap["resolution"], costmap["width"], costmap["height"]) == (5.0, 8500, 8500)
+
+
+# 验证：靠泊档可以换成别的 YAML，只取其中的分辨率和窗口边长；给空串或文件不存在就不带靠泊档。
+def test_berth_costmap_profile_can_be_replaced_or_disabled(monkeypatch, tmp_path):
+    values = yaml.safe_load((PACKAGE / "config/robots/wamv/global_costmap_params_wamv_berth.yaml").read_text())
+    values["costmap"].update(resolution=0.2, width=120, height=120)
+    # 其余键即使不同也不会随切换生效，不影响启动。
+    values["costmap"]["update_frequency"] = 4.0
+    custom = tmp_path / "custom berth.yaml"
+    custom.write_text(yaml.safe_dump(values))
+    context, actions = _launch_graph(monkeypatch, {"robot_type": "wamv", "berth_costmap_config": str(custom)})
+    nodes = _nodes(context, actions)
+    monitor = _parameters(context, nodes[("usv_perception", "perception_monitor")])
+    assert list(monitor["berth_costmap"]) == [0.2, 120.0, 120.0]
+    assert _parameters(context, nodes[("usv_perception", "costmap_support_node")])["update_frequency"] == 2.0
+    for path in ("", str(tmp_path / "missing.yaml")):
+        context, actions = _launch_graph(monkeypatch, {"robot_type": "wamv", "berth_costmap_config": path})
+        monitor = _parameters(context, _nodes(context, actions)[("usv_perception", "perception_monitor")])
+        assert "berth_costmap" not in monitor and list(monitor["route_costmap"]) == [5.0, 8500.0, 8500.0]
 
 
 # 验证：PATH 上存在不兼容 Python 时仍使用启动进程的正确解释器。

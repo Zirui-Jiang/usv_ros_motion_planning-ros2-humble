@@ -51,6 +51,20 @@ def test_thruster_mapping_is_linear_and_matches_navigation_model():
     assert thruster.findtext("maxAngle") == "${pi/2}"
 
 
+# 仿真水动力插件的阻尼与导航侧船模 YAML 是同一组数：插件写正数，YAML 带负号；附加质量两侧都为零。
+def test_hydrodynamic_damping_matches_navigation_model():
+    plugin = ET.parse(URDF / "dynamics" / "wamv_gazebo_dynamics_plugin.xacro").getroot().find(XACRO + "macro/gazebo/plugin")
+    dynamics = yaml.safe_load(DYNAMICS.read_text(encoding="utf-8"))["dynamics"]
+    pairs = (("xU", "x_u"), ("xUU", "x_u_u"), ("yV", "y_v"), ("yVV", "y_v_v"), ("nR", "n_r"), ("nRR", "n_r_r"))
+    for element, key in pairs:
+        assert float(plugin.findtext(element)) == -dynamics[key], (element, key)
+    for element, key in (("xDotU", "x_dot_u"), ("yDotV", "y_dot_v"), ("nDotR", "n_dot_r")):
+        assert float(plugin.findtext(element)) == dynamics[key] == 0.0
+    # 数值取官方 VRX 最新版（osrf/vrx main 分支）；垂荡、横摇、纵摇阻尼只在仿真侧。
+    assert [dynamics[key] for _, key in pairs] == [-100.0, -150.0, -100.0, -100.0, -800.0, -800.0]
+    assert [float(plugin.findtext(element)) for element in ("zW", "kP", "kPP", "mQ", "mQQ")] == [500.0, 300.0, 600.0, 900.0, 900.0]
+
+
 # 双艉推布局（全回转和固定桨差动共用）：两台艉推对称于中心线，横向力臂等于 dynamics.D，回转轴纵向位置等于 dynamics.thruster_x。
 def test_aft_layout_geometry_matches_navigation_model():
     root = ET.parse(URDF / "thruster_layouts" / "wamv_aft_thrusters.xacro").getroot()
