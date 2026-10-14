@@ -34,7 +34,10 @@ controller:
     R_matrix_diag: [20, 20]
 
   adrc_controller:
-    goal_distance_tolerance: 1.5
+    # 终点判定半径（米）：进入此距离且航速不超过 goal_speed_tolerance 即算到达；进圈时仍有余速则推力归零靠惯性滑行。
+    # 原值 1.5 时，16 节长航段约 2 m/s 进圈会滑出圈再掉头绕回；改为 3 米后在圈内停住。
+    # 副作用：单目标导航的栅格终点离目标小于此半径时不再补接真实目标（runtime.py），船最多停在离目标约 3 米处。
+    goal_distance_tolerance: 3.0
     goal_speed_tolerance: 0.25
     lookahead_time: 2.6
     command_limit: 1.0
