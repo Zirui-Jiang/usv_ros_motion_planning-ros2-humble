@@ -132,6 +132,11 @@ def _simulation_nodes(context, settings):
         " namespace:=", namespace, XACRO_ARGUMENTS + layout,
         *wind_args,
     ])
+    # WAM-V 的推进器插件在 <命名空间>/joint_states 上发两台推进器的实际桨角和螺旋桨转角；
+    # joint_state_publisher 以它为数据源，RViz 里的船模才会跟着转桨。Otter 不加，保持原样。
+    joint_states = {"use_sim_time": settings.use_sim_time}
+    if robot_type == "wamv":
+        joint_states["source_list"] = ["/" + namespace + "/joint_states"]
     nodes = [
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
@@ -142,7 +147,7 @@ def _simulation_nodes(context, settings):
              parameters=[{"robot_description": ParameterValue(description, value_type=str),
                           "use_sim_time": settings.use_sim_time, "frame_prefix": namespace + "/"}], output="screen"),
         Node(package="joint_state_publisher", executable="joint_state_publisher",
-             parameters=[{"use_sim_time": settings.use_sim_time}], output="screen"),
+             parameters=[joint_states], output="screen"),
         Node(package="gazebo_ros", executable="spawn_entity.py", prefix=[sys.executable],
              arguments=["-entity", namespace, "-topic", "robot_description", "-timeout", "120.0",
                         "-x", str(pose["x"]), "-y", str(pose["y"]),

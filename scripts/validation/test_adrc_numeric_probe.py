@@ -74,6 +74,6 @@ def test_custom_dynamics_file_changes_model_without_overriding_controller(tmp_pa
     model, controller, resolved = _module()._load_configuration(CONFIG, custom)
 
     assert model.mass == 31.25
-    assert model.max_force == 50.0
+    assert model.max_force == values["dynamics"]["max_force"]
     assert controller["force_max"] == 40.0
     assert resolved["dynamics.mass"] == 31.25

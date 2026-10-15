@@ -1,0 +1,3230 @@
+
+> <ide_opened_file>The user opened the file
+  e:\usv_ros_motion_planning-ros2-humble\docs\deployment-guide.md in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+> 测试控制器用到wamv上的效果，以及能否进行矢量平移
+
+  Searched for 10 patterns, read 7 files, ran 2 shell commands, recalled 3 memories (ctrl+o to expand)
+
+● 正在读现有的 WAM-V 控制链和以前会话留下的仿真脚本，接下来先确认 WSL
+  里没有别的仿真在跑，再跑三种控制器和横移试验。
+
+  Made 2 scratchpad edits +55, read 9 files, ran 2 shell commands (ctrl+o to expand)
+
+● 安装区与源码一致，剩余三处差异仅是换行符；另外发现WSL里有一套LaDDS仿真在跑（Ot
+  ter，域42），我会避开它，为WAM-V测试单独分配隔离域和端口。接下来读取launch参数
+  并编写测试脚本。
+
+  Made 3 scratchpad edits +257, searched for 7 patterns, read 5 files (ctrl+o to expand)
+
+● 测试脚本写好了，先做一次不启动仿真的预检（安装区一致性 +
+  纯横移的推力分配计算），随后跑第一组 WAM-V 无界面仿真。
+
+  Made 4 scratchpad edits +75 -3, ran 2 shell commands (ctrl+o to expand)
+
+● 预检通过：安装区与源码一致，隔离域171空闲；纯横移分配方案确定（两桨一正一倒各
+  偏23.4°，最大横向力约198N）。接下来跑第一组仿真验证ADRC直线脚本。
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● 后台正在依次跑其余 8 组（ADRC/PID/LQR × 直线/转向/三航点），每组约 3.5
+  分钟。趁这段时间写结果汇总脚本和横移试验脚本。
+
+  Made 4 scratchpad edits +130, searched for 3 patterns, read 1 file, ran 2 shell commands (ctrl+o to expand)
+
+● 正在写横移试验脚本（后台批次还在跑，刚到第 2 组）。
+
+  Made 8 scratchpad edits +295 -11, searched for 1 pattern, read 1 file, ran 2 shell commands (ctrl+o to expand)
+
+● 后台批次还在跑；先确认它没有被 10 分钟超时打断，再等它完成。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor(WAM-V 导航仿真批次：每组开始/结果行，直到 batch done)
+  ⎿  Monitor started · task bi824ecue · timeout 1800s
+
+● 后台批次进行中（共 9 组，已完成 2 组，第 3 组 ADRC 三航点在跑），每组约 3.5
+  分钟，预计 18:40 左右跑完；之后接着跑横移试验。
+
+  目前已经能确定的两点，先说一下：
+
+  1. 纯横移在推力分配这一层是成立的（不启动仿真，用仓库自己的 ThrusterOutput
+  算的）
+
+  ┌────────┬──────────┬─────────┬─────────┬──────────┬─────────────────────┐
+  │ 侧推命 │ 请求横向 │         │         │ 实得纵向 │ 按船模阻尼的稳态横  │
+  │   令   │    力    │  左桨   │  右桨   │  力 /    │       移速度        │
+  │        │          │         │         │   力矩   │                     │
+  ├────────┼──────────┼─────────┼─────────┼──────────┼─────────────────────┤
+  │        │          │ −63     │ +63     │          │                     │
+  │ 0.25   │ 50 N     │ N，桨角 │ N，桨角 │ 0 / 0    │ 0.37 m/s            │
+  │        │          │  −23.4° │  +23.4° │          │                     │
+  ├────────┼──────────┼─────────┼─────────┼──────────┼─────────────────────┤
+  │ 0.50   │ 100 N    │ −126 N  │ +126 N  │ 0 / 0    │ 0.62 m/s            │
+  ├────────┼──────────┼─────────┼─────────┼──────────┼─────────────────────┤
+  │ 0.90   │ 180 N    │ −227 N  │ +227 N  │ 0 / 0    │ 0.93 m/s            │
+  ├────────┼──────────┼─────────┼─────────┼──────────┼─────────────────────┤
+  │        │          │ −250 N  │ +250 N  │          │ 实得 198.5 N，0.99  │
+  │ 1.00   │ 200 N    │ （到顶  │ （到顶  │ 0 / 0    │ m/s                 │
+  │        │          │ ）      │ ）      │          │                     │
+  └────────┴──────────┴─────────┴─────────┴──────────┴─────────────────────┘
+
+  也就是两台桨一正一倒、各向外偏 23.4°，纵向力和转艏力矩正好抵消，只剩横向力。仿
+  真里是否真的只横移不转艏，要等横移试验的结果。
+
+  2. 已跑完的两组 ADRC 单目标导航都到达了，但暴露出一个与控制器无关的现象
+
+  - 直线目标 (35, −10)：规划路线不是起点到目标的直线，而是从栅格中心 (22.5,
+    −12.5) 斜着连到 (37.5, −7.5) 再折回目标——代价地图 5
+    米一格造成的。艇先冲过目标到 (36.3, −8.3)，再以 0.1 m/s 原地转了约 150°
+    才判到达，12 米的直线用了 46 秒、实际走了 15 米。
+  - 转向目标 (23, −22)：路线是 x = 22.5 的直线，稳定后艇贴线误差在 0.01
+    米量级，44 秒到达；最高航速只有 0.43 m/s（12
+    米的短航段，速度剖面一直在减速）。
+
+  三航点航路走的是航点直连线，不经过栅格中心，用它比较三种控制器更干净，结果出来
+  后一并给你。
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  == adrc_route (18:13:35)
+
+● 批次仍在跑（第 3 组 ADRC 三航点），等后续结果。
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  {'ready': True, 'ready_after_wall_s': 69.1, 'arrived': True,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  == pid_straight (18:17:32)
+
+  Made 1 scratchpad edit +1 -1 (ctrl+o to expand)
+
+● ADRC 三组都到达了（三航点航路：30 米用时 50 秒，最高航速 0.97
+  m/s，离航点连线最大 0.78 米、均方根 0.26 米）。现在在跑 PID 的三组，继续等。
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  {'ready': True, 'ready_after_wall_s': 68.8, 'arrived': True,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● PID 直线也到达了，批次继续（接下来是 PID 转向、PID 三航点，然后 LQR 三组）。
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  == pid_turn (18:21:21)
+
+● 批次已过 10 分钟仍在正常运行，PID 转向进行中。
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  {'ready': True, 'ready_after_wall_s': 61.2, 'arrived': False,
+  'final_status_state': 'NO_PATH', 'final_control_state': 'NO_PATH',
+  'final_reason': 'LOS swept footprint intersects lethal or unknown map cells'}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  == pid_route (18:29:56)
+
+  Made 2 scratchpad edits +4 -2, read 2 files, ran 1 shell command (ctrl+o to expand)
+
+● PID 转向这组没有到达，而且原因已经定位，先记一笔：
+
+  - 目标在正右后方（需要右转约 120°），PID
+    一上来就下令左转，之后艏向锁在与参考相反的方向，一路向东北开出去近 30
+    米，直到扫掠检查报 NO_PATH 才停推，最后停在 (51.6, −4.5)，艏部已经顶到 BOX_3
+    的范围。
+  - 根因在 pid_controller.py:68 (src/core/control_module/controller/controller/p
+    id_controller.py#L68)：航向控制量算完后又做了一次 wrap_angle。k_p_course =
+    2.0 时，航向误差一旦超过 90°，2 × 误差 就超过
+    π，被规整后符号翻转，于是往反方向转；并且误差 ±180°
+    成了稳定点。按首拍命令反推，当时的航向误差约 −121°，正好落在这个区间。ADRC
+    没有这条规整，同一场景正常右转到达。
+
+  这是 PID 代码本身的规则（Otter 用的是同一份），不是 WAM-V 参数问题。PID
+  三航点和 LQR 三组还在跑。
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  {'ready': True, 'ready_after_wall_s': 54.4, 'arrived': True,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● PID 三航点到达了。还剩 LQR 三组。
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  == lqr_straight (18:33:12)
+
+● LQR 直线进行中，继续等。
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  {'ready': True, 'ready_after_wall_s': 50.4, 'arrived': False,
+  'final_status_state': 'NAVIGATING', 'final_control_state': 'NAVIGATING',
+  'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  == lqr_turn (18:41:33)
+
+  Made 3 scratchpad edits +50, searched for 1 pattern, read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● LQR 直线这组在折返点停住没到达（Riccati
+  求解反复超时）。现在离线核对超时原因（不启动仿真），同时等 LQR 另外两组。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 离线核对结果：LQR 的 Riccati 迭代步数大致与参考航速成反比——参考航速 0.3 m/s
+  时约 1200 步（61 ms，勉强在 80 ms 预算内），0.2 m/s 要 1800 步（102 ms），0.1
+  m/s 要 3500 步（253 ms），都超出 solve_timeout: 0.08。Otter
+  的数字也差不多（0.2 m/s 时 104 ms），所以这是 LQR 实现在低速参考下的通病，不是
+  WAM-V 独有；WAM-V 这次是在折返点参考航速降到约 0.1 m/s 时卡死的。等 LQR
+  剩下两组。
+
+● Monitor event: "WAM-V 导航仿真批次：每组开始/结果行，直到 batch done"
+  [Monitor expired after 30m with 11 events delivered. Re-arm it if you still
+  need the watch.]
+
+● Monitor(WAM-V 导航仿真批次（LQR 余下两组）：结果行，直到 batch done)
+  ⎿  Monitor started · task b6vy7v7fv · timeout 1500s
+
+● 监视已续上，等 LQR 转向和 LQR 三航点两组结果。
+
+● Monitor event: "WAM-V 导航仿真批次（LQR 余下两组）：结果行，直到 batch done"
+  {'ready': True, 'ready_after_wall_s': 54.7, 'arrived': False,
+  'final_status_state': 'NAVIGATING', 'final_control_state': 'NAVIGATING',
+  'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor event: "WAM-V 导航仿真批次（LQR 余下两组）：结果行，直到 batch done"
+  == lqr_route (18:50:00)
+
+  Made 1 scratchpad edit +8, ran 1 shell command (ctrl+o to expand)
+
+● 日志里的 Traceback
+  都出现在我发退出信号之后，属于关停过程，不是运行中报错。等最后一组 LQR
+  三航点。
+
+● Monitor event: "WAM-V 导航仿真批次（LQR 余下两组）：结果行，直到 batch done"
+  {'ready': True, 'ready_after_wall_s': 56.1, 'arrived': True,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Background command "后台依次跑其余 8 组 WAM-V 导航仿真（ADRC/PID/LQR ×
+直线/转向/三航点）" completed (exit code 0)
+
+● Monitor "WAM-V 导航仿真批次（LQR 余下两组）：结果行，直到 batch done" stream
+ended
+
+● 9 组导航仿真全部跑完，隔离域里没有残留进程。现在启动横移试验（只起仿真支撑、不
+  起航控，约 8 分钟）。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 横移试验在后台运行中。先把 9
+  组导航结果整理出来（时间均为仿真时间；当时机器上还跑着你的 LaDDS
+  仿真，实时系数只有 0.5–0.64）：
+
+  ┌─────────┬──────┬─────┬─────┬────────┬─────────┬──────────────────────┐
+  │         │ 控制 │ 到  │ 用  │ 最高航 │ 离路线  │                      │
+  │  场景   │  器  │ 达  │ 时  │   速   │ 最大 /  │         备注         │
+  │         │      │     │     │        │ 均方根  │                      │
+  ├─────────┼──────┼─────┼─────┼────────┼─────────┼──────────────────────┤
+  │ 单目标  │      │     │ 46. │ 0.70   │ 稳定后  │ 路线经栅格中心折返， │
+  │ 直线 (3 │ ADRC │ ✅  │ 0 s │ m/s    │ ≤0.34 m │ 实际走 15 m          │
+  │ 5,−10)  │      │     │     │        │         │                      │
+  ├─────────┼──────┼─────┼─────┼────────┼─────────┼──────────────────────┤
+  │         │ PID  │ ✅  │ 47. │ 0.68   │ 稳定后  │ 同上                 │
+  │         │      │     │ 9 s │ m/s    │ ≤0.57 m │                      │
+  ├─────────┼──────┼─────┼─────┼────────┼─────────┼──────────────────────┤
+  │         │ LQR  │ ❌  │ —   │ 0.72   │ 稳定后  │ 停在离目标 2.17 m    │
+  │         │      │     │     │ m/s    │ ≤0.05 m │ 处，求解超时 1887 次 │
+  ├─────────┼──────┼─────┼─────┼────────┼─────────┼──────────────────────┤
+  │ 单目标  │      │     │ 43. │ 0.43   │ 稳定后  │                      │
+  │ 转向 (2 │ ADRC │ ✅  │ 5 s │ m/s    │ ≤0.33 m │                      │
+  │ 3,−22)  │      │     │     │        │         │                      │
+  ├─────────┼──────┼─────┼─────┼────────┼─────────┼──────────────────────┤
+  │         │      │     │     │ 1.05   │         │ 反向转艏，开到离目标 │
+  │         │ PID  │ ❌  │ —   │ m/s    │ —       │  32 m 处被 NO_PATH   │
+  │         │      │     │     │        │         │ 截停                 │
+  ├─────────┼──────┼─────┼─────┼────────┼─────────┼──────────────────────┤
+  │         │ LQR  │ ❌  │ —   │ 0.55   │ ≤0.40 m │ 停在离目标 3.63 m    │
+  │         │      │     │     │ m/s    │         │ 处，求解超时 1876 次 │
+  ├─────────┼──────┼─────┼─────┼────────┼─────────┼──────────────────────┤
+  │ 三航点  │      │     │ 49. │ 0.97   │ 0.78 /  │ 过航点最近           │
+  │ 航路 30 │ ADRC │ ✅  │ 9 s │ m/s    │ 0.26 m  │ 0.14、0.11 m         │
+  │  m      │      │     │     │        │         │                      │
+  ├─────────┼──────┼─────┼─────┼────────┼─────────┼──────────────────────┤
+  │         │ PID  │ ✅  │ 46. │ 1.06   │ 1.50 /  │ 25%                  │
+  │         │      │     │ 5 s │ m/s    │ 0.63 m  │ 的时间有一台桨打满   │
+  ├─────────┼──────┼─────┼─────┼────────┼─────────┼──────────────────────┤
+  │         │      │     │ 266 │ 0.83   │ 0.51 /  │ 走走停停，平均航速   │
+  │         │ LQR  │ ✅  │  s  │ m/s    │ 0.08 m  │ 0.10 m/s，求解超时   │
+  │         │      │     │     │        │         │ 2253 次              │
+  └─────────┴──────┴─────┴─────┴────────┴─────────┴──────────────────────┘
+
+  横移试验结果出来后一起给结论。
+
+● Background command "后台跑 WAM-V 横移试验（开环侧推 + 闭环横移 5 米往返）"
+completed (exit code 0)
+
+  Read 1 file (ctrl+o to expand)
+  ⎿  13 skills available
+
+● 横移试验只跑了 3.4 秒就中断了，后面的阶段都是空的。先查 launch
+  日志看是什么进程退出了。
+
+  Made 1 scratchpad edit +12, ran 1 shell command (ctrl+o to expand)
+
+● launch 自己的输出里没有任何退出记录，横移数据只记到仿真第 6.9 秒。去看 ROS
+  自己写的 launch 日志和 gzserver 是否崩溃。
+
+  Made 1 scratchpad edit +12, ran 1 shell command (ctrl+o to expand)
+
+● ROS 的 launch 日志在机器人启动后没有任何后续记录，连退出信号都没收到，说明进程
+  是被外部强杀而非自行退出。接下来查一下同一时刻 LaDDS
+  仿真是否也被杀，并检查内核是否有 OOM 记录。
+
+  Made 1 scratchpad edit +14, read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● LaDDS 那套仿真也被 killpro.sh 按命令行子串误杀了，这解释了日志中没有退出记录的
+  现象。接下来我会查看那套仿真日志的最后停止时间来确认这一点。
+
+  Made 1 scratchpad edit +11, ran 1 shell command (ctrl+o to expand)
+
+● LaDDS仿真在19:00:30正常关停，我的横移仿真却在生成船只后、19:01左右被无声终止，
+  很可能是对方清理脚本按进程名误杀所致，但无法百分百确认。我会在横移脚本里加一行
+  记录launch退出码，再重跑一次验证。
+
+  Made 1 scratchpad edit +7 -4, ran 1 shell command (ctrl+o to expand)
+
+> 我先杀了，我现在要用otter跑流程，你把航路的逻辑改回之前的
+
+● 你在跑 Otter，我先把自己这边还在跑的横移仿真停掉（只发信号给我自己的脚本，让它
+  按进程组收尾），然后看航路逻辑的改动范围。
+  Made 1 scratchpad edit +19, ran 3 shell commands (ctrl+o to expand)
+  ⎿  Interrupted · What should Claude do instead?
+
+● Background command "重跑 WAM-V 横移试验（开环侧推 + 闭环横移往返）" completed
+(exit code 0)
+
+● 已停下，不再执行任何命令。
+
+  当前状态：
+  - 第二次横移试验的后台任务已经结束（退出码 0），应该是被你那边一起清掉了。我没
+    有再去核对有没有残留进程；我自己的进程都在 ROS 域 171、Gazebo 端口 11371，和
+    Otter 用的域互不影响。
+  - 仓库里我没有改动任何文件，所有脚本和结果都只在 scratchpad 里。
+
+  关于"把航路的逻辑改回之前的"，我理解的是工作区里还没提交的那处改动：多航点航路
+  给横向环的航线，把当前航段的起点固定在上一个航点。涉及这些文件：
+  - decision.py (src/core/decision_module/usv_decision/usv_decision/decision.py)
+    里的 _lateral_route 和 _leg_anchor
+  - protocol.py (src/core/shared/usv_navigation/usv_navigation/protocol.py) 里的
+    leg_anchored_route
+  - test_protocol.py (src/core/shared/usv_navigation/test/test_protocol.py)
+    里对应的测试，以及未跟踪的 test_lateral_route_anchor_ros.py
+  - CLAUDE.md 和 docs/distributed-navigation/README.md 里描述它的那几句
+
+  需要先说明一点：这处改动只影响随参考一起发出的
+  route_x/route_y，而这两个字段只有横向环会用。Otter 是
+  Differential，没有横向环，所以改不改回对 Otter
+  的航行没有影响。另外，改回源码之后还要重新构建 usv_navigation 和 usv_decision
+  到仓库 install/，Otter 流程才会用上。
+
+  请确认你指的是不是这一处。如果是别的（例如 LaDDS
+  多航点的到点切换、重规划方式），告诉我具体现象，我再去找对应的代码。
+
+  横移试验目前只有第一次中断前的 3.4 秒数据：给 50 N
+  右舷侧推时，两台发动机实际转到了命令的 ±23.4°，艇向右舷横移了 0.53
+  米，横移速度还在上升（0.28 m/s），艏向偏了
+  5.7°。数据太短，还不能下"能否矢量平移"的结论。你用完 Otter
+  后我可以接着跑完整的横移试验。
+
+> 平常执行航路点任务的时候wamv是不是都用不到侧推？
+
+● 不是用不到。按现在的配置，WAM-V
+  执行普通航路点任务时侧推是开着的，也确实在出力，只是主要集中在几个过渡阶段。
+
+  配置上
+  - controller_params_wamv.yaml (src/core/shared/usv_navigation/config/robots/wa
+    mv/controller_params_wamv.yaml) 里 lateral_controller.enabled:
+    true，所以在普通导航（NAVIGATE）跟踪时，横向环会叠加在 ADRC/PID/LQR 外面。
+  - 它的输入是艇到航线的横向偏差，死区 0.02 米，横向力限幅 ±100
+    N，换算成归一化命令是 ±0.5。
+  - 刹停（0331）、终点值守（0211/HOLD）以及到达后的收尾都不用侧推。Otter
+    没有这一环。
+
+  今天 9 组仿真里的实际情况（统计的是航行段里侧推命令绝对值大于 0.05
+  的时间占比）
+
+  ┌──────┬──────┬────────────────┬────────────┐
+  │      │ 直线 │      转向      │ 三航点航路 │
+  ├──────┼──────┼────────────────┼────────────┤
+  │ ADRC │ 30%  │ 22%            │ 25%        │
+  ├──────┼──────┼────────────────┼────────────┤
+  │ PID  │ 32%  │ （发散，不算） │ 35%        │
+  ├──────┼──────┼────────────────┼────────────┤
+  │ LQR  │ 3%   │ 5%             │ 5%         │
+  └──────┴──────┴────────────────┴────────────┘
+
+  - 每一组的侧推命令都顶到过限幅 0.5，桨角最大在 22°–45° 之间。
+  - 从直线和转向两组的逐拍数据看，侧推集中出现在三个地方：开头转向第一段航线的几
+    秒、转弯时偏离航线的那段，以及接近终点折返的时候。直线稳定航行时，偏差在死区
+    以内，侧推基本为零。
+  - 三航点航路我只看了汇总，没有逐拍看，推测也是集中在两个转角处。
+  - LQR 的占比低，不是因为它不需要侧推，而是它大部分时间在求解超时、停推。
+
+  还没验证的两点
+  - 表里统计的是横向环请求的侧推。航行中横向力要和前进推力共用两台桨，桨角又限在
+    45° 以内，分配器在这时会削减横向力，实际作用到船体上的会比请求的小。上午的
+    离线计算里，前进命令 0.8 时请求 100 N，实际只给出了 77 N。
+  - 侧推到底帮了多少，我没有对比过。今天没有跑"关掉横向环"的对照组，所以说不出关
+    掉之后航迹会差多少。你用完 Otter 后，我可以在隔离域里补一组
+    lateral_controller.enabled: false 的三航点航路做对比。
+
+> <ide_opened_file>The user opened the file
+  e:\usv_ros_motion_planning-ros2-humble\docs\deployment-guide.md in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+> 你现在在跑仿真吗
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 是的。我第二次横移试验留下了一套仿真，现在还在跑，刚才没核对到，这是我的疏漏：
+
+  - 进程：ros2 launch（pid 14135）、gzserver（14148）、robot_state_publisher、jo
+    int_state_publisher、fake_localization
+  - 环境：ROS 域 171，Gazebo 端口 11371，无界面
+
+  我那边负责下发命令的脚本已经退出了，不会再发推力或桨角命令。推力插件 1
+  秒收不到命令就自动归零，所以这条 WAM-V 只是停在水里。它和你的 Otter 不在同一个
+  ROS 域，话题互相看不见，但 Gazebo 会一直占 CPU。另外你如果再跑
+  killpro.sh，它也会被一起杀掉。
+
+  残留的原因应该是：脚本被直接结束了，没走到最后那段收尾代码，而 launch
+  是单独一个进程组，所以留了下来。
+
+  需要我停掉吗？我只会结束 14135 这一个进程组，不碰别的进程。你也可以自己在 WSL
+  里执行：
+
+  kill -INT -- -14135
+
+> 你先退出这个仿真，我另一个仿真在跑
+
+  Made 1 scratchpad edit +19, ran 1 shell command (ctrl+o to expand)
+
+● 我留下的那套仿真已经关掉了，你在跑的仿真没有受影响。
+
+  - 动手前先核对过：进程组 14135 的组长确实是我那次的 ros2 launch sim_env
+    simulation_support.launch.py ... robot_type:=wamv，并且在 ROS 域 171 里。
+  - 只给这一个进程组发了 SIGINT，里面 5
+    个进程（launch、gzserver、robot_state_publisher、joint_state_publisher、fake
+    _localization）都正常退出了，没用到强杀。
+  - 复查结果：域 171 里已经没有任何进程，Gazebo 端口 11371 也空出来了。
+
+  在你说可以之前，我不会再启动任何仿真。
+
+> <ide_opened_file>The user opened the file
+  e:\usv_ros_motion_planning-ros2-humble\docs\deployment-guide.md in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+> 现在wamv两个推进器能正常回转吗？
+
+● 能转，而且静态到位很准；但转得不快，导航中桨角频繁换向时实际角度跟不跟得上，还
+  没有测过。
+
+  已经确认的（第一次横移试验，中断前 3.4 秒的数据）
+  - 当时命令是左桨 −23.4°、右桨 +23.4°。仿真里两台发动机关节的实测角度是 −23.35°
+    / +23.35°，和命令只差 0.04°，方向也对。
+  - 艇按命令向右舷横移了 0.53 米，前后只动了 0.03
+    米，说明桨角方向和推力合成方向都是对的。
+  - 同时艏向偏了 5.7°（约 −1.6°/s），说明转艏力矩没有完全抵消。只有这 3
+    秒数据，还说不清原因。
+  - 关节实测角度能读到，是因为推力插件里补上了上报关节角的那段（未提交，但已经编
+    进 install）。之前关节状态一直是 0，RViz 里发动机总是朝正后方。
+
+  没测过的：动态跟随
+
+  转向伺服在 wamv_usv_gazebo_thrust_plugin.cc:396-399
+  (src/plugins/gazebo_plugins/usv_gazebo_plugins/src/wamv_usv_gazebo_thrust_plug
+  in.cc#L396-L399)，是比例速度伺服：转速 = 2 × 角度误差，最快 1 rad/s（约
+  57°/s）。照这个算：
+  - 小角度变化是一阶滞后，时间常数 0.5 秒，从 0 转到 23.4° 到位（误差 5%
+    以内）约需 1.5 秒。
+  - 从 −35° 换到 +35° 约需 1.5–2 秒。
+
+  而航控每 0.1 秒发一次桨角，导航中命令换向很频繁。比如 PID 转向那组，0.2–0.3
+  秒内就在 +35° 和 −35° 之间来回切。推力是沿发动机的实际朝向施加的，所以这种时候
+  实际桨角大概率跟不上，推力方向和分配器以为的不一致。
+
+  但今天的 9 组导航仿真只记了命令桨角，没记关节实测角度，所以这部分我只能推算，
+  不能说"已经正常"。另外，插件 1 秒收不到桨角命令时，会把目标角度归零。
+
+  你那边仿真用完后，我可以跑一组三航点航路，同时记录命令桨角和关节实测角度，看清
+  楚换向时的滞后有多大。在你说可以之前，我不会启动。
+
+> 转完的时候会不会计算出侧推力？就现在的控制器来说的话？
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● 会算。现在的控制器每 0.1
+  秒都重新算一次侧推力，既不等桨转完，也不知道桨实际转到了哪里。分两层说。
+
+  1. 侧推力的计算和桨有没有转到位无关
+  - 横向环 lateral_thrust.py
+    (src/core/control_module/controller/controller/lateral_thrust.py) 只看艇的位
+    置、艏向和航线，算出艇到航线的横向偏差，再按比例加微分得到横向力（积分是
+    0）。
+  - 分配器 thruster_output.py
+    (src/core/control_module/controller/controller/thruster_output.py)
+    把横向力、纵向力和转艏力矩换算成桨角和推力，假设桨角立刻就能到位。
+  - 航控把桨角和推力同时发出去（control.py:325-331 (src/core/control_module/usv_
+    control/usv_control/control.py#L325-L331)）。整个控制链只发桨角，不订阅
+    joint_states，读不到发动机的实际角度。
+
+  所以桨还在转的时候，推力已经全量加上了，方向是当时的实际朝向，不是分配器以为的
+  方向。等桨转到位，如果命令这时没再变，推力方向才和计算的一致，侧推力才算真正按
+  要求给出来。如果命令变得比伺服还快（时间常数约 0.5 秒），就一直处在"没转完"的
+  状态。程序里没有"转完再出力"或"按实际桨角修正"的逻辑。
+
+  2. 艇转完弯（艏向对准航线）之后
+
+  只要还偏离航线超过 2 厘米死区，或者偏差还在变化，就会继续算出侧推力，把艇拉回
+  航线，偏差进入死区后才归零。以今天两组 ADRC 的数据为例：
+  - 转向那组：转弯时侧推顶到 −0.5（100 N）。艏向基本对正后，大约第 7–13 秒还有
+    −0.18 → −0.09 → +0.03 的侧推，第 14 秒后偏差进入死区，侧推归零。
+  - 直线那组：开头转向结束后，第 7 秒还有 0.17，第 8 秒 0.05，第 13 秒以后为 0。
+
+  多航点航路在转角之后也是这样，会把艇往航点间的原连线上拉。这里依据的是工作区里
+  那处还没提交的"航段起点固定为上一个航点"的改动；你要是把它改回去，拉向的就是从
+  当前船位重新连出来的那条线。
+
+> 所以现在该如何完善wamv的控制？
+
+● 我的建议是先把横移和桨角滞后测清楚，再按问题从小到大修。下面是今天发现的问题、
+  证据，以及我建议的改法。
+
+  现状问题
+
+  #: 1
+  问题: PID 大角度转向会反向
+  证据: PID 转向那组开反了 32 米。pid_controller.py:68
+  (src/core/control_module/controller/controller/pid_controller.py#L68)
+  对航向控制量做了 wrap_angle，航向误差超过 90° 时符号翻转
+  建议改法: 把规整改成限幅到 ±π。误差小于 90°
+  时和现在完全一样，调好的增益不受影响
+  改动量: 一行，Otter 也受益（YAML 注释说两船 PID 增益相同）
+  ────────────────────────────────────────
+  #: 2
+  问题: LQR 低速时卡死
+  证据: 直线、转向两组都停在离目标 2–4 米处。参考航速低于 0.3 m/s 时，Riccati
+  迭代超过 80 ms 预算；航速为 0 时横向位置控不了，永远不收敛
+  建议改法: 求增益时航速设下限（例如 0.3 m/s），并用上一拍的解作初值
+  改动量: 十几行，Otter 也有同样问题
+  ────────────────────────────────────────
+  #: 3
+  问题: 分配器假设桨角瞬间到位
+  证据: 伺服时间常数约 0.5 秒、最快 57°/s；导航中命令 0.2–0.3 秒就在 ±35°
+  之间换向；航控不读实际桨角
+  建议改法: 先测：记一次航路的命令角和实测角。若确实滞后严重，在分配器里加桨角变
+  化率限制，并减少换向；再进一步可以按实际桨角削减推力（转到位再出力）
+  改动量: 测量不改代码；改法约几十行，集中在 thruster_output.py
+  (src/core/control_module/controller/controller/thruster_output.py)
+  ────────────────────────────────────────
+  #: 4
+  问题: 航行中侧推的作用没验证
+  证据: 9 组里侧推都顶到过 0.5
+  限幅；前进时桨角上限会削减实际横向力；没有关掉侧推的对照组
+  建议改法: 补一组 lateral_controller.enabled: false
+  的对照。如果收益不大，侧推只在低速和靠泊时用
+  改动量: 只改配置
+  ────────────────────────────────────────
+  #: 5
+  问题: 纯横移的效果还没测完
+  证据: 只有 3.4 秒数据：方向对，但艏向在漂（−1.6°/s）
+  建议改法: 跑完开环和闭环横移试验（横移 5 米再回来，同时用艏向环定艏）
+  改动量: 只跑仿真
+
+  另外有一个不属于控制器的问题：代价地图 5
+  米一格，单目标导航的路线会经过栅格中心，在终点冲过头再折返（直线 12 米实际走了
+  15 米）。评估控制效果时最好用多航点航路，靠泊前也要先换细分辨率的地图。
+
+  建议顺序
+  1. 先测（第 3、4、5 项）：三组仿真，每组几分钟，不改代码。结果决定第 3
+     项改不改、侧推放在哪种场景用。
+  2. 修第 1、2 项：改动小、风险低，两种船都受益。改完要用 Otter
+     跑一遍回归，确认没变差。
+  3. 按测量结果改分配器（第 3 项），然后重新调横向环增益。
+  4. 以上稳定后，再做你计划的平行横移靠泊（新的运动模式，需要先换细分辨率地图）
+     。
+
+  WAM-V 默认用的是 ADRC，今天三个场景它都到达了，三航点航路离航线均方根 0.26
+  米。所以第 1、2 项只影响选了 PID 或 LQR 的情况，不急的话可以排在测量后面。
+
+  你现在在用 WSL 跑别的仿真，我这边不会启动任何东西。你想从哪一项开始？等你那边
+  空出来、告诉我可以跑仿真了，我建议先做第一步的三组测量。
+
+> <ide_opened_file>The user opened the file
+  e:\usv_ros_motion_planning-ros2-humble\docs\deployment-guide.md in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+> 现在waypoint半径是多少
+
+  Searched for 4 patterns, read 3 files (ctrl+o to expand)
+
+● 航路点半径不是全局参数，每次下发航路任务（NavigateRoute 服务的 waypoint_radius
+  字段）都单独给一次。现在各入口用的值是：
+
+  ┌────────────────────────┬─────┬───────────────────────────────────────────┐
+  │          入口          │ 半  │                 配置位置                  │
+  │                        │ 径  │                                           │
+  ├────────────────────────┼─────┼───────────────────────────────────────────┤
+  │ LaDDS                  │     │ route.yaml:72                             │
+  │ 多航点航路（0211，star │ 3.0 │ (src/core/communication_module/usv_ladds_ │
+  │ t_ladds_route*.bash）  │  米 │ bridge/config/route.yaml#L72)，源码和     │
+  │                        │     │ install/ 里一致                           │
+  ├────────────────────────┼─────┼───────────────────────────────────────────┤
+  │                        │ 1.5 │ single_leg.yaml:54                        │
+  │ LaDDS 单航段           │  米 │ (src/core/communication_module/usv_ladds_ │
+  │                        │     │ bridge/config/single_leg.yaml#L54)        │
+  ├────────────────────────┼─────┼───────────────────────────────────────────┤
+  │ 我今天的 WAM-V 仿真    │ 1.5 │ 测试脚本里写死的，所以和你 LaDDS 流程里的 │
+  │                        │  米 │  3 米不一样                               │
+  └────────────────────────┴─────┴───────────────────────────────────────────┘
+
+  这个半径管什么
+  - 中间航点算不算经过：route_progress.py
+    (src/core/decision_module/usv_decision/usv_decision/route_progress.py)
+    用两次定位之间的连线和半径圆求交。实际航迹进入圆内就算经过，不要求减速。
+  - 轨迹在转角处的速度：半径越大，转角处允许的速度越高（route_trajectory.py:79
+    (src/core/decision_module/trajectory_planner/trajectory_planner/route_trajec
+    tory.py#L79)，上限是 0.45 × 半径 ÷ 转弯用时），减速也开始得越晚。
+  - 终点不看这个半径：最后一个航点算不算到达，看航控的
+    goal_distance_tolerance（ADRC、PID 是 1.5 米，LQR 是 1.0
+    米），同时速度要低于 0.25 m/s。
+
+  另外，los.switch_dist: 5.0 是另一个参数，管的是 LOS
+  导引在路线点之间什么时候切到下一个点，和航路点半径不是一回事。
+
+> 你试试用16节的航速去到一个航路点，看看会不会转圈
+
+● 先查一下 16 节的航速在代码里会被怎么处理（换算、限幅），再决定怎么跑。
+
+  Searched for 5 patterns (ctrl+o to expand)
+
+● LaDDS 那套 Otter 仿真用的是专门的船模配置，航速上限放到了 20 节，所以 16
+  节（8.23 m/s）的航点会被接受。我按那套配置复现，先看它的启动参数。
+
+  Searched for 1 pattern, read 3 files (ctrl+o to expand)
+
+● 我用Otter在LaDDS中的船模配置（ADRC控制器、单桨最大推力180N、航速上限20节/10.29
+  m/s、航点半径3米）在隔离域复现，16节换算为8.23 m/s；WAM-V上限仅1.5
+  m/s，16节航点会在决策节点被拒收，因此这次用Otter测试。接下来修改测试脚本，让航
+  速、半径和超时时间可配置。
+
+  Made 2 scratchpad edits +37 -10, ran 1 shell command (ctrl+o to expand)
+
+● WSL 里现在没有别的仿真在跑。开始跑两组：一个在正前方 22 米的航点 (45,
+  −10)，一个在右前方约 23 米、偏 31° 的航点 (43, −22)。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 趁仿真在跑，写一个专门判断"有没有转圈"的分析脚本：统计接近航点后的累计转艏圈数
+  、绕航点的次数和到达时的速度。
+
+  Made 2 scratchpad edits +68 (ctrl+o to expand)
+
+● Monitor(Otter 16 节单航点航路：每组开始/结果行，直到 batch done)
+  ⎿  Monitor started · task b9abiy5ft · timeout 1200s
+
+● 两组仿真在后台跑，每组最多约 6
+  分钟。结果出来后我会给出：有没有在航点附近转圈、转了几圈、进入 3
+  米圈时的速度、最终有没有判到达。
+
+● Monitor event: "Otter 16 节单航点航路：每组开始/结果行，直到 batch done"
+  == otter16_ahead -> 45,-10 (09:19:36)
+
+● 第一组（正前方 22 米）已经开始，等结果。
+● Monitor event: "Otter 16 节单航点航路：每组开始/结果行，直到 batch done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor event: "Otter 16 节单航点航路：每组开始/结果行，直到 batch done"
+  == otter16_angled -> 43,-22 (09:21:43)
+
+● 第一组22米直线航段未出现转圈，但因航段太短受加速度和减速限制，最高只到1.89m/s
+  ，没能测试16节的情况。接下来我要查看代价地图范围，找出能布置更长航段的位置来验
+  证高速下是否转圈。
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● 地图是 8.5 公里见方的滚动窗口，往南 60 米左右应该是开阔水面（之前转向场景到过
+  y = −22 没有障碍）。等第二组（斜前方）跑完，再补一组正南方 60
+  米的长航段，让航速真正提起来。
+
+● Monitor event: "Otter 16 节单航点航路：每组开始/结果行，直到 batch done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Background command "隔离域里跑 Otter 16 节单航点航路两组（正前方、斜前方）"
+completed (exit code 0)
+
+● Monitor "Otter 16 节单航点航路：每组开始/结果行，直到 batch done" stream ended
+
+● 这组斜前方测试也没出现转圈，边走边转艏向，最高2.0 m/s，进入3米圈耗时17.3秒，最
+  近离点0.23米，但航速远未达16节是因为航段太短。接下来补测两组更长航段（正南80米
+  需先右转90°，西南66米起步要转约130°），验证航速能否真正提起来。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor(Otter 16 节长航段：每组开始/结果行，直到 batch done)
+  ⎿  Monitor started · task btc62oduh · timeout 1200s
+
+● 两组长航段已经在后台跑了，每组最多约 6 分钟，结果出来后一起汇报。
+
+● Monitor event: "Otter 16 节长航段：每组开始/结果行，直到 batch done"
+  == otter16_long_south -> 23,-90 (09:24:06)
+
+● 正南 80 米这组已开始，等结果。
+
+● Monitor event: "Otter 16 节长航段：每组开始/结果行，直到 batch done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor event: "Otter 16 节长航段：每组开始/结果行，直到 batch done"
+  == otter16_long_back -> -20,-60 (09:26:27)
+
+● 正南 80 米这组：最高 4.57 m/s（约 8.9
+  节），冲过航点后绕回来转了大半圈，但没有反复转圈：
+  - 开航 25.7 秒时，艇以 2.0 m/s 进入离航点 1.5
+    米的范围。控制器判为"收尾"，推力直接归零，不主动刹车，艇靠惯性冲过航点 2.6
+    米，出了 1.5 米圈。
+  - 出圈后控制器恢复跟踪，原地掉头：转艏约 238°（0.66 圈），转艏角速度达 0.5
+    rad/s，绕了一个小弧回来，开航 40.3 秒才判到达，比第一次进圈多用了 14.6 秒。
+  - 另外起步右转 90° 时，边加速边转，横向冲出航线 6.4 米，之后慢慢收回。
+
+  斜着大转角的那组还在跑，等它出结果。
+
+● Monitor event: "Otter 16 节长航段：每组开始/结果行，直到 batch done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Background command "隔离域里跑 Otter 16 节长航段两组（正南 80 米、西南 66
+米大转角）" completed (exit code 0)
+
+● Monitor "Otter 16 节长航段：每组开始/结果行，直到 batch done" stream ended
+
+● 我按 LaDDS 流程里 Otter 的配置跑了 4 组 16 节单航点航路：ADRC
+  控制器、单桨最大推力 180 N、航速上限 20 节、航路点半径 3 米，16 节换算为 8.23
+  m/s。4 组都没有反复转圈，全部判到达。但两组长航段都在航点处冲过头，再掉头绕回
+  来大半圈。
+
+  ┌────────────────┬──────┬──────────┬────────────┬────────────────┬────────┐
+  │      航点      │ 航段 │ 最高航速 │   进 3     │   冲过航点后   │ 判到达 │
+  │                │      │          │ 米圈时航速 │                │        │
+  ├────────────────┼──────┼──────────┼────────────┼────────────────┼────────┤
+  │ 正前方 (45,    │ 22 m │ 1.89 m/s │ 1.35 m/s   │ 滑过 0.5       │ 17 s   │
+  │ −10)           │      │          │            │ m，直接停住    │        │
+  ├────────────────┼──────┼──────────┼────────────┼────────────────┼────────┤
+  │ 斜前方 (43,    │ 23 m │ 2.00 m/s │ 1.41 m/s   │ 滑过 0.6       │ 17 s   │
+  │ −22)           │      │          │            │ m，直接停住    │        │
+  ├────────────────┼──────┼──────────┼────────────┼────────────────┼────────┤
+  │                │      │          │            │ 冲出 2.6       │        │
+  │ 正南 (23, −90) │ 80 m │ 4.57 m/s │ 2.16 m/s   │ m，掉头绕了    │ 40 s   │
+  │                │      │          │            │ 238° 再回来    │        │
+  ├────────────────┼──────┼──────────┼────────────┼────────────────┼────────┤
+  │ 西南 (−20,     │      │          │            │ 冲出 1.6       │        │
+  │ −60)，起步转   │ 66 m │ 4.16 m/s │ 2.10 m/s   │ m，掉头绕了    │ 40 s   │
+  │ 130°           │      │          │            │ 240° 再回来    │        │
+  └────────────────┴──────┴──────────┴────────────┴────────────────┴────────┘
+
+  绕回来的过程（两组长航段一模一样）
+  1. 艇约 2 m/s 进入离航点 1.5 米的到达范围，但速度高于 0.25 m/s，于是判为"收尾"
+     （SETTLING），推力直接归零，不主动刹车（controller.py:60-70
+     (src/core/control_module/controller/controller/controller.py#L60-L70)）。
+  2. 艇靠惯性冲出 1.5 米范围，控制器恢复跟踪，以约 0.5 rad/s
+     原地掉头，绕一个小弧回到航点，多花约 15 秒。
+
+  这次没有测到的
+  - 没真正开到 16 节：80 米航段最高只到 4.6 m/s（约 9 节），推进器最多只用了
+    26%，说明是参考航速本身没给到 16
+    节，不是推力不够。参考航速为什么只到这个值，我还没细查。实际 LaDDS
+    航段是几百米，到点速度可能比 2 m/s
+    高得多。冲得越远、掉头时速度越快，绕的圈越大，就越有可能再次错过 1.5
+    米范围、形成反复转圈。我没测到这种情况，不能排除。
+  - 多航点的中间航点没测：中间航点要进入 3 米圈才算经过。正南那组起步右转 90°
+    时，横向冲出航线 6.4 米。如果高速转角处这样偏出 3 米，中间航点就会被错过，艇
+    只能掉头回来补，这也是一种典型的转圈原因。这一条只是推测。
+
+  如果你在 LaDDS 流程里看到的转圈是上面两种之一，我可以用更长的航段（几百米）再
+  跑一组单航点，再跑一组 16
+  节多航点带转角的航路，直接复现看看。另外我这边已经没有任何仿真在跑了。
+
+> <ide_opened_file>The user opened the file
+  e:\usv_ros_motion_planning-ros2-humble\src\core\shared\usv_navigation\config\
+  robots\otter\controller_params_otter.yaml in the IDE. This may or may not be
+  related to the current task.</ide_opened_file>
+
+> 你测一下多航点的中间航点
+
+● 好的，测 16 节多航点的中间航点。航路点半径照 LaDDS 设 3 米，每段 35–50
+  米，让航速能提起来，设计两条航路：
+  - A，直角转弯：(23,−60) → (−20,−60) → (−20,−95)，起点加三个航点共 3
+    个转角，都是 90° 左右。
+  - B，急转折返：(30,−60) → (0,−35) → (10,−85)，两个中间航点处各要转约 140°。
+
+  先给记录脚本加上"已经过几个航点"这一列，再写一个逐航点的分析脚本。
+
+  Made 3 scratchpad edits +25 -3, ran 2 shell commands (ctrl+o to expand)
+
+● Monitor(Otter 16 节多航点航路：每组开始/结果行，直到 batch done)
+  ⎿  Monitor started · task booest95f · timeout 1500s
+
+● 趁两组运行中，我来写一个逐航点分析脚本：计算每个航点的最近距离、经过时间和速度
+  、各段最大偏航，以及实际转艏角度比几何所需多出的部分（多出来的即为绕圈）。
+
+  Made 2 scratchpad edits +74 (ctrl+o to expand)
+
+● Monitor event: "Otter 16 节多航点航路：每组开始/结果行，直到 batch done"
+  == otter16_route_square -> 23,-60 (09:36:29)
+
+  Read 1 file (ctrl+o to expand)
+
+● 发现分号被 PowerShell/WSL 当成了命令分隔符，导致只跑了第一个航点，后面航点和第
+  二条航路都没传进去。我先让这组单航点跑完作为数据点，同时另写一个用 /
+  分隔航点的脚本来修复问题，不动当前正在运行的任务。
+
+  Made 1 scratchpad edit +22, wrote 1 memory (ctrl+o to expand)
+
+● 新脚本写好了，等当前这组单航点跑完再启动两条多航点航路。
+
+● Monitor event: "Otter 16 节多航点航路：每组开始/结果行，直到 batch done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'passed_waypoints': 1, 'final_status_state': 'GOAL_REACHED',
+  'final_control_state': 'GOAL_REACHED', 'final_reason': ''}
+● 单航点 (23, −60) 那组判到达了。现在启动真正的两条多航点航路。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Background command "隔离域里跑 Otter 16
+节多航点航路两组（直角转弯、急转折返）" failed with exit code 127
+
+● Monitor "Otter 16 节多航点航路：每组开始/结果行，直到 batch done" stream ended
+
+● 正如预料，分号后面那几段被当成命令执行，只报了"找不到命令"，没有副作用。域和端
+  口都空闲，启动两条多航点航路：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor(Otter 16 节多航点航路（/ 分隔）：每组开始/结果行，直到 batch done)
+  ⎿  Monitor started · task bfoc4knpi · timeout 1500s
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor event: "Otter 16 节多航点航路（/ 分隔）：每组开始/结果行，直到 batch
+done"
+  == otter16_rt_square -> 23,-60/-20,-60/-20,-95 (09:38:56)
+
+● 误跑成单航点的那组（正南 50 米）也没有转圈：最高 3.45 m/s，进入 3 米圈时 1.92
+  m/s，滑过航点约 1.35 米后停住，没有掉头。
+
+  现在第一条多航点航路（直角转弯，3 个航点）已经开始，这次参数传对了，等结果。
+
+> 把rviz界面弄出来
+
+● 好的。现在这组是无界面仿真，我不重启它，只在同一个 ROS 域（171）里单独开一个
+  RViz 窗口接上去，后面那组航路也能直接在里面看到。窗口走你 Windows 上的
+  VcXsrv，先确认它在运行、能连上。
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● VcXsrv 在运行，但启动参数里没有 -ac，需要先给 WSL 的地址放行。先在 WSL
+  里查地址，并测一下能不能连上。
+
+  Made 1 scratchpad edit +11, ran 1 shell command (ctrl+o to expand)
+
+● VcXsrv已经可以连接，直接开RViz即可。我会用随包的Otter配置，设置ROS域为171并启
+  用仿真时间，单开一个独立会话运行，避免窗口被后续命令带走。
+
+  Made 1 scratchpad edit +17, ran 2 shell commands (ctrl+o to expand)
+
+● RViz 已经开起来了，窗口应该出现在你的 Windows 桌面上（通过 VcXsrv 转发）。
+
+  - 它接在我这边的 ROS 域 171
+    上，现在显示的是正在跑的直角转弯航路，代价地图已经收到了。
+  - 日志里有一条 GLSL link result 报错，这是经 VcXsrv 间接渲染时常见的着色器提示
+    。如果代价地图显示成纯灰色或不显示，就是它的原因，船、航线、轨迹不受影响。
+  - 每组仿真结束时 Gazebo 会关掉，RViz
+    会短暂没数据。下一组（急转折返）启动后会自动接上；仿真时间重新从 0
+    开始，RViz
+    可能会提示时间回跳并清掉坐标变换，几秒后就会恢复。如果画面卡住，点左下角的
+    Reset。
+  - 这个 RViz 进程（进程组 22286）不会随测试结束自动关闭。你看完告诉我，我只关这
+    一个；你也可以直接关窗口。
+
+  如果桌面上没看到窗口，告诉我，我再排查。
+
+● Monitor event: "Otter 16 节多航点航路（/ 分隔）：每组开始/结果行，直到 batch
+done"
+  {'ready': True, 'waypoints': [[23.0, -60.0], [-20.0, -60.0], [-20.0, -95.0]],
+  'route_response': [True, 'ACCEPTED'], 'arrived': True, 'passed_waypoints': 3,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+  leftover processes in domain 171:
+  == otter16_rt_zigzag -> 30,-60/0,-35/10,-85 (09:41:52)
+
+● 直角转弯航路 3 个航点都经过并判到达了（"残留进程"那行列出的是我刚开的
+  RViz，它也在域 171 里，不是仿真残留）。急转折返那组已经开始。先分析直角这组：
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● 直角这组的过程很清楚：
+  - 没有转圈，也没有漏航点：每个航点都从 0.1–0.6 米处经过，进 3 米圈后 0.6
+    秒内就算经过。到每个航点前都减速到约 1.5 m/s，最高航速 3.35 m/s。
+  - 每个转角都甩出去很远：过 W1 后一边转艏一边加速，横漂速度最高 0.7–0.9
+    m/s，向外甩出 6.6 米；过 W2 后甩出 8.4
+    米。甩出后不回原航线，而是从当前位置斜着直奔下一个航点。这是因为多航点模式每
+    次重规划都从当前船位直连下一个航点，所以离原航线偏得多，但航点本身打得很准。
+  - 总转艏比几何上必需的多了 96°（0.27 圈），都是转角处的 S 形摆动，不是绕圈。
+
+  急转折返那组还在跑，结果出来后一起汇总。RViz 里应该也能看到这组的过程。
+
+> 就是速度太快超出去了，这个怎么改，改到达半径的判断吗？
+
+● 先说结论：改到达半径解决不了这个问题，因为甩出去发生在经过航点之后。数据里每个
+  航点都是从 0.1–0.6
+  米处经过的，判定没有问题。把半径改大反而更糟：代码里转角限速和半径成正比（0.45
+  × 半径 ÷ 转弯用时），半径越大，转角处允许的速度越高。
+
+  真正的原因是转角处"还没转过来就开始加速"。过 W2 后的 7 秒里，艏向从 157° 转到
+  −83°，速度却从 1.47 m/s 加到了 3.0 m/s，横漂 0.9 m/s，于是被甩出去 8
+  米。要改的是转弯时的速度和转艏速率的配合。动手改之前，我先离线核对一下：是参考
+  轨迹本身给的速度太高，还是参考给低了、控制器跟不上。两种原因的改法不一样。
+
+  Searched for 1 pattern, read 1 file (ctrl+o to expand)
+
+● Monitor event: "Otter 16 节多航点航路（/ 分隔）：每组开始/结果行，直到 batch
+done"
+  {'ready': True, 'waypoints': [[30.0, -60.0], [0.0, -35.0], [10.0, -85.0]],
+  'route_response': [True, 'ACCEPTED'], 'arrived': True, 'passed_waypoints': 3,
+  'final_status_state': 'GOAL_REACHED', 'final_control_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● Background command "隔离域里跑 Otter 16
+节多航点航路两组（直角转弯、急转折返）" completed (exit code 0)
+
+● Monitor "Otter 16 节多航点航路（/ 分隔）：每组开始/结果行，直到 batch done"
+stream ended
+
+● 两组多航点航路都跑完了，3 个航点都经过、判到达。现在离线核对转角处参考轨迹给的
+  速度：先看决策节点怎么调用轨迹规划。
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● 急转折返组同样没漏航点,但W2→W3段转艏累计426°(几何上仅需约140°),偏离10米,耗时37
+  .5秒,接近"转圈"情况。接下来查看这段的逐拍数据。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 这426°转艏其实是两段问题叠加：W2处140°急转被甩出10米、多绕了约190°，到W3又因2m
+  /s冲过头滑出1.5米、再绕230°才判到达，和之前两组单航点案例一致。接下来我会用转
+  角前的实际船况离线回放轨迹规划，看参考轨迹给的速度是否合理，确认问题出在规划参
+  考还是控制器跟踪。
+
+  Searched for 1 pattern, read 1 file (ctrl+o to expand)
+
+● 我发现 Otter 的 ADRC 转艏力矩限幅仅±10 N·m，结合20
+  N·m·s/rad的转艏阻尼算出最大转艏角速度为0.5
+  rad/s，与实测吻合，但轨迹规划假设的0.8 rad/s偏高，这正好解释了3
+  m/s下6米转弯半径对应的甩出偏差。接下来我会用转角前后的实际船况离线计算参考轨迹
+  ，查看控制器实际收到的目标航速。
+
+  Made 2 scratchpad edits +39, read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● 用了 16 节以后，"速度太快冲出去"是对的，但原因不在到达半径，而在两个参数和
+  Otter 实际能力不匹配。离线核对的结果：
+
+  ┌─────┬───────────────┬───────┬───────────────┬──────────────────────────┐
+  │ 时  │     位置      │ 实测  │ 控制器拿到的  │           说明           │
+  │ 刻  │               │ 航速  │   目标航速    │                          │
+  ├─────┼───────────────┼───────┼───────────────┼──────────────────────────┤
+  │ 39. │ W2 前 3.5 米  │ 1.56  │ 0.21 m/s      │ 参考要求减速，但艇没减下 │
+  │ 0 s │               │ m/s   │               │ 来                       │
+  ├─────┼───────────────┼───────┼───────────────┼──────────────────────────┤
+  │ 42. │ 过 W2 后正在  │ 1.20  │               │ 参考以为艇已经转过来了， │
+  │ 9 s │ 转弯，艏向还  │ m/s   │ 2.22 m/s      │ 开始要求加速             │
+  │     │ 差 90°        │       │               │                          │
+  └─────┴───────────────┴───────┴───────────────┴──────────────────────────┘
+
+  原因一：转角前减不下速
+  Otter 的 ADRC 航速环比例增益只有 8 N/(m/s)（controller_params_otter.yaml:43
+  (src/core/shared/usv_navigation/config/robots/otter/controller_params_otter.ya
+  ml#L43)）。巡航到 3–4 m/s 时，积分项已经攒了约 70 N 用来抵消阻力；目标降到 0.2
+  m/s 时，比例项只给出 −11
+  N，抵不过积分项，所以桨一直在正推，从来没倒车刹过。这组增益原本是按 1 m/s
+  左右的巡航调的。
+
+  原因二：转弯时提前加速
+  轨迹规划假设艇能以 0.8 rad/s 转艏（los.yaw_rate_max），但 Otter 的 ADRC
+  转艏力矩限在 ±10 N·m，实际最多只能转 0.5 rad/s。参考轨迹"以为"艇两三秒就转过来
+  了，开始要求加速，结果艇一边转一边加速，被甩出去 6–10 米。
+
+  建议的改法（都只改配置，不动代码）
+  1. los.yaw_rate_max 从 0.8 改成 0.45，和 Otter 实际转速对上。离线算过：过 W2
+     后转弯期间，目标航速从 1.07 / 2.22 m/s 降到 0.27 / 0.67
+     m/s。这是可在线修改的热参数，运行中用 ros2 param set
+     就能改，不用重新构建。不过 trajectory_planner_params.yaml (src/core/shared/
+     usv_navigation/config/trajectory_planner/trajectory_planner_params.yaml)
+     是两种船共用的；WAM-V 实测最大转速约 0.35–0.39 rad/s，所以 0.45
+     对它也不算高估。
+  2. 调大 Otter 的 ADRC 航速比例增益（例如从 8 调到
+     40），让它在转角前真的能刹下来，终点冲过头、掉头绕圈也会跟着减轻。这个值需
+     要试，太大可能在巡航时引起推力抖动。
+  3. 到达半径不用改。终点"推力归零、靠惯性滑行"的规则是代码层面的问题，先看前两
+     项能改善多少再说。
+
+  如果你同意，我用 scratch
+  里的配置副本（不改仓库文件），在同一条急转折返航路上跑两组对比：只改第 1
+  项一组，第 1、2 项都改一组。每组约 3 分钟，RViz 里能直接看到。
+
+> 你先试试调航速增益比例，测试一下
+
+● 好的，只改 Otter 的 ADRC 航速比例增益 k_p_speed，其他参数（包括 yaw_rate_max
+  0.8）都不动，跑同一条急转折返航路，和刚才的基线（增益 8）对比。试两个值：40 和
+  80，看变化趋势。配置用 scratch 里的副本，不改仓库文件。
+  Made 2 scratchpad edits +40, ran 1 shell command (ctrl+o to expand)
+
+● Monitor(Otter 航速增益对比（40、80）：每组开始/结果行，直到 batch done)
+  ⎿  Monitor started · task b92190ie1 · timeout 1500s
+
+● 趁两组在跑，给分析脚本补上两项：最小桨命令（负值表示用了倒车刹车）和桨命令抖动
+  程度（增益加大后要看巡航时会不会抖）。
+
+  Made 1 scratchpad edit +7 -2 (ctrl+o to expand)
+
+● Monitor event: "Otter 航速增益对比（40、80）：每组开始/结果行，直到 batch
+done"
+  /mnt/c/WINDOWS/TEMP/claude/e--usv-ros-motion-planning-ros2-humble/abd22797-792
+  a-4285-a83f-646b6d9b1db9/scratchpad/cfg_otter_kp40.yaml: k_p_speed 8.0 -> 40.0
+  == otter16_zigzag_kp40 (09:57:40)
+
+● 增益 40 这组已经开始（配置副本确认只改了 k_p_speed 8 → 40）。RViz
+  里可以直接看。
+
+● Monitor event: "Otter 航速增益对比（40、80）：每组开始/结果行，直到 batch
+done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_control_state': 'GOAL_REACHED', 'final_reason': ''}
+  [INFO] [launch.user]: [usv_navigation] controller_config:
+  /mnt/c/WINDOWS/TEMP/claude/e--usv-ros-motion-planning-ros2-humble/abd22797-792
+  a-4285-a83f-646b6d9b1db9/scratchpad/cfg_otter_kp40.yaml
+  /mnt/c/WINDOWS/TEMP/claude/e--usv-ros-motion-planning-ros2-humble/abd22797-792
+  a-4285-a83f-646b6d9b1db9/scratchpad/cfg_otter_kp80.yaml: k_p_speed 8.0 -> 80.0
+  == otter16_zigzag_kp80 (10:00:48)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 增益 40 的结果出来了，和基线（增益 8）对比：
+
+  ┌──────────────────┬──────────────────┬───────────────────────────────────┐
+  │                  │    基线（8）     │              增益 40              │
+  ├──────────────────┼──────────────────┼───────────────────────────────────┤
+  │ 过 W1 / W2       │ 1.48 / 1.46 m/s  │ 0.66 / 0.68 m/s                   │
+  │ 时航速           │                  │                                   │
+  ├──────────────────┼──────────────────┼───────────────────────────────────┤
+  │ 到终点 W3 时航速 │ 2.00 m/s         │ 1.16 m/s                          │
+  ├──────────────────┼──────────────────┼───────────────────────────────────┤
+  │ 终点掉头绕圈     │ 绕了约 230°      │ 没有（W2→W3 段转艏从 426° 降到    │
+  │                  │                  │ 205°）                            │
+  ├──────────────────┼──────────────────┼───────────────────────────────────┤
+  │ 多转的圈数       │ 0.88 圈          │ 0.29 圈                           │
+  ├──────────────────┼──────────────────┼───────────────────────────────────┤
+  │ 各段最大偏离     │ 5.6 / 8.8 / 10.2 │ 9.4 / 10.3 / 13.1 m（变大了）     │
+  │                  │  m               │                                   │
+  ├──────────────────┼──────────────────┼───────────────────────────────────┤
+  │ 最大桨命令 /     │ 0.23 / 0.05 每秒 │ 0.37 / 0.08 每秒（没有明显抖动）  │
+  │ 抖动             │                  │                                   │
+  └──────────────────┴──────────────────┴───────────────────────────────────┘
+
+  减速的问题解决了，终点也不再绕圈。但转角处甩得更远了：增益大了以后，过了转角艇
+  会更积极地跟着参考加速，而参考仍按 0.8 rad/s 的转速假设，要求艇在还没转过来时
+  就提速。这正好印证了上一条说的第二个原因，单调航速增益解决不了甩弯。
+
+  增益 80 那组正在跑，等它出来再一起看。
+
+> <ide_opened_file>The user opened the file
+  e:\usv_ros_motion_planning-ros2-humble\src\core\shared\usv_navigation\config\
+  robots\otter\controller_params_otter.yaml in the IDE. This may or may not be
+  related to the current task.</ide_opened_file>
+
+> los.yaw_rate_max这个是什么东西？
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● los.yaw_rate_max 是轨迹规划对"艇最快能转多快"的假设，单位
+  rad/s。现在共享配置里是 0.8（trajectory_planner_params.yaml:17
+  (src/core/shared/usv_navigation/config/trajectory_planner/trajectory_planner_p
+  arams.yaml#L17)），约 46°/s。
+
+  决策节点每次规划都会往前推演 10 秒，生成一条带时间、位置、艏向、航速的参考轨迹
+  ，控制器再去跟踪这条轨迹。推演时，"艇的艏向怎么转"就由这个参数限定。它不是控制
+  器的限幅，控制器不会照它限制转速，它只决定参考轨迹"以为"艇能转多快。
+
+  在多航点航路里，它在 route_trajectory.py (src/core/decision_module/trajectory_
+  planner/trajectory_planner/route_trajectory.py) 中用在三个地方：
+  1. 推演中的转艏速率（第 102 行）：推演出来的艏向每秒最多转 0.8
+     rad，转角后的参考位置和艏向都按这个速度"转过去"。
+  2. 转角限速（第 78–79 行）：转弯用时 = 转角 ÷ yaw_rate_max +
+     预瞄时间，转角处航速上限 = 0.45 × 航路点半径 ÷
+     转弯用时。值越小，转弯用时越长，转角处给的航速越低。
+  3. 艏向没对准时限速（第 116 行）：推演艏向和目标方向差超过 0.2 rad
+     时，航速不超过 0.3 × 半径 × yaw_rate_max ÷
+     艏向误差。值越小，没转正之前给的航速越低。
+
+  单目标导航的 LOS 规划（los_trajectory_planner.py (src/core/decision_module/tra
+  jectory_planner/trajectory_planner/los_trajectory_planner.py) 第 88、225
+  行）也用它限制推演转速。保留的圆形巡航任务用它算最小盘旋半径（航速 ÷
+  yaw_rate_max）。
+
+  为什么和甩弯有关
+  Otter 实际最多只能转 0.5 rad/s：ADRC 转艏力矩限幅 ±10 N·m，除以转艏阻尼
+  20，正好 0.5。WAM-V 实测最大约 0.35–0.39 rad/s。参考轨迹按 0.8
+  推演，"以为"艇过了转角两三秒就能转正，于是要求加速；实际艇还在转，一边转一边加
+  速，就被甩了出去。把它改成接近实际能力（比如
+  0.45），参考就会在艇转正前一直压着速度。上次离线核对的数字是：过 W2
+  后正在转弯时，目标航速从 1.07 / 2.22 m/s 降到 0.27 / 0.67 m/s。
+
+  另外两点：
+  - 它是可在线修改的热参数，运行中用 ros2 param set 改决策节点的
+    usv_simulation.trajectory_planner.los.yaw_rate_max
+    就会生效（规划版本会提升，当前轨迹作废重规划），不用重新构建。
+  - 这份 YAML 是 Otter 和 WAM-V 共用的。代码里的缺省值是 0.3，仓库 YAML 里写的是
+    0.8。
+
+  增益 80 那组还在跑，出来后我把三组（8 / 40 / 80）放一起对比。
+
+● Background command "隔离域里跑急转折返航路，ADRC 航速比例增益 40 与 80 各一组"
+completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor "Otter 航速增益对比（40、80）：每组开始/结果行，直到 batch done"
+stream ended
+
+● 三组航速增益的对比都跑完了（同一条急转折返航路，16 节，只改 k_p_speed）：
+
+  ┌───────────────────┬──────────────────┬────────────────┬─────────────────┐
+  │                   │    8（现值）     │       40       │       80        │
+  ├───────────────────┼──────────────────┼────────────────┼─────────────────┤
+  │ 过 W1 / W2 时航速 │ 1.48 / 1.46 m/s  │ 0.66 / 0.68    │ 0.46 / 0.47     │
+  ├───────────────────┼──────────────────┼────────────────┼─────────────────┤
+  │ 到终点 W3 时航速  │ 2.00 m/s         │ 1.16           │ 0.83            │
+  ├───────────────────┼──────────────────┼────────────────┼─────────────────┤
+  │ 终点掉头绕圈      │ 有（约 230°）    │ 没有           │ 没有            │
+  ├───────────────────┼──────────────────┼────────────────┼─────────────────┤
+  │ 多转的圈数        │ 0.88             │ 0.29           │ 0.32            │
+  ├───────────────────┼──────────────────┼────────────────┼─────────────────┤
+  │ 各段最大偏离      │ 5.6 / 8.8 / 10.2 │ 9.4 / 10.3 /   │ 11.5 / 11.3 /   │
+  │                   │  m               │ 13.1           │ 14.9            │
+  ├───────────────────┼──────────────────┼────────────────┼─────────────────┤
+  │ 总用时            │ 77.3 s           │ 74.5 s         │ 80.3 s          │
+  ├───────────────────┼──────────────────┼────────────────┼─────────────────┤
+  │ 最大桨命令 /      │ 0.23 / 0.05 每秒 │ 0.37 / 0.08    │ 0.67 / 0.14     │
+  │ 变化率            │                  │                │                 │
+  └───────────────────┴──────────────────┴────────────────┴─────────────────┘
+
+  结论
+  - 调大航速增益确实能把速度压下来：转角处航速降到原来的一半以下，终点不再冲过头
+    掉头绕圈，多转的圈数从 0.88 降到 0.3 左右。三组都没有用到倒车（最小命令约为
+    0），减速靠的是收推力加船体阻力，所以并没有猛刹。
+  - 但增益越大，转角甩得越远：40 比 8 多甩 1.5–4 米，80 又多甩 1–2
+    米。原因就是刚才说的 yaw_rate_max：参考在艇还没转正时就要求加速，增益越大艇
+    越听话地加速，甩得越远。
+  - 40 比 80 好：80 在转角处只再慢了约 0.2
+    m/s，却甩得更远、用时更长，桨命令变化也翻了一倍。
+
+  单靠航速增益只能解决"冲过头"，解决不了"甩弯"。我建议下一步用增益 40，再加上
+  yaw_rate_max 改成
+  0.45，在同一条航路上跑一组，看甩弯能不能收回来。要跑的话说一声，约 3
+  分钟。RViz 还开着。
+
+> 那试试调los.yaw_rate_max这个呢？
+
+● 好的。为了分清各自的作用，跑两组，都用同一条急转折返航路、16 节：
+  - 只改 yaw_rate_max：0.8 → 0.45，航速增益保持 8；
+  - 两项都改：yaw_rate_max 0.45 加航速增益 40。
+
+  配置仍用 scratch 副本。
+  ⎿  Interrupted · What should Claude do instead?
+
+> 用增益 40，再加上 yaw_rate_max 改成
+  0.45，在同一条航路上跑一组，看甩弯能不能收回来。
+
+  Made 2 scratchpad edits +42, ran 1 shell command (ctrl+o to expand)
+
+● Monitor(Otter 增益 40 + yaw_rate_max 0.45：开始/结果行，直到 batch done)
+  ⎿  Monitor started · task b7rmfu14w · timeout 900s
+
+● 已在后台启动：航速增益 40，yaw_rate_max 0.45，同一条急转折返航路，约 3
+  分钟，RViz 里可以直接看。跑完我会和增益 8、增益 40
+  两组放在一起对比偏离和转角航速。
+
+● Monitor event: "Otter 增益 40 + yaw_rate_max 0.45：开始/结果行，直到 batch
+done"
+  /mnt/c/WINDOWS/TEMP/claude/e--usv-ros-motion-planning-ros2-humble/abd22797-792
+  a-4285-a83f-646b6d9b1db9/scratchpad/cfg_otter_kp40.yaml: k_p_speed 8.0 -> 40.0
+  /mnt/c/WINDOWS/TEMP/claude/e--usv-ros-motion-planning-ros2-humble/abd22797-792
+  a-4285-a83f-646b6d9b1db9/scratchpad/traj_yr0.45.yaml: yaw_rate_max 0.8 -> 0.45
+  == otter16_zigzag_kp40_yr0.45 (10:06:12)
+
+● 两份配置副本都确认无误（k_p_speed 8 → 40，yaw_rate_max 0.8 →
+  0.45），仿真已经开始。
+
+● Background command "隔离域里跑急转折返航路：航速增益 40 加 yaw_rate_max 0.45"
+completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor "Otter 增益 40 + yaw_rate_max 0.45：开始/结果行，直到 batch done"
+stream ended
+
+● 调高 yaw_rate_max
+  后甩弯幅度明显收窄（比纯加增益少甩2-4米），且保留了转角减速、终点不绕圈的优点
+  ，但仍有7-9米偏离未完全收住。接下来看过W2那几秒的逐拍数据，找剩余偏离的来源。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 现在剩下的 7–9 米偏离，是从转过 W2 时这样来的：
+  - 转弯前半段做对了：艇以 0.58 m/s 进弯，按最大转速 0.45 rad/s 转艏，前 3
+    秒航速一直压在 0.6 m/s 左右（50.0–52.6 秒）。
+  - 转弯后半段加速太早：艏向离新航段方向还差 50–90° 时（52.6–55.3
+    秒），航速已经从 0.68 加到 2.0 m/s，58 秒时到了 3.5 m/s。原因是控制器看的是
+    2.6 秒后的参考：参考按 0.45 rad/s 推演，2.6
+    秒后"已经转正"，于是开始给加速的目标。
+  - Otter 在弯里横滑很严重：横向速度最大 −0.75
+    m/s，艏向转过去了，船身还在往外滑。这是 Otter
+    船体横向阻尼小造成的，它没有侧推，控制器管不了这部分。
+
+  结论：yaw_rate_max 0.45 加航速增益 40 是目前最好的一组。航点都能从 1
+  米内经过，终点不再掉头绕圈，多转从 0.88 圈降到 0.22 圈，后两段比原配置少甩约
+  1.5 米。但甩弯没有完全收住，还剩 7–9 米。
+
+  还要说明一点：这些偏离是相对"航点之间的原连线"量的。多航点模式每次重规划都从当
+  前船位直连下一个航点，所以艇甩出去后不会回原航线，而是斜着直奔下一个航点。航点
+  能打准，但离原航线会偏得多。
+
+  如果还要再收，下一步可以试这两种（仍然只改配置）：
+  1. yaw_rate_max 再降到 0.3（代码里的缺省值），让参考在艇转正之前压速更久。这是
+     我更推荐的一项，直接针对"加速太早"。
+  2. Otter 的 ADRC 转艏力矩限幅从 10 N·m 适当放大（比如
+     20），让艇真的转得更快。但艏向环的增益是在 10 N·m
+     下调的，放大后可能来回摆，风险比第 1 项大。
+
+  要不要接着试第 1 项？另外，目前所有改动都只在 scratch
+  的配置副本里，仓库文件一个都没动。确定用哪组参数之后，再改仓库里的 YAML。
+
+> 把航速增益调低呗
+
+● 好的，yaw_rate_max 保持 0.45，把航速增益从 40 往下调，试 20 和 12
+  两档，同一条急转折返航路。增益低了，转角后加速会更慢、甩得更少；代价是转角前可
+  能减速不够。看看两者怎么平衡。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor(Otter yaw_rate_max 0.45 下航速增益 20、12：开始/结果行，直到 batch
+         done)
+  ⎿  Monitor started · task bcia0fwcm · timeout 1200s
+
+● 两组（航速增益 20、12）已在后台依次跑，共约 6–7 分钟，RViz
+  里能看到。跑完后会和增益 8、40 两组放在一起对比。
+● Monitor event: "Otter yaw_rate_max 0.45 下航速增益 20、12：开始/结果行，直到
+batch done"
+  == otter16_zigzag_kp20_yr0.45 (10:12:05)
+
+● 增益 20 这组已开始。
+
+● Monitor event: "Otter yaw_rate_max 0.45 下航速增益 20、12：开始/结果行，直到
+batch done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_control_state': 'GOAL_REACHED', 'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 增益 20 这组的结果：各段最大偏离 5.8 / 6.7 / 8.0
+  米，是目前几组里最小的；转角航速 0.9 m/s，终点 1.45 m/s 也没有掉头绕圈；总用时
+  73.3 秒，也是最快的。等增益 12 那组出来再一起比。
+
+● Monitor event: "Otter yaw_rate_max 0.45 下航速增益 20、12：开始/结果行，直到
+batch done"
+  == otter16_zigzag_kp12_yr0.45 (10:15:15)
+
+● 增益 12 这组已开始，约 3 分钟。
+
+● Background command "隔离域里跑急转折返航路：yaw_rate_max 0.45，航速增益 20 与
+12 各一组" completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor "Otter yaw_rate_max 0.45 下航速增益 20、12：开始/结果行，直到 batch
+done" stream ended
+
+● 5 组对比（同一条急转折返航路，16 节，每组各跑一次）：
+
+  ┌────────────────────┬──────────────┬────────┬────────┬────────┬────────┐
+  │    航速增益 /      │     8 /      │ 40 /   │ 40 /   │ 20 /   │ 12 /   │
+  │    yaw_rate_max    │ 0.8（现值）  │  0.8   │  0.45  │  0.45  │  0.45  │
+  ├────────────────────┼──────────────┼────────┼────────┼────────┼────────┤
+  │                    │ 5.6 / 8.8 /  │ 9.4 /  │ 7.2 /  │ 5.8 /  │ 4.9 /  │
+  │ 各段最大偏离（m）  │ 10.2         │ 10.3 / │ 7.0 /  │ 6.7 /  │ 6.6 /  │
+  │                    │              │  13.1  │ 8.8    │ 8.0    │ 7.3    │
+  ├────────────────────┼──────────────┼────────┼────────┼────────┼────────┤
+  │ 过 W1 / W2         │ 1.48 / 1.46  │ 0.66 / │ 0.58 / │ 0.92 / │ 1.22 / │
+  │ 航速（m/s）        │              │  0.68  │  0.57  │  0.87  │  1.13  │
+  ├────────────────────┼──────────────┼────────┼────────┼────────┼────────┤
+  │ 到终点航速（m/s）  │ 2.00         │ 1.16   │ 1.07   │ 1.45   │ 1.73   │
+  ├────────────────────┼──────────────┼────────┼────────┼────────┼────────┤
+  │ 终点掉头绕圈       │ 有           │ 没有   │ 没有   │ 没有   │ 没有   │
+  ├────────────────────┼──────────────┼────────┼────────┼────────┼────────┤
+  │ 多转的圈数         │ 0.88         │ 0.29   │ 0.22   │ 0.20   │ 0.18   │
+  ├────────────────────┼──────────────┼────────┼────────┼────────┼────────┤
+  │ 总用时（s）        │ 77.3         │ 74.5   │ 77.6   │ 73.3   │ 71.4   │
+  └────────────────────┴──────────────┴────────┴────────┴────────┴────────┘
+
+  结论
+  - 在 yaw_rate_max 0.45 下，增益调低确实甩得更少：40 → 20 →
+    12，偏离一路变小，后两段比原配置少甩 2–3 米。
+  - 代价是到终点的航速一路升高：1.07 → 1.45 → 1.73 m/s。原配置在 2.0 m/s
+    时就出现了掉头绕圈，增益 12 已经比较接近这个值。
+  - 我建议用增益 20 加 yaw_rate_max
+    0.45：甩弯和最小值差不了多少，到终点航速离出问题的 2 m/s
+    还有余量，用时也短。
+
+  还没验证的
+  - 每组只跑了一次，0.5 米左右的差别可能是随机波动，不能当成确定的结论。
+  - 只在这一条航路上试过。终点绕圈最明显的是两条长单航段（正南 80 米、西南 66
+    米），那里到终点航速更高，还没用新参数复测。
+  - yaw_rate_max 在 Otter 和 WAM-V 共用的 YAML 里，改了会影响 WAM-V。WAM-V
+    实测最大转速约 0.35–0.39 rad/s，0.45 不算高估，但 WAM-V 没有用新值复测过。
+
+  建议下一步用增益 20 加 0.45，再跑直角航路和正南 80 米长单航段两组复核（约 7
+  分钟）。都没问题的话，再改仓库里的两个 YAML（Otter 的 k_p_speed 8 → 20，共享的
+  yaw_rate_max 0.8 → 0.45），并重新构建 usv_navigation 到
+  install/。要我接着跑复核吗？
+
+> <ide_opened_file>The user opened the file
+  e:\usv_ros_motion_planning-ros2-humble\src\core\shared\usv_navigation\config\
+  robots\otter\controller_params_otter.yaml in the IDE. This may or may not be
+  related to the current task.</ide_opened_file>
+
+> 用8和0.45呢
+
+● 好的，跑航速增益 8（现值）加 yaw_rate_max
+  0.45，同一条急转折返航路。这组正好能看出单改 yaw_rate_max 有什么效果。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor(Otter 航速增益 8 + yaw_rate_max 0.45：开始/结果行，直到 batch done)
+  ⎿  Monitor started · task b7mupv9ge · timeout 900s
+
+● 已在后台启动，约 3 分钟，出来后补进对比表。
+
+● Monitor event: "Otter 航速增益 8 + yaw_rate_max 0.45：开始/结果行，直到 batch
+done"
+  == otter16_zigzag_kp8_yr0.45 (10:27:48)
+
+● 已开始，等结果。
+
+● Background command "隔离域里跑急转折返航路：航速增益 8 加 yaw_rate_max 0.45"
+completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor "Otter 航速增益 8 + yaw_rate_max 0.45：开始/结果行，直到 batch done"
+stream ended
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 增益 8（现值）加 yaw_rate_max 0.45
+  这组跑完了，补进对比表（同一条急转折返航路，每组一次）：
+
+  航速增益 / yaw_rate_max: 各段最大偏离（m）
+  8 / 0.8（现值）: 5.6 / 8.8 / 10.2
+  40 / 0.45: 7.2 / 7.0 / 8.8
+  20 / 0.45: 5.8 / 6.7 / 8.0
+  12 / 0.45: 4.9 / 6.6 / 7.3
+  8 / 0.45: 4.3 / 6.4 / 6.9
+  ────────────────────────────────────────
+  航速增益 / yaw_rate_max: 过 W1 / W2 航速（m/s）
+  8 / 0.8（现值）: 1.48 / 1.46
+  40 / 0.45: 0.58 / 0.57
+  20 / 0.45: 0.92 / 0.87
+  12 / 0.45: 1.22 / 1.13
+  8 / 0.45: 1.44 / 1.32
+  ────────────────────────────────────────
+  航速增益 / yaw_rate_max: 到终点航速（m/s）
+  8 / 0.8（现值）: 2.00
+  40 / 0.45: 1.07
+  20 / 0.45: 1.45
+  12 / 0.45: 1.73
+  8 / 0.45: 1.93
+  ────────────────────────────────────────
+  航速增益 / yaw_rate_max: 终点停住时离航点（到达判定 1.5 m）
+  8 / 0.8（现值）: 滑出 1.5 m，掉头绕圈
+  40 / 0.45: —
+  20 / 0.45: 0.27 m
+  12 / 0.45: 1.08 m
+  8 / 0.45: 1.24 m
+  ────────────────────────────────────────
+  航速增益 / yaw_rate_max: 多转的圈数
+  8 / 0.8（现值）: 0.88
+  40 / 0.45: 0.22
+  20 / 0.45: 0.20
+  12 / 0.45: 0.18
+  8 / 0.45: 0.17
+  ────────────────────────────────────────
+  航速增益 / yaw_rate_max: 总用时（s）
+  8 / 0.8（现值）: 77.3
+  40 / 0.45: 77.6
+  20 / 0.45: 73.3
+  12 / 0.45: 71.4
+  8 / 0.45: 70.6
+
+  结论
+  - 只改 yaw_rate_max 0.45、增益保持
+    8，在这条航路上效果最好：甩弯最小，比原配置少甩 1.3–3.3 米；多转从 0.88
+    圈降到 0.17 圈；用时也最短。说明甩弯主要是 yaw_rate_max
+    估高了造成的，调高航速增益反而让甩弯变大。
+  - 但终点绕圈只是勉强避开了：这组到终点时 1.93 m/s，推力归零后滑到离航点 1.24
+    米处停住，离 1.5 米的判定圈只差 0.26 米。原配置 2.00 m/s 时就滑出了圈，掉头
+    绕了一圈。航段再长一点、到点再快一点，就可能又绕圈。之前正南 80 米那组到点是
+    2.16 m/s。
+  - 增益 20 在终点最稳：停在离航点 0.27 米处，代价是转角多甩约 1–1.5 米。
+
+  所以 yaw_rate_max 改成 0.45 是确定有好处的。航速增益用 8 还是
+  20，取决于你更在意转角甩弯还是终点绕圈。这个问题最好在终点绕圈最明显的正南 80
+  米长单航段上，用 8/0.45 和 20/0.45 各跑一组，直接看会不会绕圈，约 6
+  分钟。要跑吗？
+
+> 终点判定圈也改成3吧
+
+● Your account is on hold and can't use Claude Code. View details or
+  appeal: https://claude.ai/restricted
+
+> 终点判定圈也改成3吧
+
+● 好的，把终点判定圈从 1.5 米改成 3 米，也就是 ADRC 的
+  goal_distance_tolerance，现在用的就是这个控制器。先说清楚这个改动的含义：
+  - 艇进入离终点 3 米的圈内、航速不超过 0.25
+    m/s，就算到达，所以最终停船位置的精度也放宽到 3 米。
+  - 进圈时如果航速还高，现在的规则是推力归零、靠惯性滑行。改成 3 米后，归零会从
+    3 米处就开始，艇可能会停在终点前面一点。
+
+  我先在 scratch 配置副本里加上这一项，搭配增益 8 加 yaw_rate_max
+  0.45，跑两组：正南 80
+  米长单航段（之前终点绕圈最明显的那组），和急转折返航路。仓库文件暂时不动。
+
+  Made 2 scratchpad edits +48, ran 1 shell command (ctrl+o to expand)
+
+● Monitor(Otter 终点判定 3 米复测：开始/结果行，直到 batch done)
+  ⎿  Monitor started · task bzywckop8 · timeout 1200s
+
+● 两组已在后台依次跑（正南 80 米单航段，然后是急转折返航路），共约 6 分钟。
+
+  还要说明一点：Otter 配置里 PID 的终点判定也是 1.5 米，LQR 是 1.0
+  米。这次只改了正在用的 ADRC。确定要写进仓库的话，要不要三个一起改成 3
+  米，到时候你决定。
+
+● Monitor event: "Otter 终点判定 3 米复测：开始/结果行，直到 batch done"
+  /mnt/c/WINDOWS/TEMP/claude/e--usv-ros-motion-planning-ros2-humble/abd22797-792
+  a-4285-a83f-646b6d9b1db9/scratchpad/cfg_otter_kp8_tol3.0.yaml: k_p_speed 8.0
+  -> 8.0; goal_distance_tolerance 1.5 -> 3.0
+  /mnt/c/WINDOWS/TEMP/claude/e--usv-ros-motion-planning-ros2-humble/abd22797-792
+  a-4285-a83f-646b6d9b1db9/scratchpad/traj_yr0.45.yaml: yaw_rate_max 0.8 -> 0.45
+  == otter16_south_kp8_yr0.45_tol3.0 (10:53:54)
+
+● 配置副本确认无误（goal_distance_tolerance 1.5 → 3.0，yaw_rate_max 0.8 →
+  0.45，增益保持 8），正南 80 米这组已开始。
+
+● Monitor event: "Otter 终点判定 3 米复测：开始/结果行，直到 batch done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'passed_waypoints': 1, 'final_status_state': 'GOAL_REACHED',
+  'final_control_state': 'GOAL_REACHED', 'final_reason': ''}
+  /mnt/c/WINDOWS/TEMP/claude/e--usv-ros-motion-planning-ros2-humble/abd22797-792
+  a-4285-a83f-646b6d9b1db9/scratchpad/cfg_otter_kp8_tol3.0.yaml: k_p_speed 8.0
+  -> 8.0; goal_distance_tolerance 1.5 -> 3.0
+  /mnt/c/WINDOWS/TEMP/claude/e--usv-ros-motion-planning-ros2-humble/abd22797-792
+  a-4285-a83f-646b6d9b1db9/scratchpad/traj_yr0.45.yaml: yaw_rate_max 0.8 -> 0.45
+  == otter16_zigzag_kp8_yr0.45_tol3.0 (10:56:14)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 正南 80 米这组，新配置（增益 8、yaw_rate_max 0.45、终点判定 3
+  米）和原配置对比：
+
+  ┌─────────────────┬──────────────────────┬──────────┐
+  │                 │        原配置        │  新配置  │
+  ├─────────────────┼──────────────────────┼──────────┤
+  │ 进 3 米圈时航速 │ 2.16 m/s             │ 2.14 m/s │
+  ├─────────────────┼──────────────────────┼──────────┤
+  │ 终点掉头绕圈    │ 绕了 238°（0.66 圈） │ 没有     │
+  ├─────────────────┼──────────────────────┼──────────┤
+  │ 判到达用时      │ 40.3 s               │ 29.7 s   │
+  ├─────────────────┼──────────────────────┼──────────┤
+  │ 停住时离航点    │ 1.36 m               │ 0.45 m   │
+  └─────────────────┴──────────────────────┴──────────┘
+
+  到点速度几乎一样（都约 2.1 m/s），但判定圈放到 3 米后，艇滑过航点在 3
+  米圈内就停住了，不再滑出去掉头，到达快了 10 秒以上。急转折返那组还在跑。
+
+● Background command "隔离域里跑增益 8、yaw_rate_max 0.45、终点判定 3 米：正南
+80 米与急转折返各一组" completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+● Monitor "Otter 终点判定 3 米复测：开始/结果行，直到 batch done" stream ended
+
+● 两组复测都跑完了。新配置是：航速增益 8 不变，yaw_rate_max 0.45，终点判定 3
+  米。
+
+  ┌───────────────┬────────────────┬────────────────┬───────────┬───────────┐
+  │               │ 急转折返（原配 │ 急转折返（新配 │ 正南 80   │ 正南 80   │
+  │               │      置）      │      置）      │ 米（原配  │ 米（新配  │
+  │               │                │                │   置）    │   置）    │
+  ├───────────────┼────────────────┼────────────────┼───────────┼───────────┤
+  │ 各段最大偏离  │ 5.6 / 8.8 /    │ 4.3 / 6.4 /    │ 6.45      │ 4.73      │
+  │ （m）         │ 10.2           │ 7.0            │           │           │
+  ├───────────────┼────────────────┼────────────────┼───────────┼───────────┤
+  │ 多转的圈数    │ 0.88           │ 0.17           │ 0.68      │ 0.02      │
+  ├───────────────┼────────────────┼────────────────┼───────────┼───────────┤
+  │ 终点掉头绕圈  │ 有             │ 没有           │ 有        │ 没有      │
+  ├───────────────┼────────────────┼────────────────┼───────────┼───────────┤
+  │ 停住时离终点  │ 1.37 m         │ 0.21 m         │ 1.36 m    │ 0.45 m    │
+  ├───────────────┼────────────────┼────────────────┼───────────┼───────────┤
+  │ 总用时        │ 77.3 s         │ 69.6 s         │ 40.3 s    │ 29.7 s    │
+  └───────────────┴────────────────┴────────────────┴───────────┴───────────┘
+
+  两条航路上，甩弯、终点绕圈都明显改善，用时也更短，航点都从 0.5
+  米以内经过。急转折返航路上，判定圈 1.5 米和 3
+  米的结果几乎一样（之前那组也没绕圈），差别主要体现在正南 80
+  米这种到点速度高的长航段上。
+
+  到现在为止所有改动都只在 scratch 的配置副本里。要真正用到你的 LaDDS
+  流程里，需要改仓库里的这几处，再重新构建 usv_navigation 到 install/：
+  1. trajectory_planner_params.yaml (src/core/shared/usv_navigation/config/traje
+     ctory_planner/trajectory_planner_params.yaml)：los.yaw_rate_max 0.8 →
+     0.45。这份是 Otter 和 WAM-V 共用的，WAM-V 没有用新值复测过。
+  2. controller_params_otter.yaml (src/core/shared/usv_navigation/config/robots/
+     otter/controller_params_otter.yaml)：ADRC 的 goal_distance_tolerance 1.5 →
+     3.0。同一文件里 PID 是 1.5、LQR 是 1.0，另外还有一份
+     adrc_controller_params_otter.yaml 也写着 1.5。
+
+  我需要你确认两件事：
+  - 现在就写进仓库并重新构建吗？构建会覆盖 install/ 里的配置，你那边如果正在用
+    install/ 跑仿真，最好先停掉再构建。
+  - 终点判定 3 米只改 ADRC，还是 PID、LQR 和那份
+    adrc_controller_params_otter.yaml 也一起改？
+
+> 你多测几个参数帮我调一个最优参数
+
+● 好的，我来做一轮参数扫描。思路是：
+  - 固定：终点判定 3 米（你已经定了）；16 节；航路点半径 3 米；LaDDS 的 Otter
+    船模配置。
+  - 扫描：yaw_rate_max 取 0.3 / 0.45 / 0.6，ADRC 航速增益取 8 / 15 / 25，共 9
+    组，先在最难的急转折返航路上跑。其中 8 / 0.45 刚才已经跑过，所以新跑 8
+    组，约 25 分钟。
+  - 第二轮：挑出前两三名，在直角航路和正南 80 米长航段上复核，并在急转折返航路上
+    重复一次，看随机波动有多大。如果第一轮显示转艏能力是瓶颈，再试放大 Otter 的
+    ADRC 转艏力矩限幅。
+  - 评价指标：航点都要从 3 米内经过、终点不绕圈是前提；在此基础上比较各段最大偏
+    离（甩弯）、多转的圈数和总用时。
+
+  仍然只用 scratch 配置副本，仓库不动。先确认 WSL 里没有你的仿真在跑：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● WSL 里没有别的仿真在跑（RViz 也已经关了）。写扫描脚本和汇总评分脚本：
+
+  Made 4 scratchpad edits +131 (ctrl+o to expand)
+
+● 先用已有的急转折返结果试一下汇总脚本，确认能正常算出来：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 汇总脚本验证通过，原配置终点掉头233°，其他组均在5°以内，差异可区分。现在启动第
+  一轮测试：针对急转折返航路，组合yaw_rate_max（0.3/0.45/0.6）与航速增益（8/15/2
+  5），终点判定3米、转艏力矩10N·m，共9组，并重跑一次8/0.45组用于估计随机波动。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● API Error: Connection lost mid-response. The response above may be
+  incomplete.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor(第一轮扫描：每组结果行，直到 batch done)
+  ⎿  Monitor started · task b5msa7pzg · timeout 1800s
+
+● 第一轮 9 组已在后台依次跑，约 28
+  分钟。每组跑完我会收到通知，全部完成后汇总排名，再决定第二轮复核哪几组。
+
+● Monitor event: "第一轮扫描：每组结果行，直到 batch done"
+  {'arrived': True, 'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● 第一组（8 / 0.3）到达了，继续等其余 8 组。
+
+● Monitor event: "第一轮扫描：每组结果行，直到 batch done"
+  {'arrived': True, 'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● 第 2 组（15 / 0.3）也到达了。
+
+● Monitor event: "第一轮扫描：每组结果行，直到 batch done"
+  {'arrived': True, 'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The in-progress run has no meta.json yet; make the summary skip folders
+  without it.
+
+  Made 1 scratchpad edit +3 -1, ran 1 shell command (ctrl+o to expand)
+
+● yaw_rate_max 0.3 的三组都到达了，甩弯比 0.45 又小了一截：增益 8 时各段最大偏离
+  3.2 / 5.6 / 5.9 米（0.45 时是 4.3 / 6.4 / 7.0）。代价是用时多了约 6 秒（76.1
+  秒对 69.6 秒）。同样是增益越低甩得越少。还剩 6 组。
+
+● Monitor event: "第一轮扫描：每组结果行，直到 batch done"
+  {'arrived': True, 'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● 第 4 组（8 / 0.45，重复测量）到达了。
+
+● Monitor event: "第一轮扫描：每组结果行，直到 batch done"
+  {'arrived': True, 'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● 第 5 组（15 / 0.45）到达了，还剩 4 组。
+
+● Monitor event: "第一轮扫描：每组结果行，直到 batch done"
+  {'arrived': True, 'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● 第 6 组（25 / 0.45）到达了，还剩 yaw_rate_max 0.6 的 3 组。
+
+● Monitor event: "第一轮扫描：每组结果行，直到 batch done"
+  {'arrived': True, 'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● 第 7 组（8 / 0.6）到达了。
+
+● Monitor event: "第一轮扫描：每组结果行，直到 batch done"
+  {'arrived': True, 'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED',
+  'final_reason': ''}
+
+● 第 8 组（15 / 0.6）到达了，只剩最后一组。
+
+● Background command "第一轮参数扫描：急转折返航路，yaw_rate_max × 航速增益 共 9
+组" completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor "第一轮扫描：每组结果行，直到 batch done" stream ended
+
+● 第一轮9组数据显示，降低航速增益和yaw_rate_max都能减少甩弯但增速增益不增加用时
+  ，8/0.45组重复测试偏差仅约0.1米，验证了结果真实可靠。接下来我会测试更低的增益
+  值（5）配合0.3/0.45，并尝试把转艏力矩限幅从10放大到20搭配增益8，看能否在不牺牲
+  速度的情况下进一步减少甩弯，共4组约13分钟。
+
+  Ran 1 shell command (ctrl+o to expand)
+● Monitor(第二轮扫描：只报失败或结束)
+  ⎿  Monitor started · task bfh9771d0 · timeout 1500s
+
+● 第二轮 4 组已在后台跑，这次只在出现未到达或全部结束时提醒我，约 13 分钟。
+
+> <ide_opened_file>The user opened the file
+  e:\usv_ros_motion_planning-ros2-humble\src\core\shared\usv_navigation\config\
+  robots\otter\controller_params_otter.yaml in the IDE. This may or may not be
+  related to the current task.</ide_opened_file>
+
+> 先结束一下，现在哪套参数最好
+
+● 好的，先停掉第二轮。先结束扫描脚本本身，免得它接着启动下一组；再给正在跑的那组
+  发中断，让它按自己的进程组收尾。只动 ROS 域 171 里我自己的进程。
+
+  Made 1 scratchpad edit +25, ran 1 shell command (ctrl+o to expand)
+
+● Monitor event: "第二轮扫描：只报失败或结束"
+  rclpy._rclpy_pybind11.RCLError: failed to shutdown: rcl_shutdown already
+  called on the given context, at ./src/rcl/init.c:241
+
+● Background command "第二轮扫描：增益 5，以及转艏力矩限幅 20 的组合，共 4 组"
+completed (exit code 0)
+
+● Monitor "第二轮扫描：只报失败或结束" stream ended
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● 中断发生在第二轮最后一组仿真（8/0.8/力矩20），前3组已跑完且扫描脚本已结束不会
+  再启动新仿真；nav.py退出时报了rclpy重复关闭错误，可能未完全终止launch进程组，
+  停止脚本40秒后会按进程组补杀，我先等确认，同时汇总已有结果。
+
+  Read 1 file, ran 2 shell commands (ctrl+o to expand)
+
+● 停止脚本卡住了，launch进程组（组长ros2，pid
+  27725）仍在运行，原因是残留检测误把脚本自身的子进程和进程组也当成了要清理的残
+  留。改用之前核对过的单组结束脚本，只针对27725这一组执行结束操作。
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● 停止脚本自己还在空转（进程组 27934，里面只有它和它的子进程），直接结束这一组：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Background command "结束本会话（域 171）的第二轮扫描并确认无残留" failed with
+exit code 15
+
+● 已经全部停下来了，WSL 里我这边没有任何残留进程，Gazebo
+  端口也空出来了。（那个卡住的停止脚本在我补刀前已经自行退出。）
+
+  目前最好的参数
+
+  两轮共 13 组，全在急转折返航路上跑，16 节，终点判定都是 3
+  米，每组都到达、终点都没掉头。挑出代表性的几组：
+
+  ┌───────────────┬────────┬────────────┬────────────────┬─────┬───────────┐
+  │     方案      │ 航速增 │ yaw_rate_m │ 各段最大偏离（ │ 均  │   用时    │
+  │               │   益   │     ax     │      m）       │ 值  │           │
+  ├───────────────┼────────┼────────────┼────────────────┼─────┼───────────┤
+  │ 原配置（终点  │        │            │ 5.6 / 8.8 /    │ 8.1 │ 77.3 s，  │
+  │ 判定 1.5 米） │ 8      │ 0.8        │ 10.2           │ 9   │ 终点掉头  │
+  │               │        │            │                │     │ 233°      │
+  ├───────────────┼────────┼────────────┼────────────────┼─────┼───────────┤
+  │ A（推荐）     │ 8      │ 0.3        │ 3.2 / 5.6 /    │ 4.9 │ 76.1 s    │
+  │               │        │            │ 5.9            │ 0   │           │
+  ├───────────────┼────────┼────────────┼────────────────┼─────┼───────────┤
+  │ B（偏快）     │ 8      │ 0.45       │ 4.3 / 6.5 /    │ 5.9 │ 69.9 s    │
+  │               │        │            │ 7.0            │ 5   │           │
+  ├───────────────┼────────┼────────────┼────────────────┼─────┼───────────┤
+  │ C             │ 5      │ 0.3        │ 2.8 / 5.6 /    │ 4.7 │ 75.5 s    │
+  │               │        │            │ 5.7            │ 1   │           │
+  ├───────────────┼────────┼────────────┼────────────────┼─────┼───────────┤
+  │ D             │ 5      │ 0.45       │ 3.8 / 6.3 /    │ 5.6 │ 68.6 s    │
+  │               │        │            │ 6.7            │ 0   │           │
+  ├───────────────┼────────┼────────────┼────────────────┼─────┼───────────┤
+  │ 力矩限幅放大  │ 8      │ 0.6        │ 5.1 / 7.2 /    │ 6.7 │ 65.9 s    │
+  │ 到 20         │        │            │ 8.1            │ 6   │           │
+  └───────────────┴────────┴────────────┴────────────────┴─────┴───────────┘
+
+  我推荐 A：航速增益保持 8 不动，yaw_rate_max 改成 0.3，终点判定改成 3 米。
+  - 甩弯比原配置减少约 40%（均值 8.19 → 4.90
+    米），终点不再掉头，用时还略短一点。
+  - 只需要改一个共享参数和一个判定半径，调好的航速增益不用动。
+  - 把增益降到 5 只再少甩 0.2–0.35
+    米，而降低增益会削弱抗风浪时的保速能力，不值得。
+  - 放大转艏力矩限幅几乎没用（0.6 时均值只从 6.99 降到 6.76），不改。
+  - 如果更在意航速，用 B：每段快约 2 秒，代价是多甩约 1 米。
+
+  还没验证的
+
+  - A 只在急转折返航路上跑过，没在直角航路和正南 80 米长航段上复核。B 在正南 80
+    米上验证过，没问题。
+  - yaw_rate_max 是 Otter 和 WAM-V 共用的。0.3 正好是代码里的缺省值，低于 WAM-V
+    实测的转速（约 0.35–0.39），偏保守，但 WAM-V 没用它测过。
+  - 全部是仿真，海面没有风、流。
+
+  要真正用上需要做的
+
+  改仓库里两处，再重新构建 usv_navigation 到 install/：
+  1. trajectory_planner_params.yaml (src/core/shared/usv_navigation/config/traje
+     ctory_planner/trajectory_planner_params.yaml)：los.yaw_rate_max 0.8 →
+     0.3（选 B 就是 0.45）。
+  2. controller_params_otter.yaml (src/core/shared/usv_navigation/config/robots/
+     otter/controller_params_otter.yaml)：ADRC 的 goal_distance_tolerance 1.5 →
+     3.0。
+
+  你定一下选 A 还是 B、要不要现在就写进仓库。写之前请先停掉你那边用 install/
+  跑的仿真。
+
+  Recalled 1 memory, wrote 3 memories (ctrl+o to expand)
+
+● 所有扫描都已停下，WSL 里没有我的残留进程。目前最好的是方案 A：航速增益保持
+  8，yaw_rate_max 改成 0.3，终点判定 3
+  米。完整对比和推荐理由见上面的表格。仓库里的文件都还没改，等你决定用 A 还是
+  B、要不要现在写进仓库并重新构建。
+
+> 用方案B
+
+● 好的，按方案 B 写进仓库：yaw_rate_max 0.8 → 0.45，Otter ADRC 的终点判定 1.5 →
+  3.0，航速增益保持 8 不动。PID、LQR 的判定半径和那份
+  adrc_controller_params_otter.yaml 你没说要改，这次先只改 ADRC
+  这一处。先查一下有没有测试或文档写死了旧值：
+
+  Searched for 2 patterns, read 1 file (ctrl+o to expand)
+
+● 我会用仓库自带的 scripts/build_ladds_route.bash --packages usv_navigation
+  进行增量构建，它基于基线安装区增量生成到
+  install/。接下来检查测试中是否有读取真实 YAML 并断言这两个值的用例。
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● 测试没有读仓库 YAML 去断言这两个值，主要文档里也没写到。下面改两个
+  YAML，按仓库习惯在旁边加中文注释，说明为什么改：
+
+● Update(src\core\shared\usv_navigation\config\trajectory_planner\trajectory_pla
+        nner_params.yaml)
+  ⎿  Added 4 lines, removed 1 line
+      14      # 横向偏差经 atan2(偏差,预瞄距离) 转为航向修正，较小距离使
+          修正更敏感。
+      15      # 当前取 3 米；上面两句是 5 米和 1 米的历史标定记录，不是对
+           3 米的验证结论。
+      16      lookahead_distance: 3.0
+      17 -    yaw_rate_max: 0.8                                          
+      17 +    # 轨迹推演假设的最大转艏角速度，并据此限制转角处和艏向未对 
+         +准时的参考航速。不应高于艇的实际转艏能力：                     
+      18 +    # Otter 的 ADRC 转艏力矩限幅 ±10 N·m，仿真中最多约 0.5 rad/
+         +s；原值 0.8 时参考在艇转正前就要求加速，                       
+      19 +    # 16 节急转折返航路转角后甩出 5.6–10.2 米，改为 0.45 后为 4
+         +.3–7.0 米。WAM-V 共用此值（实测最大约 0.35–0.39），未用 0.45 复
+         +测。                                                           
+      20 +    yaw_rate_max: 0.45                                         
+      21      kp_yaw: 1.0
+      22      # Keep near-goal replanning from restoring the full cruisin
+          g speed.
+      23      # 接近终点速度剖面的最小分母尺度，防止短路线重规划恢复满巡
+          航速度。
+
+● Update(src\core\shared\usv_navigation\config\robots\otter\controller_params_ot
+        ter.yaml)
+  ⎿  Added 3 lines, removed 1 line
+      34      R_matrix_diag: [20, 20]
+      35  
+      36    adrc_controller:
+      37 -    goal_distance_tolerance: 1.5                               
+      37 +    # 终点判定半径（米）：进入此距离且航速不超过 goal_speed_tol
+         +erance 即算到达；进圈时仍有余速则推力归零靠惯性滑行。          
+      38 +    # 原值 1.5 时，16 节长航段约 2 m/s 进圈会滑出圈再掉头绕回 2
+         +30° 左右；改为 3 米后在圈内停住。                              
+      39 +    goal_distance_tolerance: 3.0                               
+      40      goal_speed_tolerance: 0.25
+      41      lookahead_time: 2.6
+      42      command_limit: 1.0
+
+● 两处都改好了。接下来重新构建 usv_navigation 到仓库的
+  install/。构建前先检查有没有仿真正在用 install/，有的话就不构建，先告诉你。
+
+  Made 1 scratchpad edit +18, ran 1 shell command (ctrl+o to expand)
+
+● 构建成功，install/ 中的两份配置已与源码同步（yaw_rate_max:
+  0.45，goal_distance_tolerance: 3.0）。接下来用安装区实际配置跑验证，确认急转折
+  返航路复现预期结果，并补测方案B尚未验证的直角航路，预计6分钟。
+
+  Ran 1 shell command, wrote 2 memories (ctrl+o to expand)
+
+● Monitor(方案 B 安装区验证：只报失败或结束)
+  ⎿  Monitor started · task binxyqueh · timeout 1200s
+
+● 方案 B 已经写进仓库，并重新构建到了 install/：
+  - trajectory_planner_params.yaml (src/core/shared/usv_navigation/config/trajec
+    tory_planner/trajectory_planner_params.yaml)：yaw_rate_max 0.8 →
+    0.45，加了说明原因的注释。
+  - controller_params_otter.yaml (src/core/shared/usv_navigation/config/robots/o
+    tter/controller_params_otter.yaml)：ADRC 的 goal_distance_tolerance 1.5 →
+    3.0，同样加了注释。
+  - 航速增益保持 8 不变。两处改动都还没有提交。
+
+  现在正用安装区的实际配置跑两组验证（急转折返、直角），约 6
+  分钟，结果出来后告诉你。
+
+> rviz打开
+
+  Ran 1 shell command (ctrl+o to expand)
+● RViz 已经打开了（进程组 36549，接在 ROS 域 171
+  上），窗口应该出现在你的桌面上。现在正在跑的就是方案 B
+  的验证航路，可以直接看。没看到窗口的话告诉我。
+
+> 航速上限现在是多少？
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● 看用哪种船和哪个启动入口：
+
+  Otter，LaDDS 流程（start_ladds_* 系列脚本）
+  航速上限 velocity_max: 10.29 m/s（20 节）
+  缺省巡航航速: 2.0 m/s
+  配置位置: ladds_single_leg_dynamics.yaml
+  (scripts/validation/config/ladds_single_leg_dynamics.yaml)
+  ────────────────────────────────────────
+  Otter，普通启动（main.launch.py 缺省）
+  航速上限 velocity_max: 10.29 m/s（20 节）
+  缺省巡航航速: 2.0 m/s
+  配置位置: dynamics_otter.yaml
+  (src/core/shared/usv_navigation/config/robots/otter/dynamics_otter.yaml)
+  ────────────────────────────────────────
+  WAM-V
+  航速上限 velocity_max: 1.5 m/s（约 2.9 节）
+  缺省巡航航速: 1.0 m/s
+  配置位置: dynamics_wamv.yaml
+  (src/core/shared/usv_navigation/config/robots/wamv/dynamics_wamv.yaml)
+
+  这个上限只用来校验请求：航点或目标给的航速超过它，决策节点就直接拒收任务。比如
+  16 节的航点发给 WAM-V 会被拒。它不会把实际航速限到这个值。
+
+  实际能开多快，取决于航点里给的航速（没给就用缺省巡航航速），再受参考轨迹的速度
+  剖面限制：加速度上限 1 m/s²、转角限速、接近终点提前减速。所以今天给 16
+  节（8.23 m/s）时，实测最高只到 3.4–4.6 m/s，航段越长越快；推进器最多只用了约
+  26%，推力并没有到顶。
+
+● Background command "用安装区实际配置验证方案 B：急转折返与直角航路各一组"
+completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor "方案 B 安装区验证：只报失败或结束" stream ended
+
+● 方案 B 用安装区的实际配置验证通过，两条航路都到达，3 个航点全部经过：
+
+  ┌───────────────┬────────────────┬─────────────┬─────────────┬──────────┐
+  │               │ 急转折返（原配 │ 急转折返（  │ 直角（原配  │ 直角（方 │
+  │               │      置）      │  方案 B）   │    置）     │  案 B）  │
+  ├───────────────┼────────────────┼─────────────┼─────────────┼──────────┤
+  │ 各段最大偏离  │ 5.6 / 8.8 /    │ 4.3 / 6.4 / │ 6.0 / 6.6 / │ 4.4 /    │
+  │ （m）         │ 10.2           │  6.9        │  8.4        │ 5.5 /    │
+  │               │                │             │             │ 6.0      │
+  ├───────────────┼────────────────┼─────────────┼─────────────┼──────────┤
+  │ 多转的圈数    │ 0.88           │ 0.17        │ 0.27        │ 0.18     │
+  ├───────────────┼────────────────┼─────────────┼─────────────┼──────────┤
+  │ 终点掉头      │ 233°           │ 2°          │ 22°         │ 8°       │
+  ├───────────────┼────────────────┼─────────────┼─────────────┼──────────┤
+  │ 停住时离终点  │ 1.37 m         │ 0.14 m      │ 1.34 m      │ 0.50 m   │
+  ├───────────────┼────────────────┼─────────────┼─────────────┼──────────┤
+  │ 用时          │ 77.3 s         │ 69.4 s      │ 59.7 s      │ 62.2 s   │
+  └───────────────┴────────────────┴─────────────┴─────────────┴──────────┘
+
+  - 急转折返这组和扫描时用 scratch 副本跑出的结果几乎一样（偏离均值 5.88 对 5.95
+    米），说明 install/ 里的新配置确实生效了。
+  - 直角航路是方案 B 第一次跑：甩弯少了 1.1–2.4 米，终点停得更准；代价是用时多了
+    2.5 秒，因为转角前减速更早。
+
+  两处 YAML 改动还没提交。RViz 还开着（进程组
+  36549），你看完可以直接关窗口，或者告诉我来关。
+
+> 再跑几个看看
+
+● 好的，用方案 B 的安装区配置（16 节、航路点半径 3 米）再跑 4
+  种之前没试过的情况，RViz 里都能看到：
+  1. 正南 80 米长单航段：用安装区配置复核，之前这里终点会掉头绕圈。
+  2. 180° 折返：先向南 50 米到 (23, −60)，再掉头向北回到 (28,
+     −20)，最极端的转角。
+  3. 缓弯航路：(35, −45) → (40, −85) → (30, −120)，转角只有
+     12°、23°，看小转角会不会无谓减速。
+  4. 5 航点混合航路：(23, −60) → (−10, −80) → (−30, −50) → (0, −30) → (20,
+     −90)，大小转角都有。
+
+  共约 14 分钟，每组跑完我汇报一次。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor(方案 B 四种新航路：每组开始/结果行，直到 batch done)
+  ⎿  Monitor started · task bcalef8gv · timeout 1800s
+
+● 4 组已在后台依次跑，第一组正南 80 米马上开始。
+
+● Monitor event: "方案 B 四种新航路：每组开始/结果行，直到 batch done"
+  == final_B_south -> 23,-90 (12:03:08)
+
+● 正南 80 米这组开始了。
+
+● Monitor event: "方案 B 四种新航路：每组开始/结果行，直到 batch done"
+  {'ready': True, 'waypoints': [[23.0, -90.0]], 'route_response': [True,
+  'ACCEPTED'], 'arrived': True, 'passed_waypoints': 1, 'final_status_state':
+  'GOAL_REACHED'
+  == final_B_uturn -> 23,-60/28,-20 (12:05:44)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 正南 80 米：安装区方案 B 和之前 scratch 测的结果一致。起步转弯偏离 4.7
+  米（原配置 6.4 米），终点不掉头（原配置掉头 237°），29.9 秒判到达（原配置 40.3
+  秒）。现在在跑 180° 折返。
+
+● Monitor event: "方案 B 四种新航路：每组开始/结果行，直到 batch done"
+  {'ready': True, 'waypoints': [[23.0, -60.0], [28.0, -20.0]], 'route_response':
+  [True, 'ACCEPTED'], 'arrived': True, 'passed_waypoints': 2,
+  'final_status_state':
+  == final_B_gentle -> 35,-45/40,-85/30,-120 (12:08:55)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 180° 折返也正常：W1 从 0.28 米处经过，掉头后回程最大偏离 6.7 米，多转只有 0.1
+  圈，47.6 秒到达终点，离终点 0.25 米。（表里 W2 的"进圈时刻 7.4
+  秒"是去程顺路经过了 W2 附近，按顺序不算，回程才算到达。）现在在跑缓弯航路。
+
+● Monitor event: "方案 B 四种新航路：每组开始/结果行，直到 batch done"
+  {'ready': True, 'waypoints': [[35.0, -45.0], [40.0, -85.0], [30.0, -120.0]],
+  'route_response': [True, 'ACCEPTED'], 'arrived': True, 'passed_waypoints': 3,
+  'fina
+  == final_B_mixed5 -> 23,-60/-10,-80/-30,-50/0,-30/20,-90 (12:11:57)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 缓弯航路也正常，转得很顺：
+  - W1 处只转 12°，几乎没减速（4.21 m/s 通过），之后那段偏离只有 1.8 米。
+  - W2 处转 23°，减速到 1.71 m/s 再通过，之后偏离 2.7 米。
+  - 多转只有 0.05 圈，约 117 米的航路用了 44 秒。
+
+  最后一组 5 航点混合航路正在跑。
+
+● Background command "用方案 B 安装区配置再跑 4 种航路：长单航段、180°
+折返、缓弯、5 航点混合" completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor "方案 B 四种新航路：每组开始/结果行，直到 batch done" stream ended
+
+● 4 组都跑完了，加上之前的 2 组，方案 B 一共在 6
+  种航路上验证过，全部到达，所有航点都从 0.71 米以内经过：
+
+  ┌────────────────┬─────────────────────┬────────────┬──────────────┬──────┐
+  │      航路      │  各段最大偏离（m）  │ 多转的圈数 │ 停住时离终点 │ 用时 │
+  ├────────────────┼─────────────────────┼────────────┼──────────────┼──────┤
+  │ 缓弯（转角     │ 3.9 / 1.8 / 2.7     │ 0.05       │ 0.31 m       │ 44.0 │
+  │ 12°、23°）     │                     │            │              │  s   │
+  ├────────────────┼─────────────────────┼────────────┼──────────────┼──────┤
+  │ 正南 80        │ 4.7                 │ 0.02       │ 0.53 m       │ 29.9 │
+  │ 米单航段       │                     │            │              │  s   │
+  ├────────────────┼─────────────────────┼────────────┼──────────────┼──────┤
+  │ 5 航点混合     │ 4.4 / 4.1 / 5.0 /   │ 0.03       │ 0.40 m       │ 99.4 │
+  │                │ 4.8 / 5.8           │            │              │  s   │
+  ├────────────────┼─────────────────────┼────────────┼──────────────┼──────┤
+  │ 直角           │ 4.4 / 5.5 / 6.0     │ 0.18       │ 0.50 m       │ 62.2 │
+  │                │                     │            │              │  s   │
+  ├────────────────┼─────────────────────┼────────────┼──────────────┼──────┤
+  │ 180° 折返      │ 4.4 / 6.7           │ 0.10       │ 0.25 m       │ 47.6 │
+  │                │                     │            │              │  s   │
+  ├────────────────┼─────────────────────┼────────────┼──────────────┼──────┤
+  │ 急转折返（约   │ 4.3 / 6.4 / 6.9     │ 0.17       │ 0.14 m       │ 69.4 │
+  │ 140°）         │                     │            │              │  s   │
+  └────────────────┴─────────────────────┴────────────┴──────────────┴──────┘
+
+  - 没有一组在终点掉头绕圈。 表里没列的那项"终点转艏"，在 180° 折返这组是
+    241°，那是统计口径造成的：它的终点就在起点附近，去程路过时已经进入终点 10
+    米范围，掉头的那一圈也被算了进去。实际多转只有 0.1 圈，终点没有绕。
+  - 5 航点混合航路最能代表日常任务：5 个航点都从 0.12 米以内经过，各段偏离 4–6
+    米，全程几乎没有多余转艏。
+  - 偏离和转角大小有关：缓弯只有 2–4 米，急转和折返在 6–7 米。这部分主要是 Otter
+    在弯里横滑，速度相关的参数已经压得差不多了。
+
+  两处 YAML 改动还没提交，需要提交的话告诉我。RViz 还开着（进程组 36549），WSL
+  里没有其他仿真在跑。
+
+> 在rviz上跑一组，我再看看
+
+● 先确认 RViz 还开着，再跑一组 5 航点混合航路，这组最接近日常任务：
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● 已经开始跑了，用的是方案 B 的安装区配置：5 航点混合航路，起点 (23, −10) → (23,
+  −60) → (−10, −80) → (−30, −50) → (0, −30) → (20, −90)，16 节。
+
+  - 仿真启动大约要 50–70 秒，之后船才会开始动，全程约 100 秒（仿真时间）。
+  - RViz 里如果画面没更新，或提示时间回跳，点左下角 Reset
+    就好。上一组结束后仿真时间是从 0 重新开始的。
+  - 跑完我再报一下这次的数据。
+
+● Background command "用方案 B 安装区配置跑一组 5 航点混合航路，供 RViz 观看"
+completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 这组跑完了，到达终点，结果和上一次几乎一模一样：
+  - 5 个航点都从 0.13 米以内经过，过点航速约 1.3–1.5 m/s。
+  - 各段最大偏离 4.0–5.8 米，全程多转 0.03 圈，终点没有掉头。
+  - 用时 98.7 秒（上次 99.4 秒），最高航速 3.98 m/s。
+
+  仿真已经结束，RViz 里的画面会停在最后一帧。RViz 本身还开着（进程组
+  36549），你看完可以直接关窗口，或者告诉我来关。两处 YAML 改动还没提交。
+
+> 再跑一次
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● 同一条 5 航点航路又开始跑了，RViz 也还开着。大约 1 分钟后船开始动，全程约 100
+  秒。如果 RViz 里船没出现或画面不动，点左下角 Reset。
+
+> 到点之后甩得有点大？
+● 对，现在每个转角过后还会往外甩 4–6 米（5 航点那组各段最大偏离是 4.0–5.8
+  米），比原来的 6–10 米小了，但没消除。剩下的来自三部分：
+
+  1. 转弯后半段就开始加速：控制器看的是 2.6 秒后的参考，参考按 0.45 rad/s
+     推演，认为艇很快就能转正，于是艏向还差几十度时就开始提速。
+  2. Otter 在弯里横滑：横向速度能到 0.7
+     m/s，艏向转过去了，船身还往外滑。这是船体本身的特性，Otter
+     没有侧推，控制器管不了。
+  3. 甩出去之后不回原航线：多航点模式每次都从当前船位直连下一个航点，所以艇甩出
+     去后是斜着直奔下一点。航点能打准，但离原连线的偏差会一直保留。
+
+  能继续收的办法（按改动从小到大）：
+
+  ┌───────────────────────┬─────────────┬──────────────────┬───────────────┐
+  │         办法          │   改哪里    │     预期效果     │     代价      │
+  ├───────────────────────┼─────────────┼──────────────────┼───────────────┤
+  │ yaw_rate_max 0.45 →   │ 共享轨迹    │ 急转折返航路测过 │ 每条航路慢约  │
+  │ 0.3（就是方案 A）     │ YAML        │ ：偏离均值再少约 │ 6 秒          │
+  │                       │             │  1 米            │               │
+  ├───────────────────────┼─────────────┼──────────────────┼───────────────┤
+  │ 降低参考加速度上限    │ Otter 船模  │ 直接针对第 1     │ 长航段提速变  │
+  │ acceleration_max 1.0  │ YAML（LaDDS │ 条，转角后加速更 │ 慢，总用时增  │
+  │ → 0.5 m/s²            │  那份也要改 │ 慢，没测过       │ 加            │
+  │                       │ ）          │                  │               │
+  ├───────────────────────┼─────────────┼──────────────────┼───────────────┤
+  │ 艏向没转正之前按实际  │ 改控制器或  │                  │ 要改代码，需  │
+  │ 艏向误差压低目标航速  │ 轨迹规划代  │ 针对性最强       │ 要补测试      │
+  │                       │ 码          │                  │               │
+  └───────────────────────┴─────────────┴──────────────────┴───────────────┘
+
+  我建议先在这条 5 航点航路上试前两项（单独各一组、合起来一组，共 3 组，约 10
+  分钟），都只用 scratch 配置副本，看能收回多少、慢多少，再决定要不要动代码。现
+  在这组还在跑，跑完后要我接着测吗？
+
+● Background command "再跑一组 5 航点混合航路（方案 B 安装区配置），供 RViz
+观看" completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 这次也到达了，3 次结果基本一样：各段最大偏离 4.0–5.8 米，过点都在 0.13
+  米以内，用时约 99 秒，终点不掉头。所以转角后甩 4–6
+  米是这套参数下稳定出现的，不是偶然。
+
+  仿真已经结束，RViz
+  还开着。上面提的三种收弯办法，要不要先试前两项（yaw_rate_max
+  0.3、acceleration_max 0.5，各单独一组再合起来一组，约 10 分钟）？
+
+> yaw_rate_max 0.3来一组
+
+  Made 1 scratchpad edit +2 -1, ran 1 shell command (ctrl+o to expand)
+
+● 已经开始跑：同一条 5 航点航路，yaw_rate_max 0.3，其他和方案 B 一样（航速增益
+  8、终点判定 3 米）。用的是 scratch 配置副本，仓库和 install/ 里仍是方案 B 的
+  0.45。RViz 里能看到，约 1 分钟后船开始动，画面不更新就点 Reset。
+
+● Background command "5 航点混合航路：yaw_rate_max 0.3（其余同方案 B）跑一组"
+completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● yaw_rate_max 0.3 这组跑完了，同一条 5 航点航路，和方案 B（0.45）对比：
+
+  ┌────────────────────┬────────────────────────────┬───────────────────────┐
+  │                    │        0.45（方案          │          0.3          │
+  │                    │    B，现在仓库里的值）     │                       │
+  ├────────────────────┼────────────────────────────┼───────────────────────┤
+  │ 各段最大偏离（m）  │ 4.4 / 4.0 / 4.9 / 4.8 /    │ 3.2 / 3.7 / 4.0 / 3.9 │
+  │                    │ 5.8                        │  / 4.5                │
+  ├────────────────────┼────────────────────────────┼───────────────────────┤
+  │ 偏离均值           │ 4.8 m                      │ 3.9 m（少约 20%）     │
+  ├────────────────────┼────────────────────────────┼───────────────────────┤
+  │ 用时               │ 98.7–99.2 s                │ 106.0 s（多约 7       │
+  │                    │                            │ 秒，7%）              │
+  ├────────────────────┼────────────────────────────┼───────────────────────┤
+  │ 最远过点 /         │ 0.13 / 0.29 m              │ 0.15 / 0.20 m         │
+  │ 终点停船           │                            │                       │
+  ├────────────────────┼────────────────────────────┼───────────────────────┤
+  │ 多转圈数 /         │ 0.03 / 没有                │ 0.03 / 没有           │
+  │ 终点掉头           │                            │                       │
+  └────────────────────┴────────────────────────────┴───────────────────────┘
+
+  和急转折返航路上测的结论一致：每个转角少甩约 1 米，代价是整条航路慢约
+  7%。航点精度和终点表现两者一样。
+
+  要不要把仓库和 install/ 里的 yaw_rate_max 从 0.45 改成 0.3（也就是换成方案
+  A）？改的话只动 trajectory_planner_params.yaml (src/core/shared/usv_navigation
+  /config/trajectory_planner/trajectory_planner_params.yaml)
+  这一处（连同注释里的数字），然后重新构建 usv_navigation。
+
+> 那用0.3这组，这个参数是怎么来的
+
+● 好，换成 0.3。先改仓库里的 YAML 和注释：
+
+● Update(src\core\shared\usv_navigation\config\trajectory_planner\trajectory_pla
+        nner_params.yaml)
+  ⎿  Added 4 lines, removed 3 lines
+      15      # 当前取 3 米；上面两句是 5 米和 1 米的历史标定记录，不是对
+           3 米的验证结论。
+      16      lookahead_distance: 3.0
+      17      # 轨迹推演假设的最大转艏角速度，并据此限制转角处和艏向未对
+          准时的参考航速。不应高于艇的实际转艏能力：
+      18 -    # Otter 的 ADRC 转艏力矩限幅 ±10 N·m，仿真中最多约 0.5 rad/
+         -s；原值 0.8 时参考在艇转正前就要求加速，                       
+      19 -    # 16 节急转折返航路转角后甩出 5.6–10.2 米，改为 0.45 后为 4
+         -.3–7.0 米。WAM-V 共用此值（实测最大约 0.35–0.39），未用 0.45 复
+         -测。                                                           
+      20 -    yaw_rate_max: 0.45                                         
+      18 +    # Otter 的 ADRC 转艏力矩限幅 ±10 N·m，仿真中最多约 0.5 rad/
+         +s；原值 0.8 时参考在艇转正前就要求加速，转角后被甩出。         
+      19 +    # 16 节仿真扫描（0.3/0.45/0.6）：取值越低甩得越少、用时越长
+         +。急转折返航路转角后甩出由 0.8 时的 5.6–10.2 米降到 3.2–5.9 米 
+         +；                                                             
+      20 +    # 5 航点混合航路偏离均值 0.45 时 4.8 米、0.3 时 3.9 米，用 
+         +时多约 7%。WAM-V 共用此值（实测最大约 0.35–0.39），未用 0.3 复 
+         +测。                                                           
+      21 +    yaw_rate_max: 0.3                                          
+      22      kp_yaw: 1.0
+      23      # Keep near-goal replanning from restoring the full cruisin
+          g speed.
+      24      # 接近终点速度剖面的最小分母尺度，防止短路线重规划恢复满巡
+          航速度。
+
+  Made 1 scratchpad edit +1 -1 (ctrl+o to expand)
+
+● RViz 的启动参数里带着 install/ 下的配置路径，会被构建前的占用检查误判为"正在用
+  install"。但它跟 usv_navigation 无关，把它排除掉：
+
+  Made 1 scratchpad edit +2 -1, ran 1 shell command, wrote 2 memories (ctrl+o to expand)
+
+● 已经把 yaw_rate_max 换成 0.3 了：仓库里的 trajectory_planner_params.yaml
+  (src/core/shared/usv_navigation/config/trajectory_planner/trajectory_planner_p
+  arams.yaml) 已改好、注释也更新了，重新构建后 install/ 里的也是 0.3。Otter ADRC
+  终点判定 3 米、航速增益 8 都没变。改动都还没提交。
+
+  0.3 是怎么来的
+
+  1. 先定上限：它不能比艇实际转得快。
+  yaw_rate_max 是轨迹规划推演时假设的最大转艏速率。Otter
+  的最大转速由两个数决定：ADRC 转艏力矩限幅 ±10 N·m，船模的转艏线性阻尼 20
+  N·m·s/rad。稳态下最多转 10 ÷ 20 = 0.5 rad/s，仿真实测也正好是 0.5
+  rad/s。原来的 0.8 超过了这个能力，参考轨迹以为艇两三秒就能转正，于是提前要求加
+  速，艇就被甩出去。所以取值应该在 0.5 以下。
+
+  2. 再用仿真扫描找平衡点。
+  在上限以下扫了 0.3 / 0.45 / 0.6（每个值配航速增益 8 / 15 /
+  25），规律是单调的：值越低，转角处压速越久，甩得越少，但整条航路越慢。
+
+  ┌──────────────┬──────────────────────┬───────┬───────────────────┬──────┐
+  │ yaw_rate_max │ 急转折返航路偏离均值 │ 用时  │        5          │ 用时 │
+  │              │                      │       │ 航点航路偏离均值  │      │
+  ├──────────────┼──────────────────────┼───────┼───────────────────┼──────┤
+  │ 0.8（原值）  │ 8.2 m                │ 77.3  │ —                 │ —    │
+  │              │                      │ s     │                   │      │
+  ├──────────────┼──────────────────────┼───────┼───────────────────┼──────┤
+  │ 0.6          │ 7.0 m                │ 66.9  │ —                 │ —    │
+  │              │                      │ s     │                   │      │
+  ├──────────────┼──────────────────────┼───────┼───────────────────┼──────┤
+  │ 0.45         │ 6.0 m                │ 69.9  │ 4.8 m             │ 99 s │
+  │              │                      │ s     │                   │      │
+  ├──────────────┼──────────────────────┼───────┼───────────────────┼──────┤
+  │ 0.3          │ 4.9 m                │ 76.1  │ 3.9 m             │ 106  │
+  │              │                      │ s     │                   │ s    │
+  └──────────────┴──────────────────────┴───────┴───────────────────┴──────┘
+
+  （原值那行的终点判定还是 1.5 米，终点掉头了一圈，所以用时也偏长。）
+
+  3. 最后是取舍。 0.45 和 0.3 都可以，你更看重少甩弯，所以定了 0.3。几个参考点：
+  - 0.3 约是 Otter 实际能力的 60%，留出了余量：转艏从 0
+    加速到最大需要时间，还有横滑和控制器的 2.6 秒预瞄。
+  - 0.3 正好也是代码里的缺省值（YAML 里不写时就是它）。
+  - WAM-V 共用这个值，实测最大转速约 0.35–0.39 rad/s，0.3 也在它的能力以下，但
+    WAM-V 没用 0.3 复测过。
+
+  需要说明的是：0.3
+  不是严格算出来的"最优值"，而是扫描曲线上的一个取舍点。我没测比 0.3
+  更低的值（比如 0.2），按趋势会甩得更少、跑得更慢。
+
+  RViz 还开着。要不要再在 RViz 里跑一组看看 0.3 的效果？
+
+> 这个参数0.3的单位是什么、
+
+● 单位是弧度/秒（rad/s），trajectory_planner_params.yaml (src/core/shared/usv_na
+  vigation/config/trajectory_planner/trajectory_planner_params.yaml)
+  文件开头的注释里写着"偏航角速度单位弧度/秒"。
+
+  换算成度更直观：
+  - 0.3 rad/s ≈ 17.2°/s：轨迹规划假设转 90° 要约 5.2 秒，转 180° 要约 10.5 秒。
+  - 原来的 0.8 rad/s ≈ 45.8°/s，转 90° 只要约 2 秒，比 Otter
+    实际能做到的快得多。
+  - Otter 实际最大约 0.5 rad/s ≈ 28.6°/s。WAM-V 实测最大约 0.35–0.39 rad/s，即
+    20–22°/s。
+
+> 用0.3的跑一下开个rviz我看看
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● RViz 已经关了，重新打开：
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● RViz 已经打开了（进程组 39657），仿真也开始跑了。这次用的是 install/
+  里的当前配置：yaw_rate_max 0.3、终点判定 3 米、航速增益 8。航路还是那条 5
+  航点混合航路，16 节。
+
+  仿真启动约 1 分钟后船开始动，全程约 106 秒。RViz
+  里如果看不到船或画面不更新，点左下角 Reset。跑完我报一下数据，可以和 0.45
+  那几次对比。
+
+> 再跑一次，我没看到
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 上一组任务快跑完了，RViz一直在运行且能收到代价地图，说明数据链路正常，但看不到
+  船可能是窗口遮挡或视角没对准航路区域。我先检查一下RViz配置的默认视角。
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● 找到了问题所在：RViz 默认视角固定在出生点附近且相机距离太近，船开出十几秒就超
+  出了画面范围。我将用一份临时配置让视角跟随船体（otter/base_link）并拉远相机至
+  50 米，确认上一轮运行结束后重新打开 RViz 再测试。
+
+  Made 1 scratchpad edit +24, ran 1 shell command (ctrl+o to expand)
+
+● Background command "用安装区当前配置（yaw_rate_max 0.3）跑 5 航点混合航路，供
+RViz 观看" completed (exit code 0)
+
+● 上一组已经跑完了（到达终点，5 个航点都经过）。现在用跟随视角重开 RViz：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 视角已改为跟随船体（otter/base_link），但相机距离因该文件行尾格式不同未能成功
+  替换，仍保持35米，不过转弯动作已能完整收入画面，足够使用。现在开始运行。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 开始跑了。RViz 新窗口（进程组 39657 已关，新的是 40288）的视角会跟着船走。
+
+  - 仿真启动约 1 分钟后船才会动，全程约 106 秒。
+  - 如果窗口在其他窗口后面，从任务栏切过去就行。
+  - 船出现后画面不跟随或不更新，就点左下角 Reset。
+
+  刚才那次（0.3 的第一次）已经跑完到达了，就是视角没对上船，所以你没看到。
+
+> 点了reset没跑啊
+  ⎿  Interrupted · What should Claude do instead?
+
+> 这个跟随视角我自己怎么设置？
+  Ran 1 shell command (ctrl+o to expand)
+
+● 仿真其实正在跑：13:52:30 启动，感知节点已经在建图了，船要等启动完成（约 1
+  分钟）才开始动。左下角的 Reset 只是清掉 RViz
+  缓存的坐标变换和时间，不会让船动起来，也不会改视角。
+
+  自己设置跟随视角（RViz2）：
+  1. 看右侧的 Views 面板。如果没有，点菜单 Panels → Views 打开。
+  2. 确认 Type 是 Orbit (rviz_default_plugins)。
+  3. 展开 Current View，找到 Target Frame，把 <Fixed Frame> 改成
+     otter/base_link（点一下会出现下拉列表，里面就有这个坐标系）。改完后相机会以
+     船为中心，跟着船移动。
+  4. Distance
+     是相机离船的距离，也可以直接用鼠标滚轮缩放。左键拖动旋转视角，Shift +
+     左键拖动平移。
+  5. 不要改左侧 Displays 面板里 Global Options 的 Fixed Frame，保持
+     otter/map。如果把它也改成 otter/base_link，画面会以船为参照，变成船不动、地
+     图和航线在转，就看不出甩弯了。
+  6. 想恢复默认视角，点 Views 面板里的 Zero。想下次直接用，可以 File → Save
+     Config As 存一份。
+
+  我刚才给你开的这个 RViz 已经是跟随视角了（Target Frame 已设成
+  otter/base_link），再等一会儿船就会开始动。
+
+[Image #1]
+
+> 哪里
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 你的设置是对的，Target Frame 已经是
+  otter/base_link，视角就是跟着船的。看不到船是因为两点：
+
+  1. 相机太远：Distance 现在是 98.9 米，Otter 船长只有 1.35
+     米，这么远看就是一个小点。双击 Distance 后面的数值，改成 30
+     回车，或者在右边的 3D 画面上用鼠标滚轮往前滚，拉近一些。
+  2. 3D 画面被挤得太窄：左边的面板占了大半个窗口，船在 3D
+     画面的正中间，现在可能被挤到窗口外面了。把 RViz
+     窗口最大化，或者拖动左侧面板和 3D 画面之间的分隔条，把 3D 区域拉宽。
+
+  仿真现在正在跑（13:52 启动，船正在航行），大约 13:57
+  结束。如果这次没赶上，告诉我，我再跑一次。
+
+> 测试一下停船，定点值守那些是否正常，并告诉我现在停船是怎么操作的？
+
+● 先弄清楚现在停船、值守在代码里是怎么实现的，再设计测试。先看桥的停船/值守说明
+  和服务定义：
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● Background command "用安装区当前配置（yaw_rate_max 0.3）再跑 5
+航点混合航路，供 RViz 观看" completed (exit code 0)
+
+  Read 3 files (ctrl+o to expand)
+
+● 停船和值守的业务约定写得很清楚。再看决策和航控里具体怎么切换的，特别是值守和这
+  次改的 3 米终点判定之间有什么关系：
+
+  Searched for 2 patterns, read 3 files (ctrl+o to expand)
+
+● 停船和值守的实现路径清楚了。再确认一下：值守中、停船后，新航路会不会被接受，这
+  关系到测试怎么串：
+
+  Read 1 file (ctrl+o to expand)
+
+● 规则已明确：值守或刹停期间新航路请求会被拒收，需先停船或取消才能继续。我将按"
+  值守→停船→下一项"的顺序，依次完成终点值守（不定艏向、定艏向）、高速主动刹停、
+  取消导航对比等四项测试，全部使用当前配置直接调用决策节点服务。
+
+  Made 2 scratchpad edits +308 (ctrl+o to expand)
+
+● 脚本写好了，在后台启动。RViz 还开着（跟随视角），可以直接看：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor(停船与值守测试：每个事件一行，直到结束)
+  ⎿  Monitor started · task b6cl9epnh · timeout 1500s
+
+● 测试在后台跑，整个流程约 6–8 分钟（仿真时间约 4
+  分钟），每个事件我都会收到。趁这段时间先回答第二个问题。
+
+  现在停船是怎么操作的
+
+  一共有三种"停"，行为差别很大：
+
+  方式: 主动刹停
+  怎么触发: LaDDS 主题 0331 发 {}；ROS 里是 /otter/navigation/stop
+  服务（StopNavigation）
+  船怎么动作: 立即打断航路或值守，切到刹车模式：按船速反推减速，左右桨限在
+  ±0.4；停稳后推力归零，不保持原地
+  什么时候算完成: 平面航速 ≤ 0.05 m/s 且转艏角速度 ≤ 0.02 rad/s，连续保持 1
+  秒，状态变为 STOPPED
+  ────────────────────────────────────────
+  方式: 普通取消
+  怎么触发: /otter/cancel_navigation（std_srvs/Trigger）
+  船怎么动作: 任务关闭，推力立即归零，船靠惯性滑行，不主动刹车
+  什么时候算完成: 航控确认已发零推力就返回成功（零推力 ≠ 船已停）
+  ────────────────────────────────────────
+  方式: 终点值守
+  怎么触发: 0211 里 taskType: 80；ROS 里是 NavigateRoute 的
+  guard_on_arrival=true（可选 guard_heading）
+  船怎么动作:
+  到最后一个航点后转入定点微控，持续保持在终点坐标；定了艏向就同时对准艏向
+  什么时候算完成: 首次进入值守时状态为 GUARDING（LaDDS 回一次
+  0052），之后一直保持，直到收到 0331 才停
+
+  几点要注意：
+  - 值守或刹车期间，新航路会被拒收（返回 BUSY）。要换任务，必须先发 0331
+    停船，等 STOPPED 之后再发新的 0211。旧航路不会自动恢复。
+  - 刹车中调用普通取消会被拒绝，以免把刹车打断。
+  - 0331 里即使带了经纬度、艏向、时长等字段，也全部忽略，不会驶向某个位置。
+  - 值守的定位精度目标（位置 0.5 米、艏向 5°）是仿真初值，不是实船承诺。Otter
+    没有侧推，横向偏差要先转向回去再对艏向。
+  - 这次把终点判定改成 3 米之后，带值守的航路在离终点 3 米内、航速低于 0.25 m/s
+    时就会转入值守，再由值守控制器把船拉到终点坐标上。这一段的表现正是这次要测的
+    。
+
+  详细约定见 README.stop-guard.md (src/core/communication_module/usv_ladds_bridg
+  e/README.stop-guard.md)。测试结果出来后再汇报。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "A_route_sent", "sim": 11.3, "x": 22.99, "y": -10.0, "yaw_deg": 0.0,
+  "speed": 0.005, "decision": "IDLE", "control": "IDLE", "response": [true,
+  "ACCEPTED"]}
+
+● 值守测试 A 的航路已被接受，船开始驶向 (23, −60)。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "A_guard_entered", "sim": 37.3, "x": 23.05, "y": -59.99, "yaw_deg":
+  -98.1, "speed": 0.244, "decision": "SETTLING", "control": "GUARDING",
+  "distance_to_target": 0.05}
+
+● A 已进入值守：开航 26 秒后在离目标 0.05 米处转入 GUARDING，接下来守 40 秒。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "A_hold_end", "sim": 77.3, "x": 23.05, "y": -60.0, "yaw_deg":
+  -101.6, "speed": 0.008, "decision": "GUARDING", "control": "GUARDING",
+  "distance_to_target": 0.05}
+  {"event": "A_stop_sent", "sim": 77.3, "x": 23.05, "y": -60.0, "yaw_deg":
+  -101.6, "speed": 0.008, "decision": "GUARDING", "control": "GUARDING",
+  "response": [true, "ACCEPTED"]}
+  {"event": "A_stopped", "sim": 78.3, "x": 23.05, "y": -60.01, "yaw_deg":
+  -101.7, "speed": 0.005, "decision": "BRAKING", "control": "STOPPED"}
+
+● A 组正常：守了 40 秒仍在离目标 0.05 米处，航速 0.008 m/s。发停船后 1 秒就确认
+  STOPPED（船本来就几乎静止）。接下来是 B 组：定艏向朝东的值守。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "A_after_8s", "sim": 86.3, "x": 23.04, "y": -60.0, "yaw_deg":
+  -101.7, "speed": 0.008, "decision": "STOPPED", "control": "STOPPED"}
+  {"event": "B_route_sent", "sim": 86.3, "x": 23.04, "y": -60.0, "yaw_deg":
+  -101.7, "speed": 0.008, "decision": "STOPPED", "control": "STOPPED",
+  "response": [true, "ACCEPTED"]}
+
+● 停船 8 秒后船位基本没动，决策和航控都处于 STOPPED。新航路（B
+  组）在停稳后被正常接受。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "B_guard_entered", "sim": 107.5, "x": -9.66, "y": -80.0, "yaw_deg":
+  -159.7, "speed": 0.247, "decision": "SETTLING", "control": "GUARDING",
+  "distance_to_target": 0.34}
+
+● B 组进入值守：离目标 0.34 米，此时艏向 −160°，要求朝东（0°），需要原地转约
+  160°，看值守控制器能不能转过来并守住。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "B_hold_end", "sim": 147.5, "x": -10.0, "y": -80.11, "yaw_deg":
+  -0.1, "speed": 0.0, "decision": "GUARDING", "control": "GUARDING",
+  "distance_to_target": 0.11}
+  {"event": "B_stop_sent", "sim": 147.5, "x": -10.0, "y": -80.11, "yaw_deg":
+  -0.1, "speed": 0.0, "decision": "GUARDING", "control": "GUARDING", "response":
+  [true, "ACCEPTED"]}
+
+● B 组也正常：40 秒内转过 160°，最后艏向 −0.1°（目标 0°），离目标 0.11 米，航速
+  0。停船命令已被接受，等确认 STOPPED。接下来是高速刹停。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "B_stopped", "sim": 148.5, "x": -10.0, "y": -80.11, "yaw_deg": -0.1,
+  "speed": 0.004, "decision": "BRAKING", "control": "STOPPED"}
+
+● B 组停船 1 秒就确认 STOPPED。下面是 C 组：船跑到 3 m/s 以上时主动刹停。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "C_route_sent", "sim": 156.5, "x": -10.0, "y": -80.11, "yaw_deg":
+  -0.1, "speed": 0.003, "decision": "STOPPED", "control": "STOPPED", "response":
+  [true, "ACCEPTED"]}
+
+● C 组航路已接受，船开始加速驶向 (40, −120)，到 3 m/s 时发停船。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "C_speed_reached", "sim": 163.0, "x": -1.6, "y": -83.8, "yaw_deg":
+  -36.6, "speed": 3.007, "decision": "NAVIGATING", "control": "NAVIGATING"}
+  {"event": "C_stop_sent", "sim": 163.0, "x": -1.6, "y": -83.8, "yaw_deg":
+  -36.6, "speed": 3.007, "decision": "NAVIGATING", "control": "NAVIGATING",
+  "response": [true, "ACCEPTED"]}
+
+● 航速到 3.0 m/s 时发了停船，已被接受，正在刹车。
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "C_stopped", "sim": 166.8, "x": 0.26, "y": -84.81, "yaw_deg": -37.5,
+  "speed": 0.02, "decision": "BRAKING", "control": "STOPPED"}
+
+● C 组刹停很快：从 3.0 m/s 开始，3.8 秒后确认 STOPPED，直线距离约 2.1
+  米，艏向几乎没变（−36.6° → −37.5°）。最后是 D 组：普通取消对比。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "C_after_10s", "sim": 176.8, "x": 0.29, "y": -84.78, "yaw_deg":
+  -37.6, "speed": 0.006, "decision": "STOPPED", "control": "STOPPED", "drift_m":
+  0.04}
+  {"event": "D_route_sent", "sim": 176.8, "x": 0.29, "y": -84.78, "yaw_deg":
+  -37.6, "speed": 0.006, "decision": "STOPPED", "control": "STOPPED",
+  "response": [true, "ACCEPTED"]}
+
+● 刹停后 10 秒只漂了 0.04 米。D 组航路已接受，正在加速。
+
+● Monitor event: "停船与值守测试：每个事件一行，直到结束"
+  {"event": "D_speed_reached", "sim": 216.8, "x": -20.11, "y": -70.48,
+  "yaw_deg": 123.9, "speed": 0.003, "decision": "GOAL_REACHED", "control":
+  "GOAL_REACHED"}
+  {"event": "D_cancel_called", "sim": 216.8, "x": -20.11, "y": -70.48,
+  "yaw_deg": 123.9, "speed": 0.003, "decision": "GOAL_REACHED", "control":
+  "CANCELLED", "response": [true, "Navigation cancelled; zero thrust active"]}
+  {"event": "D_slow", "sim": 216.8, "x": -20.11, "y": -70.48, "yaw_deg": 123.9,
+  "speed": 0.003, "decision": "GOAL_REACHED", "control": "CANCELLED", "coast_m":
+  0.0, "coast_s": 0.0}
+
+● D 组没测成：从 C 组停船位置到 (−20, −70) 只有约 25 米，船还没加速到 3 m/s
+  就已经到达终点了。我脚本里的等待函数超时后也返回"成功"，所以误判成"已到速"，结
+  果是在船已经停在终点后才调用取消。这是我测试脚本的问题，跟船无关。
+
+  等这套仿真收尾后，我单独补测 D 组：用 80 米的长航段，并修正等待函数的判断。
+
+  Made 6 scratchpad edits +64 -32 (ctrl+o to expand)
+
+● Background command "隔离域里跑停船与值守测试（值守×2、主动刹停、普通取消）"
+completed (exit code 0)
+
+● Monitor "停船与值守测试：每个事件一行，直到结束" stream ended
+
+● 第一套仿真已经收尾。查看完整的统计，同时补跑 D 组：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Inline quoting broke as my memory note warned; use a script file instead.
+
+  Made 1 scratchpad edit +11, ran 2 shell commands (ctrl+o to expand)
+
+● 先汇总已完成的三项（D 组正在补测）：
+
+  - A：值守、不定艏向：在离目标 0.05 米处进入值守，40 秒内一直保持在 0.05–0.07
+    米，最大桨命令只有 0.07，状态始终是 GUARDING。停船后 1 秒确认 STOPPED。
+  - B：值守、艏向朝东：在离目标 0.34 米处进入值守，当时艏向差 160°。约 15
+    秒转到差 18°、20 秒内差 1.4°，之后稳定在 0.1° 以内；位置收到 0.11 米。停船后
+    1 秒确认 STOPPED。
+  - C：3.0 m/s 中主动刹停：3.8 秒后确认 STOPPED，刹停距离约 2.2
+    米，艏向几乎没变，最大倒车命令 −0.11。停稳后 10 秒只漂了 0.04 米。
+  - 每次停船后，新航路都能正常接受。
+
+  D 组（普通取消）用 80 米长航段补测，约 3 分钟。
+
+● Background command "补测 D 组：80 米长航段高速时调用普通取消" completed (exit
+code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● D 组补测完成，停船和值守四项都正常。WSL 里没有残留的仿真，只有 RViz
+  还开着（进程组 40288）。
+
+  测试结果
+
+  用的是 install/ 里的当前配置，Otter，16 节：
+
+  ┌─────────────────────┬───────────────────────────────────────────────────┐
+  │        项目         │                       结果                        │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ A                   │ 开航 26 秒后在离目标 0.05 米处转入值守。40        │
+  │ 终点值守，不定艏向  │ 秒内一直保持在 0.05–0.07 米，最大桨命令 0.07。    │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ B                   │ 进入值守时离目标 0.34 米，艏向差 160°。约 20      │
+  │ 终点值守，艏向朝东  │ 秒转到差 1.4°，之后稳定在 0.1° 以内，位置收到     │
+  │                     │ 0.11 米。                                         │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ 值守中停船（A、B    │ 发停船后 1 秒确认 STOPPED。停后 8                 │
+  │ 各一次）            │ 秒船位基本不动，新航路能正常接受。                │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ C 3.0 m/s           │ 3.8 秒后确认 STOPPED，刹停距离约 2.2              │
+  │ 时主动刹停          │ 米，艏向几乎不变，最大倒车命令 −0.11。停稳后 10   │
+  │                     │ 秒只漂了 0.04 米。                                │
+  ├─────────────────────┼───────────────────────────────────────────────────┤
+  │ D 3.0 m/s           │ 推力立即归零，船靠惯性滑行 7.3 秒、5.2 米才降到   │
+  │ 时普通取消          │ 0.05 m/s 以下。                                   │
+  └─────────────────────┴───────────────────────────────────────────────────┘
+
+  结论：值守能守住位置和艏向，停船能从值守和高速航行两种状态正常刹停。主动刹停比
+  普通取消快一倍左右（2.2 米对 5.2 米）。
+
+  需要说明的情况：
+  - 这次是直接调用决策节点的服务，相当于桥收到 0211、0331 之后发出的调用。LaDDS
+    那一层（DDS 收报、解析 0211/0331、回
+    0052）没有在这次测试里经过。桥自己的回归测试是
+    scripts/validation/run_stop_guard_checks.bash，今天没跑。
+  - 两次值守都是船滑到离目标很近（0.05、0.34 米）才转入的，没有遇到"在 3
+    米判定圈边上停住、再由值守拉回终点"的情况，那种情况下要拉回 2–3 米，没测到。
+  - 仿真里没有风和流，值守精度和刹停距离都是理想条件下的数。
+
+  怎么停船
+
+  操作方式见上一条回复的表格。简单说：要停稳用
+  0331（/otter/navigation/stop，会反推刹车并确认 STOPPED）；cancel_navigation
+  只是推力归零、靠惯性滑行。值守期间必须先发 0331，才能下发新的 0211。
+
+> <ide_opened_file>The user opened the file
+  c:\Users\卤子\.claude\plans\wamv-dreamy-jellyfish.md in the IDE. This may or
+  may not be related to the current task.</ide_opened_file>
+
+> 现在跑一下wamv的航路点任务，试试之前那种不要从本船位置实时规划的方案，把航路
+  固定，启用侧推
+  ⎿  15 skills available
+
+● 先看一下当前代码的状态。今天另一个会话做过靠泊相关的改动，"航段起点固定"那处改
+  动我昨天也没有动过，需要确认它现在还在不在。同时看一下你打开的那份计划：
+
+  Read 1 file, ran 1 shell command, recalled 1 memory (ctrl+o to expand)
+
+● 我发现"航段起点固定"的改动已经被另一会话撤销，且该会话还引入了WAM-V矢量平移靠
+  离泊的大改动。我记得昨天看过那段逻辑的完整内容，现在先查看当前代码状态，再把它
+  照原样恢复并启用侧推。
+
+  Searched for 3 patterns, read 2 files, ran 1 shell command (ctrl+o to expand)
+
+● 我发现另一个会话正在仓库里活动（decision.py刚被改过，还有仿真正在用install/跑
+  ），而且"航段起点固定"的代码已被撤掉。为避免冲突，我不改仓库源码和install/，而
+  是把相关包复制到scratchpad打补丁，并通过PYTHONPATH让自己隔离域171里的仿真使用
+  这份副本，确认效果后再决定是否正式写回仓库。
+
+  Made 2 scratchpad edits +119, ran 1 shell command (ctrl+o to expand)
+
+● 补丁的一处匹配条件太宽（self.route_summary = {} 在文件里出现了 4
+  次）。脚本按设计直接报错，没有产出半成品。改成只匹配 __init__ 里的那一处：
+
+  Made 1 scratchpad edit +4 -4, ran 1 shell command (ctrl+o to expand)
+
+● 副本生成并补丁核对成功：导入scratchpad副本后，直连航段起点固定、绕障航段不变。
+  接下来对WAM-V做三组对比测试（现状/航路固定/侧推关），先把RViz配置从otter换成wa
+  mv。
+
+  Made 2 scratchpad edits +67, ran 2 shell commands (ctrl+o to expand)
+
+● Monitor(WAM-V 航路对比：每组开始/结果行，直到 batch done)
+  ⎿  Monitor started · task buj3s6klr · timeout 1800s
+
+● WAM-V 的三组对比已经在后台开始跑，第一组就是"航路固定 + 侧推"。RViz 也换成了
+  WAM-V 的配置（进程组 49858，视角跟着船），可以直接看。
+
+  - 每组约 5 分钟（另一个会话的仿真同时在跑，速度会慢一些），三组共约 15 分钟。
+  - 这次没动仓库源码和 install/，"航路固定"的补丁只在 scratchpad 的包副本里。
+  - 跑完我会对比三组的偏离、侧推使用和用时。
+
+● Monitor event: "WAM-V 航路对比：每组开始/结果行，直到 batch done"
+  == wamv_rt_anchor -> 23,-40 -5,-40 -5,-65 (17:15:09)
+
+● "航路固定 + 侧推"这组已经开始了。
+
+● Monitor event: "WAM-V 航路对比：每组开始/结果行，直到 batch done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED', 'final_reason':
+  ''}
+  == wamv_rt_base -> 23,-40 -5,-40 -5,-65 (17:20:33)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● "航路固定+侧推"组已完成，3个航点全部经过，日志确认用的是打补丁版本，各段最大偏
+  离1.0/3.0/2.9米，耗时99.9秒。现在跑"现状"组，同时统计一下侧推使用情况。
+
+  Made 2 scratchpad edits +59, ran 1 shell command (ctrl+o to expand)
+
+● "航路固定 + 侧推"的贴线效果不错：转角处甩出最多 2.9 米，但转角 8
+  秒之后就回到原航线上，偏离均方根只有 0.05–0.14 米。等另外两组跑完再对比。
+> 速度给16节，而且我现在发现他后面两个螺旋桨没有回转
+
+● 两件事分开处理。先查"两个螺旋桨没有回转"：这要看 RViz 里的船模关节角是从哪来的
+  。我的"现状"那组仿真正在跑，直接在我的隔离域里探测关节状态话题：
+
+  Made 2 scratchpad edits +62 (ctrl+o to expand)
+
+● Monitor event: "WAM-V 航路对比：每组开始/结果行，直到 batch done"
+  {'ready': True, 'route_response': [True, 'ACCEPTED'], 'arrived': True,
+  'passed_waypoints': 3, 'final_status_state': 'GOAL_REACHED', 'final_reason':
+  ''}
+  == wamv_rt_nolat -> 23,-40 -5,-40 -5,-65 (17:25:38)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 找到了问题根源：这是显示接线问题而非推进器未转——joint_state_publisher只发布恒
+  为0的全局/joint_states，而推力插件的实测回转角发在无人订阅的/wamv/joint_states
+  上，导致RViz始终显示朝后。接下来我会通过source_list参数让joint_state_publisher
+  并入该话题，先查sim_env启动代码位置，再用scratchpad副本方式修复，不改动仓库本
+  身。
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Background command "WAM-V 多航点航路对比：航路固定、现状、侧推关
+各一组（隔离域 171）" completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Monitor "WAM-V 航路对比：每组开始/结果行，直到 batch done" stream ended
+
+● "侧推关"那组只跑了 14 秒就中断了（launch
+  提前退出）。看一下是我这边出错还是又被外部结束的：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 我的仿真和RViz在17:27被外部强杀，是另一会话清场所致，不影响已拿到的前两组结果
+  ，"侧推关"参照组稍后补做。接下来我会用scratch船模副本把航速上限调到10.29
+  m/s（20节）以支持16节航点，并在包副本里为joint_state_publisher接入推力插件的实
+  测回转角，让RViz能看到桨回转、记录脚本同步记录关节角度。
+
+  Made 8 scratchpad edits +132 -14, ran 1 shell command, recalled 1 memory (ctrl+o to expand)
+
+● 你那边在域42跑的LaDDS仿真和我这组隔离域171的仿真互不干扰，只是同时跑会拖慢速度
+  。接下来我先重启WAM-V的RViz，再执行16节"航路固定+侧推"测试。
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Monitor(WAM-V 16 节航路对比：每组开始/结果行，直到 batch done)
+  ⎿  Monitor started · task bko9ef3yf · timeout 1800s
+
+● WAM-V 16 节的两组已在后台开始跑：先是"航路固定 + 侧推"，然后是现状对照。RViz
+  也重开了（进程组 52485，跟随 WAM-V），这次带了显示补丁，发动机回转应该能在
+  RViz 里看到。
+
+  趁这段时间，先说 1 m/s 那轮已经拿到的结果（同一条航路，侧推都开着）：
+
+  ┌──────────────────┬────────────────────────────┬──────────────────────────┐
+  │                  │ 现状（航线每次从船位重连） │ 航路固定（航段起点固定） │
+  ├──────────────────┼────────────────────────────┼──────────────────────────┤
+  │ 首段偏离：最大 / │                            │                          │
+  │  转弯 8          │ 2.28 m / 1.48 m            │ 0.98 m / 0.14 m          │
+  │ 秒后均方根       │                            │                          │
+  ├──────────────────┼────────────────────────────┼──────────────────────────┤
+  │ 第 2 段：最大 /  │                            │                          │
+  │ 转弯 8           │ 2.95 m / 0.16 m            │ 2.97 m / 0.06 m          │
+  │ 秒后均方根       │                            │                          │
+  ├──────────────────┼────────────────────────────┼──────────────────────────┤
+  │ 第 3 段：最大 /  │                            │                          │
+  │ 转弯 8           │ 2.97 m / 0.21 m            │ 2.88 m / 0.05 m          │
+  │ 秒后均方根       │                            │                          │
+  ├──────────────────┼────────────────────────────┼──────────────────────────┤
+  │ 全程偏离均方根   │ 1.12 m                     │ 0.66 m                   │
+  ├──────────────────┼────────────────────────────┼──────────────────────────┤
+  │ 侧推命令变号     │ 2.21 次/秒                 │ 0.24 次/秒               │
+  ├──────────────────┼────────────────────────────┼──────────────────────────┤
+  │ 用时             │ 97.9 s                     │ 99.9 s                   │
+  └──────────────────┴────────────────────────────┴──────────────────────────┘
+
+  - 航路固定后，转弯过渡一结束，艇就贴回原航线，偏差 5–14 厘米；现状是 16–148
+    厘米。首段差别最大：现状下艇起步转弯偏出去 2.3
+    米，之后一直平行着走，不往回收。
+  - 侧推命令来回变号的次数降到原来的九分之一左右，桨角不再频繁左右翻。
+  - 转角处最大甩出量两者一样，约 3 米，这部分由转弯本身决定，航路固定改变不了。
+
+  "侧推关"的参照组被外部结束了，没有数据，之后再补。
+
+> 先停一下，我要联调了
+
+● 好，马上停掉我这边的仿真和 RViz，只动我自己的进程（按我这个会话的 scratchpad
+  路径和 ROS 域 171 认领）。
+
+  Made 1 scratchpad edit +35, ran 1 shell command (ctrl+o to expand)
+
+● Background command "WAM-V 16 节多航点航路：航路固定 +
+侧推，再跑现状对照（隔离域 171）" failed with exit code 9
+
+● 我这边已经全部停掉了：
+  - 16 节那批刚启动，还在生成包副本，没有起仿真，批处理脚本已结束。
+  - ROS 域 171 里没有任何进程，Gazebo 端口 11371 空闲，我开的 RViz 也不在了。
+  - 你那套 LaDDS 仿真（gzserver、gzclient、rviz2）我没有碰。
+
+  在你说可以之前，我不会再起仿真，也不会构建。仓库源码和 install/
+  这一轮我都没动过。
+
+  等你联调完，还有这几件事没做：
+  1. WAM-V 16 节的"航路固定 + 侧推"测试，以及现状对照。
+  2. RViz 里显示发动机回转。原因已查明：推力插件把实测回转角发在
+     /wamv/joint_states 上，没有节点订阅，所以船模永远画成朝正后方。修法是给
+     joint_state_publisher 加 source_list。你现在联调用的是仓库的
+     install/，没有这个修正，RViz 里桨仍然不会转；Gazebo
+     窗口里的桨是按实际角度画的。
+  3. "侧推关"的参照组。
+  4. "航路固定"如果要正式采用，需要写回仓库的 decision.py 和
+     protocol.py。这两个文件另一个会话也在改，得先协调好由谁来改。
+
+● Monitor event: "WAM-V 16 节航路对比：每组开始/结果行，直到 batch done"
+  leg_anchored_route: True | _lateral_route used: True | source_list: True
+  dynamics copy: velocity_max 1.5 -> 10.29
+  == wamv_rt_anchor_16kn speed 8.2311 -> 23,-40 -5,-40 -5,-65 (17:30:23)
+
+● 监视器刚补报了一条：批处理在被我结束前，已经走到启动 16
+  节那组这一步了。我得复查一下驱动脚本有没有漏网，在后台把仿真起了起来：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● API Error: Connection dropped (ECONNRESET)
+
+> 把航路点逻辑再改回去，我现在要联调
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● 检查发现一个意外情况："航路固定"补丁确实没出现在仓库源码和 install/ 里，但
+  RViz 的 source_list 补丁却意外出现在了仓库的 launch_support.py 和 install/
+  中——可能是 install 下的文件是指向源码的符号链接，改动顺着链接写回了源码。我先
+  确认这个猜测是否属实。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 确认我的显示补丁确实误写进了仓库源码文件 launch_support.py（通过符号链接），这
+  是我的失误。现在立即撤销改动恢复原样，install/
+  下的链接会同步恢复，无需重新构建。
+
+● Update(src\sim_env\sim_env\launch_support.py)
+  ⎿  Added 1 line, removed 2 lines
+      142               parameters=[{"robot_description": ParameterValue(
+           description, value_type=str),
+      143                            "use_sim_time": settings.use_sim_tim
+           e, "frame_prefix": namespace + "/"}], output="screen"),
+      144          Node(package="joint_state_publisher", executable="join
+           t_state_publisher",
+      145 -             parameters=[{"use_sim_time": settings.use_sim_tim
+          -e,                                                            
+      146 -                          "source_list": ["/" + namespace + "/
+          -joint_states"]}], output="screen"),                           
+      145 +             parameters=[{"use_sim_time": settings.use_sim_tim
+          +e}], output="screen"),                                        
+      146          Node(package="gazebo_ros", executable="spawn_entity.py
+           ", prefix=[sys.executable],
+      147               arguments=["-entity", namespace, "-topic", "robot
+           _description", "-timeout", "120.0",
+      148                          "-x", str(pose["x"]), "-y", str(pose["
+           y"]),
+
+  Made 1 scratchpad edit +3 -1, ran 2 shell commands, wrote 1 memory (ctrl+o to expand)
+
+● 已经处理完，你可以联调了。现在的状态：
+
+  航路点逻辑
+  - "航路固定"的补丁从来没有写进仓库源码或 install/，只在我 scratchpad
+    的包副本里，并且只对我自己启动的仿真生效。刚才又核对了一遍：仓库和 install/
+    里的 usv_decision、usv_navigation 都没有这段代码。
+  - 所以你联调用的 install/ 就是原来的逻辑：每次从当前船位重新连到下一个航点。
+
+  我的一处失误，已改回
+  - 为了让 RViz 显示发动机回转，我给启动代码加了一个 source_list 参数，本意只改
+    scratchpad 的副本。但 install/ 里 sim_env
+    的文件是指向仓库源码的符号链接，补丁顺着链接写进了 launch_support.py
+    (src/sim_env/sim_env/launch_support.py)。
+  - 已经改回原样，git diff 确认这个文件相对提交没有任何差异；install/
+    里是同一个文件的链接，也同步恢复了，不需要重新构建。
+  - 它在仓库里存在了大约十几分钟。如果你那套 17:27
+    启动的仿真是在这之后起的，那一次会多带这个参数，只影响 RViz
+    里船模关节的显示，不影响航行。重新启动后就没有了。
+
+  仍然生效的两处参数（今天上午你定的，没有动）
+  - yaw_rate_max: 0.3（两种船共用）
+  - Otter ADRC 的终点判定 goal_distance_tolerance: 3.0
+
+  这两项会影响过航点的表现：转角处更慢，离终点 3
+  米内低速就算到达。如果你说的"改回去"也包括它们，告诉我，我改回 0.8 和
+  1.5。不过那需要重新构建 usv_navigation，要等你这边仿真停了才能做。
+
+  我这边现在没有任何仿真、RViz 或构建在跑，在你说可以之前不会再启动。
+
+  另外有一件小事：scratchpad
+  里还留着两个包副本目录（overlay_anchor、overlay_display），其中 sim_env
+  那部分是指向仓库源码的链接。我想删掉它们，但删除命令被安全检查拦下了。它们只在
+  我的测试脚本里才会用到，放着不影响你；我已经把生成脚本改成复制真实文件，下次不
+  会再带链接。
+
+[Image #2]
+
+> 栅格大小也改回去，正常规划成这样了
+
+● 这个我需要先查清楚，因为栅格大小不是我改的：我这两天只改过 yaw_rate_max 和
+  Otter 的终点判定两个参数。从截图看，红色全局航线不是从船位出发的，起点偏在一边
+  ，绿色轨迹再弯过去接上，这是"经过栅格搜索、从栅格中心起步"的典型样子。先看你现
+  在这套仿真实际用的代价地图配置，以及仓库里感知部分被改了什么：
+  Ran 1 shell command (ctrl+o to expand)
+  ⎿  Interrupted · What should Claude do instead?
+
+> 继续
+
+● 确认两种船默认的代价地图配置未变，仍是5米分辨率；变化在于另一会话为靠泊新增了"
+  代价地图档位在线切换"功能，靠离泊时会临时切为0.1米/100米窗口再切回。接下来我会
+  检查该切换逻辑，并查日志确认这次仿真中是否触发了切换。
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+● 档位切换机制已经理清：决策节点发布目标档位，感知监视节点监听后调用代价地图参数
+  服务在线调整分辨率和窗口大小。接下来我会只读日志文件，查看仿真中实际发生的情况
+  ，不会动你的 ROS 域。
+
+  Made 1 scratchpad edit +21, ran 1 shell command (ctrl+o to expand)
+
+● 日志确认三套仿真用的都是Otter默认代价地图，栅格始终保持5米分辨率未被切换，排除
+  了栅格大小导致截图异常的可能。接下来我去检查单目标规划中起点、终点与栅格的对接
+  逻辑，找出真正发生变化的地方。
+
+  Read 1 file (ctrl+o to expand)
+
+● 问题根源是终点判定半径由1.5米改到3米后，5米栅格下路径几乎总会停在栅格中心而不
+  接到真实目标，造成"栅格变粗"的假象；我将把Otter
+  ADRC的goal_distance_tolerance改回1.5，先确认没有仿真正在使用install/再改。
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 检测到你17:42又启动了一套用install/的仿真，所以我先不跑构建以免影响它。我先改
+  仓库源码里的YAML，再比对install/和源码的差异，决定如何让改动生效。
+
+● Update(src\core\shared\usv_navigation\config\robots\otter\controller_params_ot
+        ter.yaml)
+  ⎿  Added 1 line, removed 3 lines
+      34      R_matrix_diag: [20, 20]
+      35  
+      36    adrc_controller:
+      37 -    # 终点判定半径（米）：进入此距离且航速不超过 goal_speed_tol
+         -erance 即算到达；进圈时仍有余速则推力归零靠惯性滑行。          
+      38 -    # 原值 1.5 时，16 节长航段约 2 m/s 进圈会滑出圈再掉头绕回 2
+         -30° 左右；改为 3 米后在圈内停住。                              
+      39 -    goal_distance_tolerance: 3.0                               
+      37 +    goal_distance_tolerance: 1.5                               
+      38      goal_speed_tolerance: 0.25
+      39      lookahead_time: 2.6
+      40      command_limit: 1.0
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 源码里的Otter控制参数已恢复为提交版本。现在只差install/目录里的那个YAML文件没
+  同步，我直接把它复制过去就等效于重新构建，而且这个文件只在仿真启动时读取，不会
+  影响当前正在运行的进程。
+
+  Ran 1 shell command, wrote 2 memories (ctrl+o to expand)
+
+● 已经改回去了，需要你重启一次仿真才生效：你 17:42 起的那套启动时读到的还是 3
+  米，重启后读到的就是 1.5 米。
+
+  截图里现象的原因
+  - 栅格大小没有变。你今天几次 Otter 仿真的日志都显示用的是默认代价地图，5
+    米一格，运行中也没有切换。
+  - 真正的原因是我今天把 Otter 的终点判定半径从 1.5 米改成了 3
+    米。规划规则是：路线末端的栅格中心离目标点小于判定半径时，路线就停在栅格中心
+    ，不再接到目标点上（runtime.py:114-136 (src/core/decision_module/usv_decisio
+    n/usv_decision/runtime.py#L114-L136)）。5 米栅格下，3
+    米的半径几乎总会命中，所以红线不再接到你点的目标，船最多会停在离目标约 3
+    米处。这个副作用我当时没有想到，也没提醒你。
+  - 红线起点不在船上、绿线弯过去接它，这一点是单目标规划一直以来的样子（路线从栅
+    格中心起步），和这次改动无关。
+
+  我做了什么
+  - controller_params_otter.yaml (src/core/shared/usv_navigation/config/robots/o
+    tter/controller_params_otter.yaml) 的 goal_distance_tolerance 改回
+    1.5，文件现在和提交版本完全一致。
+  - install/ 里只同步了这一个 YAML 文件。核对过源码和 install/ 的 usv_navigation
+    只差它一个，所以没有跑构建，结果和构建一样。
+
+  现在各项的状态
+  - 终点判定：1.5 米（已恢复）。之前测到的老问题也跟着回来了：高速到点时可能冲出
+    1.5 米圈，再掉头绕回来。
+  - yaw_rate_max：仍是
+    0.3，没有动。它只影响转角处的速度，不改变规划出的航线形状。如果也要改回
+    0.8，说一声。
+  - "航路固定"的补丁、RViz 显示补丁：都不在仓库和 install/ 里。
+
+  我这边没有任何仿真或构建在跑。
+
+● Monitor event: "WAM-V 16 节航路对比：每组开始/结果行，直到 batch done"
+  [Monitor expired after 30m with 1 event delivered. Re-arm it if you still need
+  the watch.]
+
+  Wrote 1 memory (ctrl+o to expand)
+
+● 那个监视任务只是到期了（16
+  节那批早已停掉），没有新的仿真在跑，我这边也没有启动任何东西。
+
+  另外补充一条，对你联调可能有用。我看到另一个会话在共享笔记里记了一件事：你 16
+  节联调时又看到"冲过点再绕一圈回来"，它发现终点判定回到了 1.5
+  米，但不清楚是谁改的。那是我在 17:43
+  按你"改回去"的要求改的，我已经在笔记里补上了说明。
+
+  这两个现象其实是同一个参数的两面，目前没法兼得：
+
+  ┌─────────────┬──────────────────────────────┬────────────────────────────┐
+  │ 终点判定半  │          单目标航线          │          高速到点          │
+  │     径      │                              │                            │
+  ├─────────────┼──────────────────────────────┼────────────────────────────┤
+  │ 1.5         │ 接到你点的目标上             │ 约 2 m/s 进圈会冲出去，掉  │
+  │ 米（现在）  │                              │ 头绕一圈回来               │
+  ├─────────────┼──────────────────────────────┼────────────────────────────┤
+  │ 3 米        │ 多数停在栅格中心，离目标最多 │ 在圈内停住，不绕           │
+  │             │ 约 3 米                      │                            │
+  └─────────────┴──────────────────────────────┴────────────────────────────┘
+
+  要两个都解决，需要改代码，有两个方向：
+  1. 到点收尾时主动刹车：现在进圈后是推力归零、靠惯性滑。改成像 0331
+     那样反推减速，1.5 米的圈也能停住。
+  2. 把两个用途拆开：现在"路线要不要补接到真实目标"和"多近算到达"共用一个半径。
+     拆成两个参数后，可以让路线始终接到目标，同时把到达判定放宽。
+
+  你联调完之后，如果想解决这个问题，告诉我选哪个方向。现在我不动任何东西。
+
+> 航路点判断是不是也有这个半径
+
+  Searched for 2 patterns (ctrl+o to expand)
+
+● 有，但不是同一个半径。航路里其实有两个半径，各管一段：
+
+  中间航点算不算经过
+  用哪个半径: 航路点半径 waypoint_radius（每次下发航路时给）
+  现在的值: LaDDS 航路 3.0 米（route.yaml
+  (src/core/communication_module/usv_ladds_bridge/config/route.yaml)）
+  判定条件: 航迹进入这个圈就算经过，不要求减速
+  ────────────────────────────────────────
+  最后一个航点算不算到达
+  用哪个半径: 终点判定半径 goal_distance_tolerance（控制器参数）
+  现在的值: Otter ADRC 1.5 米
+  判定条件: 进圈并且航速不超过 0.25 m/s
+
+  所以中间航点不受今天这次改来改去的影响，一直是 3
+  米。受影响的只有每条航路的最后一个点，16 节到点冲过头再绕回来，就发生在这里。
+
+  另外要更正我上一条的说法，那张对比表不够准确。"航线不接到目标点"这个副作用只出
+  现在单目标导航，也就是在 RViz
+  里点目标那种方式，你截图里有红色目标箭头，走的就是这条路。LaDDS 的 0211
+  和单点的 0212 走的是多航点服务（NavigateRoute），每一段都精确连到航点，不经过"
+  停在栅格中心"那条规则。我今天用这个服务、3
+  米判定测的那些组，船都停在离最后一个航点 0.1–0.5 米处，也没有绕圈。
+
+  也就是说：
+  - 对 LaDDS 航路：3 米只有好处，到点不绕圈，停船位置也准。
+  - 对 RViz 点目标：3 米会让航线停在栅格中心，船最多停在离目标约 3 米处。
+
+  两者现在共用同一份 Otter 控制参数，所以只能二选一。一个只改配置的办法是：给
+  LaDDS
+  流程单独用一份控制参数（像它现在单独用一份船模配置那样），里面把终点判定设成 3
+  米；默认配置保持 1.5 米，RViz 点目标不受影响。这需要改
+  start_ladds_single_leg_sim.bash
+  里指定控制参数的那一行。你联调完如果想这么做，告诉我。
+
+> 现在是对普通导航做了什么特殊处理吗？我看现在导航会连一条线到终点？
+
+● 不是新加的处理，这是原有的规则（runtime.py:114-136
+  (src/core/decision_module/usv_decision/usv_decision/runtime.py#L114-L136)，这
+  个文件今天没人改过）。你现在看到它，是因为终点判定改回了 1.5 米。
+
+  单目标导航（RViz 点目标）的规划过程
+  1. 在 5 米一格的代价地图上做 A*
+     搜索，得到的路线由栅格中心连成：从船所在格的中心，一直到目标所在格的中心。
+     所以红线起点不在船上，而是附近某个格子的中心，绿色轨迹从船弯过去接上它。
+  2. 再看最后那个格中心离你点的目标有多远：
+     - 小于终点判定半径：路线就停在格中心，不再接到目标点；同时把轨迹的停船圈缩
+       小，保证船最终仍落在目标的判定圈内。
+     - 不小于判定半径：在路线末尾补一段直线连到你点的目标，并先检查这段线有没有
+       碰障碍。
+
+  为什么判定半径一改，看起来就完全不同
+  5 米的格子里，任意一点离格中心最远约 3.5 米。
+  - 判定 1.5 米（现在）：格中心离目标通常超过 1.5
+    米，所以几乎每次都会补这条线，就是你现在看到的样子。
+  - 判定 3 米（上午那段时间）：格中心几乎总在 3
+    米以内，所以基本不补线，红线停在格中心，就是你上一张截图的样子。
+
+  补线带来的一个副作用
+  有时目标所在的格中心比目标点更远（在目标"后面"），路线会先走到格中心，再折回来
+  连到目标，船也会跟着冲过去再掉头。我今天最早测 WAM-V 直线时就遇到过：路线经过
+  (37.5, −7.5) 再折回目标 (35, −10)，船在终点附近原地转了 150° 才判到达。
+
+  LaDDS 的 0211、0212 不走这套规则，它们每一段都直接连到航点上，所以不受影响。
+
+[Image #3]
+
+> 这个补线是新逻辑还是？
+
+● 用 git 记录核对一下这段补线逻辑是什么时候加进来的：
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 不是新逻辑。git
+  记录显示，这段"栅格终点离目标太远就补一段线连到真实目标"的代码在 9 月 11
+  日就加进来了（提交 3afb25f），9 月 16 日和 20
+  日各调整过一次，此后没再动过；今天工作区里这个文件也没有任何改动。
+
+  你截图里的形状就是它造成的：A*
+  搜到的路线最后一个点是目标所在格的格中心，这个格中心在目标前面一点；然后补线从
+  格中心折回到你点的目标，所以末端出现一个小钩子。
+
+  之前没看到，是因为上午到傍晚那段时间终点判定是 3 米。格中心几乎都在 3
+  米以内，这段线就不补了。改回 1.5 米后，格中心通常超过 1.5 米，几乎每次都要补，
+  它就又出现了。可以理解为它一直都在，只是被我那次改动暂时挡住了。
+
+  这个钩子的实际影响是：船可能先冲向格中心，再掉头回目标，就是今天最早测 WAM-V
+  时，在终点附近原地转了 150° 的那种情况。如果想去掉它，一个较小的代码改法是：补
+  线时不保留最后那个格中心，而是用真实目标替换掉它，从倒数第二个点直接连到目标（
+  前提是这段线检查不碰障碍，否则仍按现在的方式补）。这样就没有折回了。这要改
+  runtime.py，你联调完如果要做，告诉我。
+
+> 最开始是怎样的，正常规划的时候
+
+● 查一下引入那次提交之前是怎么做的：
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● 这段终点处理经历了三个阶段（依据 git 记录，以及 9 月 11 日那次提交附带的说明
+  grid-endpoint-source-time-protocol.md）：
+
+  阶段: 原作者 C++ 版本
+  路线终点怎么处理: A* 路线直接停在目标所在格的格中心，不连到你点的目标
+  结果: 没有补线，也没有钩子；但 5 米格子下，路线终点离目标最远约 3.5 米
+  ────────────────────────────────────────
+  阶段: 迁移到 Python 初期（9 月 11 日以前）
+  路线终点怎么处理: 把路线最后一个格中心直接替换成真实目标：route[-1] =
+  request.goal
+  结果: 不会折回，但倒数第二个格中心到目标这一段会多出一个弯折；当时迁移验收要和
+
+  C++ 版对比航迹，这个弯折让结果对不上
+  ────────────────────────────────────────
+  阶段: 9 月 11 日以后（现在）
+  路线终点怎么处理: 恢复 C++
+  的格中心终点。格中心离目标小于终点判定半径时，路线就停在格中心，同时缩小停船圈
+  ，保证船仍落在目标的判定圈内；否则才在格中心后面追加一段到目标的连线，并先做碰
+  撞检查
+  结果: 判定 1.5 米时几乎每次都会追加，也就是你看到的钩子
+
+  所以"补线"本身是 9 月 11 日的设计，目的是尽量保留 C++
+  原来的路线形状，只在必要时连到真实目标；完成判定一律按你点的真实目标算。
+
+  需要更正我上一条的建议：我说的"用真实目标替换最后一个格中心"，正好就是 9 月 11
+  日以前的做法，当时因为末段弯折被换掉了。所以这个方向不是新办法，要用的话得先
+  接受那个弯折，或者改成更聪明的替换规则，比如直接跳过那些在目标"后面"的格中心。
+
+> 你建议怎么处理呢？
+
+● 我先看一下路径规划里有没有现成的"拉直"函数可以复用，这样建议能落到具体改法上：
+
+  Searched for 1 pattern, read 3 files (ctrl+o to expand)
+
+● 我的建议：让单目标导航和多航点航路用同一种连法。
+
+  依据
+  多航点航路（LaDDS 0211/0212 走的就是它）本来就处理得很干净（runtime.py:249-262
+  (src/core/decision_module/usv_decision/usv_decision/runtime.py#L249-L262)）：
+  1. 先把真实起点（船位或上一个航点）、A* 的格中心、真实终点连成一条线；
+  2. 整条线做一次碰撞检查；
+  3. 再用现成的直线拉直函数 shortcut_path
+     (src/core/decision_module/path_processor/path_processor/shortcut.py)
+     去掉多余的格中心：只要跳过某些点后的直线仍然安全，就跳过。
+
+  所以航路两头都没有钩子。单目标导航的顺序反了：先在格中心之间拉直（两端还是格中
+  心），然后才在后面补一段到真实目标的线，钩子就是这么来的。
+
+  具体改法（只改 plan_navigation，约 20 行）
+  - 搜索后先不拉直，按航路的做法连成"船位 → 格中心 →
+    真实目标"，做碰撞检查，再拉直。目标前面那个多余的格中心会被自动跳过，钩子就
+    没了；起点那头也一样，路线从船位出发，不再从附近格中心起步。
+  - 如果直连真实目标被障碍挡住，就退回现在的做法，所以不会变得更不安全。
+
+  好处
+  - 去掉终点钩子，单目标导航和 LaDDS 航路的路线形状一致。
+  - 路线始终精确连到目标，终点判定半径就不再影响"路线接不接目标"。这样之前的两难
+    也解开了：判定半径可以放回 3 米，高速到点不绕圈，RViz
+    点目标的航线也照样连到目标。今天用多航点服务、3
+    米判定测的那些组，船都停在离终点 0.1–0.5 米处。
+
+  代价
+  - 放弃了 9 月 11 日"保留 C++ 原路线形状"的目标。当时是为了和 C++ 版对比航迹；
+    现在已经是三模块版本，我判断这个要求已经不需要了，但这需要你来确认。
+  - src/sim_env/test/test_runtime.py
+    里有专门检查现在这种终点规则的测试，要跟着改。
+  - 改完需要重新构建 usv_decision、跑相关测试和几组仿真（单目标直线、转向、终点
+    在格子各个位置）。这会改到 install/，所以要等你联调结束后才能做。
+
+  你同意的话，等你联调完我就按这个改；判定半径要不要放回 3
+  米，可以等改完测过再定。
+
+> 意思现在多航点任务没有用astar路径规划算法吗，那途中遇到障碍物了怎么办
+● 用了。多航点任务每一段都用 A
+  搜索*，只是搜完之后会拉直，所以在开阔水面上看起来像直线。
+
+  每次规划时，每一段的流程（runtime.py:228-262
+  (src/core/decision_module/usv_decision/usv_decision/runtime.py#L228-L262)）
+  1. 在最新的代价地图上，从起点（第一段是当前船位，之后是上一个航点）到这一段的
+     航点做 A* 搜索。
+  2. 把真实起点、A* 格中心、真实航点连起来，做碰撞检查。
+  3. 拉直：只有跳过某些格中心后的直线仍不碰障碍时才跳过。
+     - 中间没有障碍：拉直成一条直线，就是你平时看到的样子。
+     - 中间有障碍：绕障需要的拐点会保留下来，路线就是一条绕开障碍的折线。
+  4. 用这条路线生成轨迹后，再按完整船体尺寸做一次扫掠碰撞检查，不通过就不发给航
+     控。
+
+  途中出现新障碍时
+  - 多航点模式下，A*
+    在每个规划周期都会重新搜索，不是只在下发任务时搜一次。今天的仿真里，一条 30
+    米的航路跑下来，全局搜索计数是 235–253 次。
+  - 雷达（或 0141
+    报来的障碍）更新代价地图后，下一次规划就会在新地图上搜，路线随之绕开。
+  - 航控每个控制周期也会检查当前船体位置有没有压到障碍，压到了就撤销参考、停止输
+    出推力。
+  - 如果到某个航点的路被完全堵死：第一段就堵死时报 NO_PATH，船不走；后面的航段堵
+    死时，只执行前面能走通的那几段，并提示后续航点暂时不可达。
+
+  说明
+  - 上面讲的是代码逻辑。今天我做的所有多航点测试都在开阔水面，没有测过途中有障碍
+    的情况。项目原有的验收场景里有"单圆柱障碍"，但那是单目标导航的。
+  - 我上一条建议的改法，只是把单目标导航改成航路现在这种"先接真实端点、再拉直"的
+    做法，A* 搜索和绕障都不受影响。

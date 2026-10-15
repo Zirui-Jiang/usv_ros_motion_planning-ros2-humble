@@ -91,12 +91,14 @@ def test_unchanged_cached_route_still_updates_local_trajectory_and_reference(dec
     assert path_xy(decision.path_pub.messages[-1]) == [(0., 0.), (4., 0.), (8., 0.)]
     for x in (1., 2.):
         decision.state = VesselState(x=x, stamp=decision.now_seconds(), frame_id=decision.frame)
+        before_accept = decision.now_seconds()
         consume(decision, searched=False)
     assert len(decision.path_pub.messages) == 1
     assert len(decision.trajectory_pub.messages) == 3
     assert len(decision.reference_pub.messages) == 3
     assert path_xy(decision.trajectory_pub.messages[-1])[0] == (2., 0.)
-    assert decision.reference_pub.messages[-1].trajectory_stamp == decision.state.stamp
+    # The trajectory clock restarts when the worker result is accepted, not at the vessel state time.
+    assert decision.reference_pub.messages[-1].trajectory_stamp == decision.trajectory.stamp >= before_accept
     assert decision.reference_pub.messages[-1].points
 
 
@@ -107,6 +109,7 @@ def test_each_completed_cache_trim_immediately_updates_display_without_search(de
     # Consecutive completed local cycles need no display timer or wall sleep.
     for offset, x, expected_publications in ((.2, 1., 2), (.4, 2., 3), (.6, 3., 4)):
         decision.state = VesselState(x=x, stamp=source_stamp + offset, frame_id=decision.frame)
+        before_accept = decision.now_seconds()
         consume(decision, searched=False, route=[[x, 0., 0.], [4., 0., 0.], [8., 0., 0.]])
         assert len(decision.path_pub.messages) == expected_publications
         assert path_xy(decision.path_pub.messages[-1])[0] == (x, 0.)
@@ -114,7 +117,7 @@ def test_each_completed_cache_trim_immediately_updates_display_without_search(de
     assert all(message.poses for message in decision.path_pub.messages)
     assert len(decision.trajectory_pub.messages) == 4
     assert len(decision.reference_pub.messages) == 4
-    assert decision.reference_pub.messages[-1].trajectory_stamp == decision.state.stamp
+    assert decision.reference_pub.messages[-1].trajectory_stamp == decision.trajectory.stamp >= before_accept
     assert decision.counters['global_searches'] == 1
     consume(decision, searched=False, route=[[3., 0., 0.], [4., 0., 0.], [8., 0., 0.]])
     assert len(decision.path_pub.messages) == 4

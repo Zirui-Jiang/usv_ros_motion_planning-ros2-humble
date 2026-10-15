@@ -155,7 +155,8 @@ def test_process_planning_parameters_stale_inputs_cancel_and_clock_reset():
         goal.pose.position.x, goal.pose.position.y = 18.5, 10.5
         goal.pose.orientation.w = 1.
         goal_pub.publish(goal)
-        until(lambda: simulator.trajectory is not None and any(m.data > .01 for m in left), timeout=10)
+        # The first plan starts a spawn-mode worker process, which can take over 10 s on a loaded machine.
+        until(lambda: simulator.trajectory is not None and any(m.data > .01 for m in left), timeout=30)
         assert simulator.worker.future is not None or simulator.counters['global_searches'] >= 1
         assert simulator.trajectory.frame_id == 'navigation_smoke/map'
         assert not simulator.timings['control_ms'] or max(simulator.timings['control_ms']) < 100.

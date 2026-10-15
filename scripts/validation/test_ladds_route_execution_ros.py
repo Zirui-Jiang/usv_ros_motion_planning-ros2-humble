@@ -325,7 +325,8 @@ def test_guard_arrival_feedback_is_once_per_execution_and_guard_stays_active(
     fixture.set_status('GUARDING', first.request_id, first_task, waypoint_index=3)
     until(lambda: fixture.has_notice('GUARDING', first.request_id), 'guard did not stay active')
     time.sleep(0.2)
-    assert fixture.feedback == [{'travelId': 58, 'taskFinish': 1}]
+    # README.stop-guard.md: taskType 80 reports terminal arrival with taskType 80 and taskFinish 2.
+    assert fixture.feedback == [{'travelId': 58, 'taskType': 80, 'taskFinish': 2}]
     assert not fixture.has_notice('COMPLETED', first.request_id)
 
     # Identical business content is a new execution, not a duplicate status.
@@ -347,6 +348,6 @@ def test_guard_arrival_feedback_is_once_per_execution_and_guard_stays_active(
     fixture.set_status('GUARDING', second.request_id, second_task, waypoint_index=3)
     until(lambda: len(fixture.feedback) == 2, 'new execution did not get its own 0052')
     time.sleep(0.2)
-    assert fixture.feedback == [{'travelId': 58, 'taskFinish': 1}] * 2
+    assert fixture.feedback == [{'travelId': 58, 'taskType': 80, 'taskFinish': 2}] * 2
     assert fixture.cancel_count == 1
     assert not fixture.has_notice('COMPLETED', second.request_id)

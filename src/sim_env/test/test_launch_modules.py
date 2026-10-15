@@ -189,6 +189,20 @@ def test_simulation_support_owns_gui_policy_without_business_nodes(monkeypatch, 
     assert arguments["world"] == str(PACKAGE / "worlds/example_course.world")
 
 
+# WAM-V 的 joint_state_publisher 以推进器插件发的关节状态为数据源，RViz 里能看到桨角；Otter 不变。
+@pytest.mark.parametrize("robot, extra", [
+    ("wamv", {"source_list": ["/wamv/joint_states"]}),
+    ("otter", {}),
+])
+def test_joint_state_publisher_reads_thruster_joint_states_for_wamv(monkeypatch, robot, extra):
+    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
+    context, actions = _launch_graph(monkeypatch, "simulation_support.launch.py", {
+        "headless": "true", "robot_type": robot, "world": "example_course"})
+    publisher = _parameters(context, _nodes(context, actions)[("joint_state_publisher", "joint_state_publisher")])
+    assert {key: list(value) if key == "source_list" else value for key, value in publisher.items()} == {
+        "use_sim_time": True, **extra}
+
+
 # 探测到 Windows X 时 GUI 子进程改 DISPLAY；无界面启动不改。
 def test_simulation_support_points_gui_at_windows_x_when_reachable(monkeypatch):
     from launch.actions import SetEnvironmentVariable
