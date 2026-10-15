@@ -122,7 +122,7 @@ def test_perception_entry_has_only_its_mapping_costmap_and_restart_monitor(monke
     assert list(monitor["watched_topics"]) == ["odom", "costmap_raw", "map"]
     # 监控节点另带代价地图档位：Otter 没有靠泊用的细格配置，只有启动时的航路档。
     assert set(monitor) == {"watched_topics", "use_sim_time", "costmap_node", "route_costmap"}
-    assert list(monitor["route_costmap"]) == [0.5, 400.0, 400.0]
+    assert list(monitor["route_costmap"]) == [5.0, 8500.0, 8500.0]
     costmap = _parameters(context, nodes[("usv_perception", "costmap_support_node")])
     assert costmap["global_frame"] == "boat_two/map"
     assert costmap["robot_base_frame"] == "boat_two/base_link"

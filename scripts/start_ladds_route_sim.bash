@@ -8,7 +8,8 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 single_sim="$script_dir/start_ladds_single_leg_sim.bash"
 # Use the repository install even if the shell still has an old single-leg path.
 LADDS_SINGLE_LEG_INSTALL="${LADDS_ROUTE_INSTALL:-$(cd -- "$script_dir/.." && pwd -P)/install}"
-: "${LADDS_BASE_INSTALL:=$HOME/.local/share/usv_ros_motion_planning/base/install}"
+# 基线未指定时由 start_ladds_single_leg_sim.bash 选择：本机旧基线存在就用它，否则用仓库安装区。
+default_base="$HOME/.local/share/usv_ros_motion_planning/base/install"
 : "${ROS_DOMAIN_ID:=42}"
 : "${ROS_LOCALHOST_ONLY:=1}"
 export LADDS_SINGLE_LEG_INSTALL LADDS_BASE_INSTALL ROS_DOMAIN_ID ROS_LOCALHOST_ONLY
@@ -21,7 +22,8 @@ Starts the ordinary navigation/Gazebo composition through:
   $single_sim
 
 Route defaults:
-  base install:  $LADDS_BASE_INSTALL
+  base install:  ${LADDS_BASE_INSTALL:-$default_base when present,
+                 else the workspace install}
   workspace:     $LADDS_SINGLE_LEG_INSTALL
   ROS domain:    $ROS_DOMAIN_ID
   localhost:     $ROS_LOCALHOST_ONLY

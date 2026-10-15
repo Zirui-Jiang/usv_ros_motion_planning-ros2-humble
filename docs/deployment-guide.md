@@ -155,7 +155,7 @@ colcon build --base-paths src --executor sequential \
 
 - `--base-paths src` 必须带，否则会把 `deliverables/` 里的旧包副本也收进来。`scripts/build.sh` 没带这个参数，不要用它做首次构建。
 - 装了 Conda 时先 `conda deactivate`，让 `python3` 指向系统的 `/usr/bin/python3`。
-- 以后改了默认 YAML、world、URDF 都要重新构建才生效，因为 launch 读的是安装区。只重建部分包：`colcon build --base-paths src --packages-select usv_decision usv_control`。
+- 以后改了默认 YAML、world、URDF 都要重新构建才生效，因为 launch 读的是安装区。只重建部分包：`colcon build --base-paths src --packages-select usv_decision usv_control`。改了哪个文件该重建哪个包、怎样清理重来，见[编译手册](build-guide.md)。
 
 ## 5. 验证部署
 
@@ -248,15 +248,18 @@ bash scripts/validation/run_distributed_source_tests.bash \
 
 ### 7.3 基线安装区
 
-`start_ladds_route_sim.bash`、`start_ladds_single_leg_sim.bash`、`build_ladds_route.bash` 默认先加载 `~/.local/share/usv_ros_motion_planning/base/install`。这是本机历史上留下的一份完整安装区，目标电脑上没有，直接运行会报 `base install has no setup.bash`。
+LaDDS 启动和构建脚本会先找本机历史上留下的基线安装区 `~/.local/share/usv_ros_motion_planning/base/install`。目标电脑上没有它，这时脚本会自动处理（2026-10-14 起），**不用设置任何变量**：
 
-第 4 节的全量构建已经包含全部 21 个包，所以把基线指到仓库自己的安装区即可。在目标电脑的 `~/.bashrc` 里加一行：
+- `start_ladds_route_sim.bash`、`start_ladds_single_leg_sim.bash`、`start_ladds_split_*.bash` 改用仓库自己的 `install/` 作为基线。第 4 节的全量构建已经包含全部 21 个包，同一个安装区加载两遍没有副作用。
+- `build_ladds_route.bash` 不加载基线，直接在 `/opt/ros` 上增量构建这 10 个包，所以第 4 节的全量构建必须先做。
+
+在 2026-10-14 之前的仓库副本里，这三个脚本还没有这个回退，运行时报 `ERROR: base install has no setup.bash: /root/.local/share/...`（路径随用户名不同）。这时拷入新版的这三个脚本，或者在 `~/.bashrc` 里加一行，把基线指到仓库自己的安装区：
 
 ```bash
 export LADDS_BASE_INSTALL=/mnt/d/usv_ros_motion_planning-ros2-humble/install
 ```
 
-`start_ladds_split_sim.bash` 在找不到基线时就是这样回退的。但对上面三个脚本，本机因为一直有独立基线，**没有实际这样跑过**。之后的增量构建直接用第 4 节的 `colcon build --base-paths src --packages-select ...`，不必用 `build_ladds_route.bash`。
+本机核对过的只是脚本加载了哪些 `setup.bash`，没有在没有基线的电脑上把仿真完整跑一遍。之后的增量构建直接用第 4 节的 `colcon build --base-paths src --packages-select ...` 即可，不必用 `build_ladds_route.bash`。
 
 ### 7.4 启动顺序
 
@@ -291,7 +294,7 @@ bash scripts/start_ladds_route.bash      # 连不上时加 --relay-host <中继�
 | `colcon build` 报包名重复，或构建出不认识的包 | 漏了 `--base-paths src`，收进了 `deliverables/` 里的旧副本 |
 | 改了 YAML、world、URDF 没有变化 | launch 读安装区，重新构建对应的包。`src/user_config/user_config.yaml` 例外，它直接读源码 |
 | bash 报 `$'\r': command not found` 或 `pipefail: invalid option name` | 脚本被转成了 CRLF 换行。重新检出，或 `sed -i 's/\r$//' 文件名` |
-| `ERROR: base install has no setup.bash` | 目标电脑没有基线安装区，按 7.3 设置 `LADDS_BASE_INSTALL` |
+| `ERROR: base install has no setup.bash` | 脚本是 2026-10-14 之前的版本，或 `LADDS_BASE_INSTALL`、`--base-install` 指向了不存在的目录，见 7.3 |
 | 带界面启动看不到窗口，导航状态却正常 | VcXsrv 没开或没带 `-ac`，见第 6 节 |
 | `gzclient` 一启动就退出 | 没有 `source /usr/share/gazebo/setup.sh`，找不到着色器库 |
 | 装了 Conda，`ros2 launch` 或节点报 Python 模块找不到 | Conda 的 Python 排在了系统 Python 前面，先 `conda deactivate` |
@@ -312,6 +315,6 @@ bash scripts/start_ladds_route.bash      # 连不上时加 --relay-host <中继�
 - [ ] 5.1 的算法测试通过
 - [ ] 5.2 无界面仿真发目标后出现 `GOAL_REACHED`
 - [ ] 需要界面时：RViz 和 Gazebo 窗口都出现，launch 输出里没有 `process has died`
-- [ ] 需要 LaDDS 时：`local\ladds\` 已拷入，中继能启动并打印 `TCP=...`，`LADDS_BASE_INSTALL` 已设置，联调工具能收到 `0051` 心跳
+- [ ] 需要 LaDDS 时：`local\ladds\` 已拷入，中继能启动并打印 `TCP=...`，`start_ladds_route_sim.bash` 不报 `base install has no setup.bash`，联调工具能收到 `0051` 心跳
 
 更详细的日常用法见[项目 README](../README.md)和[三模块普通导航](distributed-navigation/README.md)。

@@ -7,7 +7,9 @@ unset PYTHONHOME
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 profile_dir="$script_dir/validation/config"
-base_install="${LADDS_BASE_INSTALL:-$HOME/.local/share/usv_ros_motion_planning/base/install}"
+default_base="$HOME/.local/share/usv_ros_motion_planning/base/install"
+# 显式给出的基线必须存在；未给出时在参数解析后回退，见下方。
+base_install="${LADDS_BASE_INSTALL:-}"
 profile_install="${LADDS_SINGLE_LEG_INSTALL:-$(cd -- "$script_dir/.." && pwd -P)/install}"
 world_argument="${LADDS_SINGLE_LEG_WORLD:-ocean}"
 headless="${LADDS_SINGLE_LEG_HEADLESS:-true}"
@@ -23,8 +25,9 @@ usage() {
 Usage: bash ${0##*/} [options] [-- ROS_LAUNCH_ARGUMENTS...]
 
 Options:
-  --base-install DIR  Complete simulation/navigation install
-                      (default: $base_install)
+  --base-install DIR  Underlay loaded before the workspace install
+                      (default: ${base_install:-$default_base when present,
+                      else the workspace install})
   --install DIR       Workspace install loaded after the base
                       (default: $profile_install)
   --world NAME|FILE   Installed sim_env world name or readable .world file
@@ -59,8 +62,17 @@ done
 [[ "$sim_launch" == main.launch.py || "$sim_launch" == simulation_support.launch.py ]] \
     || fail 'LADDS_SIM_LAUNCH must be main.launch.py or simulation_support.launch.py'
 [[ -r /opt/ros/humble/setup.bash ]] || fail 'ROS Humble setup is unavailable'
-[[ -r "$base_install/setup.bash" ]] || fail "base install has no setup.bash: $base_install"
 [[ -r "$profile_install/setup.bash" ]] || fail "workspace install has no setup.bash: $profile_install"
+# 未指定基线时优先用本机旧基线；其他电脑没有它，全量构建后的工作区安装区本身已完整。
+# Loading the same install twice is harmless, so the workspace doubles as the base.
+if [[ -z "$base_install" ]]; then
+    if [[ -r "$default_base/setup.bash" ]]; then
+        base_install="$default_base"
+    else
+        base_install="$profile_install"
+    fi
+fi
+[[ -r "$base_install/setup.bash" ]] || fail "base install has no setup.bash: $base_install"
 [[ -r "$profile_dir/ladds_single_leg_dynamics.yaml" ]] || fail 'single-leg dynamics profile is missing'
 [[ -r "$profile_dir/ladds_single_leg_world.py" ]] || fail 'single-leg world copier is missing'
 for executable in python3 realpath mktemp; do

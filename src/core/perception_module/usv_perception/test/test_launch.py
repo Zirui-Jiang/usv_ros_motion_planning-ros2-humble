@@ -85,7 +85,7 @@ def test_standalone_perception_starts_only_its_three_business_nodes(monkeypatch)
     assert set(monitor) == {"watched_topics", "use_sim_time", "costmap_node", "route_costmap"}
     assert list(monitor["watched_topics"]) == ["odom", "costmap_raw", "map"]
     assert monitor["costmap_node"] == "costmap"
-    assert list(monitor["route_costmap"]) == [0.5, 400.0, 400.0]
+    assert list(monitor["route_costmap"]) == [5.0, 8500.0, 8500.0]
 
 
 # 验证：WAM-V 默认带上靠泊档，两个档位分别取自航路和靠泊两份代价地图 YAML 的分辨率与窗口边长；

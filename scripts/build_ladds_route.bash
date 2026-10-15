@@ -6,7 +6,9 @@ unset PYTHONHOME
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 workspace="$(cd -- "$script_dir/.." && pwd -P)"
-base_install="${LADDS_BASE_INSTALL:-$HOME/.local/share/usv_ros_motion_planning/base/install}"
+default_base="$HOME/.local/share/usv_ros_motion_planning/base/install"
+# 显式给出的基线必须存在；未给出且本机旧基线也不存在时不加载底层。
+base_install="${LADDS_BASE_INSTALL:-}"
 packages=(common controller path_planner path_processor trajectory_planner
           usv_navigation_interfaces usv_navigation usv_decision usv_control usv_ladds_bridge)
 
@@ -15,7 +17,8 @@ usage() {
 Usage: bash ${0##*/} [options]
 
 Options:
-  --base-install DIR  Underlay sourced before building (default: $base_install)
+  --base-install DIR  Underlay sourced before building
+                      (default: ${base_install:-$default_base when present, else none})
   --packages NAME...  Rebuild only these packages
                       (default: the ten route packages)
   -h, --help          Show this help
@@ -49,13 +52,24 @@ done
 
 command -v realpath >/dev/null || fail 'realpath is unavailable'
 [[ -r /opt/ros/humble/setup.bash ]] || fail 'ROS Humble setup is unavailable'
-base_install="$(realpath -e -- "$base_install")"
-[[ -r "$base_install/setup.bash" ]] || fail "base install has no setup.bash: $base_install"
 [[ -d "$workspace/src/core" ]] || fail "workspace has no src/core: $workspace"
+# 其他电脑没有本机旧基线：此时只在 /opt/ros 上增量构建，工作区须先全量构建一次。
+# Without an underlay nothing is overridden, so --allow-overriding is dropped too.
+if [[ -z "$base_install" && -r "$default_base/setup.bash" ]]; then
+    base_install="$default_base"
+fi
+overriding=()
+if [[ -n "$base_install" ]]; then
+    [[ -r "$base_install/setup.bash" ]] || fail "base install has no setup.bash: $base_install"
+    base_install="$(realpath -e -- "$base_install")"
+    overriding=(--allow-overriding "${packages[@]}")
+fi
 
 set +u
 source /opt/ros/humble/setup.bash
-source "$base_install/setup.bash"
+if [[ -n "$base_install" ]]; then
+    source "$base_install/setup.bash"
+fi
 set -u
 command -v colcon >/dev/null || fail 'colcon is unavailable after loading ROS and the base install'
 
@@ -64,8 +78,9 @@ command -v colcon >/dev/null || fail 'colcon is unavailable after loading ROS an
 cd -- "$workspace"
 printf 'Building route packages in workspace %s\n' "$workspace"
 printf 'Base: %s\nInstall: %s\nPackages: %s\n' \
-    "$base_install" "$workspace/install" "${packages[*]}"
+    "${base_install:-none (run a full colcon build --base-paths src first)}" \
+    "$workspace/install" "${packages[*]}"
 exec colcon build --base-paths src \
     --packages-select "${packages[@]}" \
-    --allow-overriding "${packages[@]}" \
+    "${overriding[@]}" \
     --executor sequential
