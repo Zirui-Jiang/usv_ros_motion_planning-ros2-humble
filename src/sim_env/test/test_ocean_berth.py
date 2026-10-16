@@ -229,16 +229,13 @@ def test_closed_loop_berthing_is_never_blocked_by_the_stopping_tail_screen():
     assert math.hypot(state.x - BERTH_X, state.y - BERTHED_Y) <= 0.1 and abs(state.psi) <= math.radians(2.0)
 
 
-# 离泊完成后代价地图切回航路用的粗格（5 米一格，格线在 5 米的整数倍上）。凸堤南端在 y = 3.5，
-# 粗格会把 y 0~5 整行、连同槽口正下方都标成障碍。泊前点（离泊点）取在 y = -5：船体以任意艏向都不压到障碍格，
-# 之后的普通导航才能起步；原先用过的 y = -0.75 在粗格上是压着障碍的。
-def test_departure_point_is_clear_on_the_coarse_route_costmap():
+# 离泊完成后代价地图切回航路档。泊前点（离泊点）取在 y = -5 是航路档曾为 5 米一格时定的：
+# 凸堤南端在 y = 3.5，5 米格会把 y 0~5 整行标成障碍。无论航路档用多粗的格，离泊点上船体以任意艏向
+# 都不能压到障碍格，之后的普通导航才能起步；格线位置按两种对齐方式都检查。
+def test_departure_point_is_clear_on_the_route_costmap():
     length, width = _footprint()
     route = _costmap(COSTMAPS / "wamv" / "global_costmap_params_wamv.yaml")
-    assert route["resolution"] == 5.0
-    grid = _wall_grid(route["resolution"])
-    for heading in np.linspace(-math.pi, math.pi, 16, endpoint=False):
-        assert footprint_path_is_clear(grid, [(BERTH_X, PRE_BERTH_Y, heading)], length, width), heading
-    assert not footprint_path_is_clear(grid, [(BERTH_X, -0.75, 0.0)], length, width)
-    # 泊位里面在粗格上整个是障碍，所以靠离泊的平移段必须用细格。
-    assert not footprint_path_is_clear(grid, [(BERTH_X, BERTHED_Y, 0.0)], length, width)
+    for offset in (0.0, route["resolution"] / 2):
+        grid = _wall_grid(route["resolution"], offset)
+        for heading in np.linspace(-math.pi, math.pi, 16, endpoint=False):
+            assert footprint_path_is_clear(grid, [(BERTH_X, PRE_BERTH_Y, heading)], length, width), (offset, heading)

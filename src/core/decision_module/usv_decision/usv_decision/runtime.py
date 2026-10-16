@@ -13,6 +13,7 @@ from trajectory_planner.trajectory_planner_factory import create_trajectory_plan
 from trajectory_planner.route_trajectory import RouteTrajectoryPlanner
 from usv_navigation.configuration import C, T, section
 from usv_navigation.state_rules import fresh, readiness
+from .planning_window import inside_window, is_beyond, planning_gate, window_prefix
 
 
 def _warmup_worker():
@@ -75,14 +76,22 @@ def plan_navigation(request):
         planner = PathPlannerCore(planner_cfg)
         preserves_kinematics = getattr(planner.planner, 'preserves_kinematics', False)
         deadline = begun + cfg['navigation.planning_timeout']
+        margin = cfg['navigation.planning_window_margin']
+        # 目标在地图快照之外：地图外与图内未观测格一样没有障碍信息，按开阔水面处理，
+        # 栅格只搜到规划窗口边上的出口点，路线再直线接到真实目标。
+        beyond = is_beyond(request.grid, request.goal)
         if preserves_kinematics:
             from path_planner.graph_planner.hybrid_path_reuse import prepare_cached_path, shortcut_straight_connections
             # 全局路径保持原几何，仅裁掉已走部分；局部轨迹才从最新实测位姿出发。
-            cached = prepare_cached_path(request.route, request.state.pose, request.goal,
-                                         request.grid, planner_cfg, deadline=deadline)
+            # 缓存复核要求整条路线在地图内，远目标每拍重搜。
+            cached = None if beyond else prepare_cached_path(
+                request.route, request.state.pose, request.goal, request.grid, planner_cfg, deadline=deadline)
             route = np.empty((0, 3)) if cached is None else cached
         else:
             route = planner.prune(request.route, request.state)
+            if beyond and len(route) and not inside_window(request.grid, route[0], margin=margin):
+                # 第一个剩余路点已在窗口外时，截断只会落在船后的短段上，前方路线无从复核。
+                route = np.empty((0, 3))
         threshold = 254.0 * cfg['obstacle_factor']
         # Check the vessel-to-route connection and remaining segments on the
         # latest map with the same policy that accepted the global route.
@@ -90,18 +99,35 @@ def plan_navigation(request):
         # because the vessel is still in its original inflated start region.
         # 复用路线前把船舶当前位置连到剩余路径，连接段也必须满足膨胀区逃逸规则。
         connected = np.vstack((request.state.pose, route)) if len(route) else route
+        if beyond and len(route):
+            # 远目标只复核窗口内前缀；复用时路线改为“窗口内前缀 + 真实目标”，
+            # 每拍新增的截断点随船前移，路线因此保持足够密，按最近路点修剪不会退回船后。
+            connected = window_prefix(connected, request.grid, margin=margin)
+            route = np.empty((0, 3)) if connected is None else np.vstack((connected[1:], request.goal))
         if not len(route) or (not preserves_kinematics and not path_is_clear_with_inflation_escape(
                 request.grid, connected, threshold, planner.planner.unknown_is_obstacle,
                 outline_map=planner.planner.outline_map,
                 allow_corner_cutting=planner.planner.allow_corner_cutting)):
             searched = True
-            found = planner.make_plan(request.state.pose, request.goal, request.grid)
+            target = request.goal
+            if beyond:
+                gate = planning_gate((request.state.pose, request.goal), request.grid, margin=margin,
+                                     threshold=threshold,
+                                     unknown_is_obstacle=planner.planner.unknown_is_obstacle)
+                if gate is None:
+                    route = np.empty((0, 3))
+                    return result(AlgorithmStatus.NO_PATH,
+                                  message='goal is beyond the costmap and the planning window has no free gate')
+                target = gate[0]
+            found = planner.make_plan(request.state.pose, target, request.grid)
             expanded = found.expanded
             route = found.path
             if not found.success:
                 return result(found.status, message=found.message)
             if preserves_kinematics:
                 route = shortcut_straight_connections(route, request.grid, planner_cfg, deadline=deadline)
+            if beyond:
+                route = np.vstack((route, request.goal))
         # Build a request-local model so a mission speed never mutates the
         # shared ROS parameter snapshot used by later goals.
         dynamics = section(cfg, 'dynamics.')
@@ -198,8 +224,10 @@ def plan_route_navigation(request):
                                           cfg[controller+'lookahead_time'])
         start = np.asarray(request.state.pose)
         prefix_message = ''
+        threshold = 254.*cfg['obstacle_factor']
+        margin = cfg['navigation.planning_window_margin']
         # 当前点之后不再按预瞄距离截断，后面的航点这次都搜索。
-        # 仍用规划时间和最多 32 段挡住过长的航路。
+        # 仍用规划时间和最多 32 段挡住过长的航路；遇到地图外的航点处理完该段即停。
         for anchor in points:
             remaining = deadline-time.perf_counter()
             if remaining <= 0:
@@ -209,10 +237,25 @@ def plan_route_navigation(request):
             planner_cfg['timeout'] = .7*remaining if legs else remaining
             planner = PathPlannerCore(planner_cfg)
             preserves_kinematics = getattr(planner.planner, 'preserves_kinematics', False)
+            # 航点在地图快照之外：栅格只搜到规划窗口边上的出口点，再直线接到该航点，
+            # 碰撞复核和直连剪枝只看窗口内前缀；后面的航点本拍不再处理。
+            beyond = is_beyond(request.grid, anchor)
+            target = anchor[:3]
+            if beyond:
+                gate = planning_gate((start, anchor), request.grid, margin=margin, threshold=threshold,
+                                     unknown_is_obstacle=planner.planner.unknown_is_obstacle)
+                if gate is None:
+                    if legs:
+                        prefix_message = 'safe prefix; next mandatory anchor is beyond the planning window'
+                        break
+                    return result(AlgorithmStatus.NO_PATH,
+                                  message='anchor is beyond the costmap and the planning window has no free gate')
+                target = gate[0]
             cached_leg = None
             if preserves_kinematics:
                 from path_planner.graph_planner.hybrid_path_reuse import prepare_cached_path, shortcut_straight_connections
-                candidates = cached_route[cache_cursor:]
+                # 远航点的缓存段含地图外部分，无法整段复核，不参与复用。
+                candidates = cached_route[len(cached_route) if beyond else cache_cursor:]
                 if len(candidates):
                     angles = (candidates[:, 2]-anchor[2]+np.pi) % (2*np.pi)-np.pi
                     matches = np.flatnonzero((np.linalg.norm(candidates[:, :2]-anchor[:2], axis=1) < 1e-7)
@@ -228,7 +271,7 @@ def plan_route_navigation(request):
             if cached_leg is None:
                 searched = True
                 # A* 剪枝推迟到精确端点接入之后；不要先剪格中心再重采样再剪一次。
-                found = planner.make_plan(start, anchor[:3], request.grid,
+                found = planner.make_plan(start, target, request.grid,
                                           postprocess=not planner.shortcut_enabled)
                 expanded += found.expanded
                 if not found.success:
@@ -238,11 +281,18 @@ def plan_route_navigation(request):
                     return result(found.status, message=found.message)
                 if preserves_kinematics:
                     leg = shortcut_straight_connections(found.path, request.grid, planner_cfg, deadline=deadline)
+                    if beyond:
+                        # 出口点艏向即指向该航点，接上的直线与 Hybrid 路径相切。
+                        leg = np.vstack((leg, anchor[:3]))
             else:
                 leg = cached_leg
             def valid(candidate):
+                if beyond:
+                    candidate = window_prefix(candidate, request.grid, margin=margin)
+                    if candidate is None:
+                        return False
                 return path_is_clear_with_inflation_escape(
-                    request.grid, candidate, 254.*cfg['obstacle_factor'],
+                    request.grid, candidate, threshold,
                     planner.planner.unknown_is_obstacle, outline_map=planner.planner.outline_map,
                     allow_corner_cutting=planner.planner.allow_corner_cutting, deadline=deadline)
             if not preserves_kinematics:
@@ -264,6 +314,9 @@ def plan_route_navigation(request):
             speeds.append(float(anchor[3]))
             route = np.vstack(legs)
             start = anchor[:3]
+            if beyond:
+                prefix_message = 'safe prefix; route continues beyond the planning window'
+                break
             if len(legs) >= 32:
                 break
         generated = guidance.plan(legs, speeds, request.state,

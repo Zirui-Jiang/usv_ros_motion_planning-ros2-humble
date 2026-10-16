@@ -11,6 +11,10 @@ navigation:
   # 搜索扩展单元数硬上限，和耗时预算共同限制一次搜索。
   # 0.5 米栅格上约 670 米的一段空阔航路需要约 36 万格，20 万会在到达前截断。
   max_expansions: 500000
+  # 目标或航点落在代价地图外时，地图外按开阔水面处理：栅格只搜到规划窗口边上的出口点，
+  # 再直线接到真实目标。规划窗口是地图快照往里缩本项距离（米）的范围，出口点离地图边缘至少这么远；
+  # 实际内缩不小于一格、不大于地图短边的四分之一。设计见 docs/long-range-planning.md。
+  planning_window_margin: 10.0
   costmap_topic: costmap_raw
 
 path_planner:

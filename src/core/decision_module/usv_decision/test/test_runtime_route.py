@@ -160,7 +160,8 @@ def test_astar_shortcut_switch_does_not_change_other_route_algorithms(name):
     np.testing.assert_array_equal(first.trajectory.points, second.trajectory.points)
 
 
-@pytest.mark.parametrize('next_point', [(150., 10., 0., 1.), (30., 10., 0., 1.)])
+# 地图外的航点不再算不可达，改经规划窗口出口点接续，见 test_runtime_window.py。
+@pytest.mark.parametrize('next_point', [(30., 10., 0., 1.)])
 def test_unavailable_preview_anchor_keeps_safe_current_prefix(next_point):
     grid = np.zeros((80, 100), np.uint8)
     grid[10, 30] = 254

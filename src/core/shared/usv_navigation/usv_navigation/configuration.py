@@ -36,6 +36,8 @@ DEFAULTS = {
     "navigation.state_timeout": 0.5,
     "navigation.map_timeout": 1.5, "navigation.trajectory_timeout": 1.0,
     "navigation.planning_timeout": 1.0, "navigation.max_expansions": 500000,
+    # 地图外目标的出口点距代价地图边缘的内缩距离，米；实际取值不小于一格、不大于地图短边的四分之一。
+    "navigation.planning_window_margin": 10.0,
     "navigation.costmap_topic": "costmap_raw",
     "navigation.footprint_length": 2.2, "navigation.footprint_width": 1.2,
     # 离泊下发时允许船位偏离泊位点的最大距离，米；超过则拒绝，避免从别处按泊位的平移路线走。
