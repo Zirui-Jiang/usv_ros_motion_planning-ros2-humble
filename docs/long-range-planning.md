@@ -1,6 +1,6 @@
 # 远距离规划：滚动窗口与引导线（设计方案）
 
-状态：第一阶段已提交（`baaf9fa`），验证结果见 3.10，单目标和航路模式都做过仿真；WAM-V 还没做仿真验证，0211 约 4 公里航路的 LaDDS 联调也还没跑。第二阶段方案见第 4 节，待确认，尚未实现。本文的数字来自 2026-10-15 的源码、一次本机基准测试和一次仿真，不是验收结论。图中距离均未按比例。
+状态：第一阶段已提交（`baaf9fa`），验证结果见 3.10，单目标和航路模式都做过仿真；WAM-V 还没做仿真验证，0211 约 4 公里航路的 LaDDS 联调也还没跑。第二阶段见第 4 节：第 1～3 步都已完成，Otter 单目标在 VRX Sydney Regatta 场景的仿真里两个场景都到达了目标（4.10）；第二阶段的航路模式和 WAM-V 还没做仿真。本文的数字来自 2026-10-15 至 10-19 的源码、本机基准测试和仿真，不是验收结论。示意图（图 1～4）距离未按比例。
 
 ## 1. 问题
 
@@ -220,7 +220,9 @@
 
 ## 4. 第二阶段：已知地图与粗格引导线
 
-状态：方案，待确认，尚未实现。在主目录的 `feature/wamv-berthing` 分支上开发，基于 `144420e`。
+状态：2026-10-19 在主目录的 `feature/wamv-berthing` 分支上完成第 1～3 步（先做第 3 步决策粗格引导线、后做第 2 步地图进细格代价地图），各步进度见 4.8，仿真结果见 4.10，改动文件见 4.11。
+
+用途：算法开发和测试用 Sydney Regatta 场景或自建障碍场景；LaDDS 联调目前仍用空旷水域，不打开 `chart_map`，行为和第一阶段相同。真实海图暂不接入。
 
 ### 4.1 要解决的两个问题
 
@@ -253,41 +255,55 @@
 ### 4.3 地图节点（感知，新增）
 
 - 纯算法模块 `perception/chart.py`：读取 GeoJSON 或 PGM，栅格化，返回栅格数组、分辨率和原点。与 ROS 无关，可以单独测试。
-- 节点 `usv_perception/chart_node.py`：
-  - 参数：`map_file`、`coordinates`（`wgs84` 或 `map`）、`origin_latitude`、`origin_longitude`、`resolution`（默认 1.0 米）；
-  - 启动时发布一次 `chart/obstacle_grid`，用锁存（transient local）QoS，和 0141 障碍栅格相同。
-- 大小：5 公里见方、1 米一格是 2500 万格，只发一次，约 25 MB。作业区更大时可以把 `resolution` 调到 2 米。
-- 感知 launch 新增参数 `chart_map:=<文件路径>`，留空就不启动地图节点，Otter 和 WAM-V 都适用。
+- 节点 `usv_perception/chart_node.py`（可执行文件 `perception_chart_node`，节点名 `chart`）：
+  - 参数：`map_file`、`resolution`（默认 1.0 米，只对 GeoJSON 生效）；
+  - **与原方案不同**：只读地图坐标（米），即 `map_server` 格式的 YAML 加 PGM，或地图坐标的 GeoJSON；没有接经纬度换算和原点参数，等真要接海图时再加（`perception/chart.py` 已支持）；
+  - 启动时发布一次 `chart/obstacle_grid`，坐标系 `<命名空间>/map`，用锁存（transient local）QoS，和 0141 障碍栅格相同。
+- 大小：5 公里见方、1 米一格是 2500 万格，只发一次，约 25 MB。作业区更大时可以把 `resolution` 调到 2 米。Sydney Regatta 的地图是 2472×1157 格。
+- 感知 launch 新增参数 `chart_map:=<地图 YAML 路径>`，留空就不启动地图节点，Otter 和 WAM-V 都适用。`chart_map` 非空、且 YAML 里的 `navigation.chart_topic` 为空时，launch 同时把决策的 `navigation.chart_topic` 设成 `chart/obstacle_grid`，所以一个参数就能同时打开细格层和粗格引导线：
+
+  ```bash
+  ros2 launch sim_env main.launch.py world:=sydney_regatta headless:=true \
+    chart_map:=$(ros2 pkg prefix --share sim_env)/config/charts/sydney_regatta.yaml
+  ```
 
 ### 4.4 细格代价地图：chart 静态层
 
-- 两份船型的代价地图 YAML 新增 `chart_layer`（Nav2 `StaticLayer`，订阅 `/<命名空间>/chart/obstacle_grid`，transient local，`subscribe_to_updates: false`）。它默认不在 `plugins` 清单里，`chart_map` 非空时由 launch 插到最前面，做法和现有的 `ladds_obstacles` 开关一样。
-- **图层顺序**：`chart_layer` → `ladds_obstacle_layer`（新增 `use_maximum: true`）→ `obstacle_layer`（激光）→ `inflation_layer`。
-  - 静态层默认会用自己覆盖范围内的值直接改写下面的格子。0141 栅格覆盖 1500 米，其中大部分是可通行格，如果不取最大值，会把地图里的禁航区擦掉。
+- 三份代价地图 YAML（Otter 航行档、WAM-V 航行档、WAM-V 靠泊档）新增 `chart_layer`（Nav2 `StaticLayer`，订阅 `/<命名空间>/chart/obstacle_grid`，transient local，`subscribe_to_updates: false`）。它默认不在 `plugins` 清单里，`chart_map` 非空时由 launch 插到最前面，做法和现有的 `ladds_obstacles` 开关一样。
+- **图层顺序**：`chart_layer` → `obstacle_layer`（激光）→ `inflation_layer`。
+- **与原方案不同：地图层和 0141 层不能同时打开。** 原方案想给 0141 层加 `use_maximum: true`，让两层取最大值叠加。2026-10-19 用 ROS 测试实测：Nav2 Humble 的静态层在滚动窗口下不认 `use_maximum`，仍直接用自己覆盖范围内的值改写下面的格子。0141 栅格覆盖 1500 米，大部分是可通行格，两层叠加时后一层会把前一层的障碍擦掉。所以 `use_maximum` 没有加，感知 launch 在 `chart_map` 和 `ladds_obstacles:=true` 同时出现时直接报错退出。LaDDS 联调目前不用地图，不受影响。以后要两者同时用，可以在感知里先把地图和 0141 合成一张栅格再发给代价地图。
 - **效果**：细格 A*、决策侧的轨迹扫掠检查、航控每拍的船体占用检查都会看到禁航区，这三处的代码都不用改。膨胀层对地图里的禁航区同样生效。靠离泊切换到 0.1 米细格后，图层也照常生效。
-- **要用 ROS 测试确认的一点**：Nav2 静态层在滚动窗口、分辨率与代价地图不同、`use_maximum` 三者同时成立时的行为。
+- **ROS 测试**（`usv_perception/test/test_chart_layer_ros.py`）：真实的地图节点加 `costmap_support_node`，插件为 `chart_layer` 和 `inflation_layer`。确认了滚动窗口下禁航区能画进去、1 米地图换算到 0.5 米代价地图、膨胀生效、船移动后禁航区仍在正确的地图位置。
 
 ### 4.5 决策：粗格全局图与引导线
 
 ![第二阶段示例](images/long-range-planning/fig3_phase2.png)
 
-- **新参数**（登记到 `DEFAULTS` 和 `common_planner_params.yaml`，`usv_mission` 同步登记）：
-  - `navigation.chart_topic`：默认留空，表示关闭，行为和第一阶段完全相同；
+以下按 2026-10-19 的实现写，实现与原方案不同的地方单独注明。
+
+- **新参数**（登记到两份 `DEFAULTS` 和 `common_planner_params.yaml`）：
+  - `navigation.chart_topic`：默认留空，表示关闭，行为和第一阶段完全相同。设成 `chart/obstacle_grid` 就订阅本船命名空间下的地图。原来的配置校验要求字符串参数都不能为空，这次新增了 `OPTIONAL_STRINGS`，只放过这一项；
   - `navigation.guide_resolution`：粗格大小，默认 5.0 米；
   - `navigation.guide_clearance`：船体外的安全距离，默认 5.0 米。
-- **建粗格图**（每次收到地图时做一次，地图是静态的，实际就是启动时一次）：
+- **订阅与建图**（`usv_decision/decision.py`）：决策节点订阅 `chart_topic` 上的 `nav_msgs/OccupancyGrid`（锁存）。坐标系必须是本船的 `map`、原点不能旋转，否则拒收并记入 `invalid_chart` 计数。收到后调用 `guide.build_guide_grid` 建粗格图：
   1. 按最大值降采样到 `guide_resolution`，任何一个细格不可通行，对应的粗格就不可通行；
-  2. 按"船体半对角线 + `guide_clearance`"膨胀成不可通行；
-  3. 外面再加一圈逐渐变小的软代价。这样船位或目标贴着岸时，A* 可以按现有的"严格下降逃逸"规则离开，不会因为起点落在膨胀带里就直接失败。
-- **规划请求**：`PlanningRequest` 增加 `guide_grid`（默认为空）和 `guide`（上一拍的引导线，像 `route` 一样回传缓存）；`PlanningResponse` 增加 `guide`。默认值保证现有调用和测试不受影响。
-- **目标在窗口外且有粗格图时**：
-  1. **复用**：上一拍的引导线终点是同一个目标，而且船前方那段在粗格图上仍然畅通，就直接复用；
-  2. **否则重算**：粗格 A* 从船位（航路模式下是本段起点）搜到目标，再用现成的直连剪枝把阶梯拉直，得到引导线；
-  3. **接上第一阶段**：`planning_gate(引导线)` 求出口点（第一阶段本来就接受折线）；细格 A* 搜到出口点；路线 = 细格路径 + 出口点之后的引导线；
-  4. **失败处理**：粗格上无路可走，返回 `NO_PATH`，原因写"地图上没有绕行路线"；目标本身在禁航区里，同样返回 `NO_PATH`；粗格图不可用时退回第一阶段的直线。
-- **目标在窗口内时**：不变。细格代价地图里已经有地图的禁航区，细格 A* 自然会绕开。
-- **每拍复核**：窗口内的路线用细格图复核（第一阶段已有），窗口外的引导线用粗格图复核（新增，计算量很小），被堵了才重算粗格 A*。
-- **开销**：粗格图随每个规划请求传给规划子进程。5 公里见方、5 米一格约 1 MB，和现在传细格图的量级相当；以后需要时，可以改成子进程按地图时间戳缓存。
+  2. 四周补 500 米开阔水面，地图外按开阔水面处理，引导线可以从地图范围外绕；
+  3. 按"船体半对角线 + `guide_clearance`"膨胀。膨胀带的代价从 253 逐圈递减到刚好高于阻塞阈值，所以起点落在带里时，A* 可以按现有的"严格下降逃逸"规则离开。
+- **规划请求**：`PlanningRequest` 增加 `guide_grid`（默认为空）。**与原方案不同**：没有另加 `guide` 字段。引导线本来就是路线在窗口外的那一段，会随 `route` 一起回传，复用时直接从上一拍的路线里取回。
+- **求引导线**（`guide.coarse_guide`）：
+  - 起点或目标所在的粗格不可通行时，先就近换到可通行粗格，但引导线的首尾仍是精确的起点和目标；
+  - 两端在粗格上能直线连通就用直线，开阔水面上和第一阶段完全一样，也不跑 A*；
+  - 否则跑粗格 A*（不允许斜穿障碍拐角），再用直连剪枝把阶梯拉直。
+- **目标在窗口外、且起点和目标都在粗格图范围内时**：
+  1. **复用**：上一拍路线在窗口外的部分终点仍是同一个目标、并且在粗格上仍畅通，就直接用；
+  2. **否则重算**：先试着从上一拍路线里取回引导线，取不回才跑粗格 A*；
+  3. **接上第一阶段**：`planning_gate(引导线)` 求出口点，细格 A* 搜到出口点，路线 = 细格路径 + 出口点之后的引导线；
+  4. **失败处理**：粗格上无路可走，返回 `NO_PATH`，原因是 `unreachable on the known map`；粗格图不可用、或起点和目标不在其范围内时，退回第一阶段的直线。
+- **粗格复核规则**（`guide.guide_is_clear`）：目标所在粗格可通行时检查整条引导线；目标在膨胀带里时，引导线在目标前必须有一个可通行的粗格顶点，只放过最后那一段短连接，等目标进入窗口后由细格复核。
+- **航路模式**：遇到第一个地图外的航点时同样处理。直连剪枝的复核分两半：窗口内看细格，窗口外看粗格，剪枝不会把引导线拉成一条穿过陆地的直线。
+- **目标在窗口内时**：不变。
+- **开销**：粗格图随每个规划请求传给规划子进程。Sydney Regatta 加 500 米外扩后约 30 万格，即约 0.3 MB，和传细格图是同一量级。
+- **出口点只选船能到达的水面**（`planning_window.reachable_cells`，**原方案以为 `planning_gate` 不用改**）：第一阶段在引导线的穿出点被占用时，沿窗口边找离穿出点最近的可通行点作出口点，只看距离，窗口边上被陆地隔开的一小片水面也会被选中，细格 A* 就搜不到出口点。现在先从起点做一次八邻域连通标记（有 SciPy 时用 `scipy.ndimage.label`，没有时退回纯 Python 广度优先搜索），出口点只在连通的那片水面里选。这一条对第一阶段同样生效，测试见 `test_planning_window.py` 的 `test_unreachable_pocket_is_not_chosen_as_gate`。
 
 ### 4.6 参数约束
 
@@ -300,29 +316,112 @@
 ### 4.7 不变的部分
 
 - 消息、服务、LaDDS 适配器都不改；航控代码不改。
-- 不配置地图时（`chart_map`、`chart_topic` 都留空），行为和第一阶段完全一样。
+- 不配置地图时（`chart_map`、`chart_topic` 都留空），行为和第一阶段完全一样（出口点可达性的修正除外，见 4.5 最后一条）。
 
 ### 4.8 分步实现与验证
 
 每一步做完都可以单独用：
 
-1. **地图读取与栅格化**：纯算法加单元测试，覆盖 GeoJSON（带内洞）、经纬度换算、PGM。
-2. **地图节点、chart 静态层、launch 开关**：加 ROS 测试。**做完这一步，船就不会误入激光看不到的禁航区**，即使还没有粗格引导线。
-3. **决策粗格图、引导线和缓存**：加单元测试，场景包括：
-   - 比窗口还宽的禁航区，第一阶段卡住，第二阶段从缺口绕过；
-   - 引导线复用；引导线被堵后重算；
-   - 目标在禁航区里；
-   - 不配置地图时与第一阶段一致。
-4. **仿真**：在 `ocean` 世界配一份地图坐标的样例 GeoJSON，在船和目标之间放一块比窗口还宽、留有缺口的虚拟禁航区。Otter 用 16 节跑，预期不停船地绕过去；再用第一阶段做对照，预期会停住。最后跑全量回归。
-5. **文档**：更新本文、项目总览、代价地图配置说明。
+1. **地图读取与栅格化**：纯算法加单元测试，覆盖 GeoJSON（带内洞）、经纬度换算、PGM。**已完成**（`2a3880f`）。
+2. **地图节点、chart 静态层、launch 开关**：**已完成。** 做完这一步，船就不会误入激光看不到的禁航区。测试：
+   - `usv_perception/test/test_chart_layer_ros.py`（ROS）：见 4.4；
+   - `usv_perception/test/test_launch.py` 新增 2 项：`chart_map` 启动地图节点并插入 `chart_layer`；与 `ladds_obstacles` 同时打开时报错；
+   - `sim_env/test/test_launch_modules.py` 新增 `test_chart_map_reaches_perception_and_decision`：一个 `chart_map` 参数同时传到感知和决策。
+3. **决策粗格图、引导线和缓存**：**已完成**，新增 `usv_decision/guide.py`，改了 `runtime.py`、`decision.py`、`planning_window.py`（新增 `split_at_window`、`reachable_cells`）和配置。测试：
+   - `test_guide.py`（7 项）：粗格图构建、直线与绕行、缺口与封死、目标落在膨胀带、引导线复用条件；
+   - `test_runtime_guide.py`（7 项）：
+     - 比窗口还宽、只在远端留缺口的墙：第一阶段失败，第二阶段从缺口绕过；
+     - 第二拍复用引导线、不再跑粗格 A*；
+     - 地图上封死时报不可达；
+     - 开阔水面上路线与第一阶段逐点一致；
+     - 航路模式绕行且剪枝不穿墙；
+     - Sydney 北湖两个场景的路线全程在水上（见 4.10）；
+   - `test_chart_decision_ros.py`（2 项 ROS）：决策节点收到锁存地图后建出粗格图，坐标系不符的地图被拒收；话题留空时不订阅；
+   - `usv_navigation/test/test_guide_parameters.py`：地图话题可以留空，其他字符串参数仍不能为空。
+4. **仿真与回归**：改用 Sydney Regatta 场景（4.10）。Otter 单目标的两个场景，第一阶段都困在岸边，第二阶段都到达了目标。2026-10-19 全量源码 + ROS 回归（`run_distributed_source_tests.bash`，重建本次改到的 6 个包后）：2282 项通过、5 项跳过、1 项失败。失败的是 `test_distributed_install.py::test_real_sourced_install` 的 `no_source_pythonpath` 检查：仓库安装区叠在本机基线安装区上构建，PYTHONPATH 里带了基线，这项早于本改动、每次这样构建都会失败。还没做：第二阶段的航路模式仿真、WAM-V 仿真、0211 约 4 公里航路的 LaDDS 联调。
+5. **文档**：本文、`usv_perception/README.md`（`chart_map` 参数）、`docs/distributed-navigation/README.md`（`chart/obstacle_grid` 话题）、`docs/ladds-0141-quickstart.md`（和地图互斥）。
 
 ### 4.9 风险与待定
 
-- 地图格式和来源都还没定，靠入口统一来兜底；拿到真实样例后要先试读一次。
+- 地图格式和来源都还没定，靠入口统一来兜底；拿到真实样例后要先试读一次。地图节点现在只读地图坐标，接经纬度海图时要补原点参数（见 4.3）。
 - 原点一致性，见 4.2。
-- Nav2 静态层在滚动窗口下的叠加行为，要在第 2 步用 ROS 测试确认。
+- 地图层和 0141 层不能同时打开（Nav2 Humble 静态层在滚动窗口下不认 `use_maximum`，见 4.4）。
 - 第一版不把 0141 的移动目标放进粗格图，只放地图。
-- 粗格 A* 在大地图上的速度，要用真实地图实测。
+- 粗格 A* 在大地图上的速度，要用真实地图实测。Sydney 两个场景的仿真里，每拍规划耗时最大约 1 秒。
+- 场景 B 途中有约 2 秒报 `start or goal is blocked`，船减速后自行恢复，原因还没查（见 4.10）。
+
+### 4.10 测试场景：VRX Sydney Regatta
+
+暂时没有真实海图，第二阶段用仿真场景生成的地图来测。2026-10-19 调研了 VRX 仓库（`osrf/vrx`，`vrx_gz/worlds`）里的两个环境场景：
+
+| | Sydney Regatta（采用） | Nathan Benderson Park |
+|---|---|---|
+| 地形 | 南边约 2.3 公里长的直赛道，北边是热身湖，中间隔着约 1.4 公里长的陆地 | 一个约 0.65 公里 × 2.3 公里的长方形湖，北端有岛和弯曲水道 |
+| 碰撞体 | 专门的岸线碰撞网格，0.9 MB | 2048×2048 的高度图；Gazebo Classic 要求边长为 2ⁿ+1，要先重采样 |
+| 坐标原点 | 与 `ocean.world` 相同 | 不同 |
+
+做法：
+- 只取 Sydney Regatta 模型（Open Robotics，Gazebo Fuel，CC BY 4.0）里的岸线碰撞网格，做成轻量模型 `src/sim_env/models/sydney_regatta_shore`，显示和碰撞都用它。不含贴图、建筑和树木；来源和作者写在 `model.config` 里。
+- 新世界 `src/sim_env/worlds/sydney_regatta.world` 由 `ocean.world` 派生：水面、波浪、风、物理参数相同，去掉泊位，坐标原点相同。启动时用 `world:=sydney_regatta`。
+- 地图生成工具 `scripts/charts/mesh_to_chart.py`：把网格按模型位姿放到世界里，取高于水面 0.1 米的部分投影成不可通行区，输出 `map_server` 格式。生成的 `src/sim_env/config/charts/sydney_regatta.yaml` 为 1 米一格、2472×1157 格，27% 是陆地，PGM 压缩后约 18 KB。`.gitattributes` 已把 `*.pgm` 标成二进制。
+- 测试 `src/sim_env/test/test_sydney_regatta.py`：世界与模型的对应关系、署名、地图和网格逐格一致、测试点离岸超过 10 米。
+
+连通性：按这份网格，**南赛道和北湖互不连通**，不膨胀也不通。默认出生点 `(23, -10)` 在南赛道里，所以远距离测试放在北湖做：
+
+| 场景 | 起点 → 目标 | 直线 | 绕行 | 特点 |
+|---|---|---|---|---|
+| A | `(-520, 190)` → `(-985, 140)` | 465 米 | 约 680 米 | 直线横穿约 400 米宽的码头半岛 |
+| B | `(520, 230)` → `(-760, 600)` | 1.34 公里 | 约 1.47 公里 | 直线穿过北岸陆地，绕行最大偏离 254 米，超过半个窗口 |
+
+**第一阶段对照**（2026-10-19，Otter，3 m/s，无界面仿真，主目录 `144420e` 的安装区）：两个场景都困在岸边。
+
+- **A**：沿直线走约 80 米冲到半岛东岸停下，离目标 388 米；
+- **B**：沿直线走约 360 米撞到北岸停下，离目标 975 米；
+- 原因相同：激光只看得到 20 米内的岸，船沿直线全速冲到岸边才发现前面是陆地。A* 只知道眼前一小段岸，绕开它的路线紧贴障碍，轨迹扫掠检查判碰撞（`NO_PATH`），船停下后看到的还是同一段岸，于是一直困在原地。
+
+![Sydney 第一阶段仿真航迹](images/long-range-planning/fig5_sydney_phase1_sim.png)
+
+**第二阶段规划结果**（第 3 步，规划函数离线计算；细格窗口里画入了地图，相当于第 2 步已经做完）：
+
+- **A**：第一阶段 `no_path`；第二阶段从半岛北边绕到西侧，规划 0.8 秒；
+- **B**：第一阶段返回 success，但窗口外是一条横穿北岸陆地的直线；第二阶段沿湖绕过去，规划 0.27 秒；
+- 两个场景的第二阶段路线全程都在水上，见 `test_runtime_guide.py`。
+
+![Sydney 第一、二阶段规划路线](images/long-range-planning/fig6_sydney_planned_routes.png)
+
+**第二阶段仿真**（2026-10-19，Otter，3 m/s，无界面仿真，ROS 域 194，主目录工作区重建后的安装区，带 `chart_map:=…/sydney_regatta.yaml`；起点、目标和第一阶段对照相同）：
+
+| 场景 | 第一阶段 | 第二阶段 | 全局搜索次数 | 每拍规划耗时（中位 / p95 / 最大） |
+|---|---|---|---|---|
+| A | 卡在 `(-599, 184)`，离目标 388 米 | 270 秒到达，终点误差 1.6 米 | 7 | 24.5 / 42.8 / 1008 毫秒 |
+| B | 卡在 `(177, 328)`，离目标 975 米 | 616 秒到达，终点误差 0.7 米 | 6 | 27.1 / 50.1 / 638 毫秒 |
+
+- 全局重搜次数：第二阶段 A 7 次、B 6 次；第一阶段同样的场景是 8 次和 67 次（困住后反复重搜）。
+- **A**：从半岛北边绕到西侧，和离线规划的路线一致。
+- **B**：从陆地南侧沿湖绕过去。第 479 秒、船位约 `(-563, 402)` 时报了约 2 秒 `NO_PATH`（`start or goal is blocked`），船速从 2.9 降到 1.1 m/s，之后恢复导航、到达目标。这里离岸较近，推测船进了地图障碍的膨胀带，原因还没查。
+- 两次运行的 `chart_updates` 都是 1：地图只发一次，决策收到一次。
+
+![Sydney 第一、二阶段仿真航迹](images/long-range-planning/fig7_sydney_phase2_sim.png)
+
+### 4.11 改动文件清单
+
+第 1 步已在 `2a3880f` 提交（`perception/chart.py` 及测试），下表是第 2、3 步和测试场景。
+
+| 文件 | 改动 |
+|---|---|
+| `src/core/decision_module/usv_decision/usv_decision/guide.py` | 新增：粗格图、粗格 A* 引导线、引导线复用与复核 |
+| `src/core/decision_module/usv_decision/usv_decision/runtime.py` | 单目标和航路模式接入引导线；`PlanningRequest.guide_grid` |
+| `src/core/decision_module/usv_decision/usv_decision/planning_window.py` | 新增 `split_at_window`、`reachable_cells`；出口点只选可到达的水面 |
+| `src/core/decision_module/usv_decision/usv_decision/decision.py` | 订阅 `navigation.chart_topic`，建粗格图 |
+| `src/core/shared/usv_navigation/usv_navigation/configuration.py`、`src/core/mission_module/usv_mission/usv_mission/configuration.py` | 登记 `chart_topic`、`guide_resolution`、`guide_clearance`；`chart_topic` 允许为空 |
+| `src/core/shared/usv_navigation/config/path_planner/common_planner_params.yaml` | 三个新参数的默认值 |
+| `src/core/shared/usv_navigation/usv_navigation/launch_support.py` | `chart_map` 非空时给决策设 `chart_topic` |
+| `src/core/perception_module/usv_perception/usv_perception/chart_node.py`、`scripts/perception_chart_node`、`CMakeLists.txt` | 新增地图节点及安装 |
+| `src/core/perception_module/usv_perception/usv_perception/launch_support.py` | 参数 `chart_map`：启动地图节点、插入 `chart_layer`、与 `ladds_obstacles` 互斥 |
+| `src/core/perception_module/usv_perception/config/robots/*/global_costmap_params_*.yaml` | 三份代价地图新增 `chart_layer` 段 |
+| `src/sim_env/worlds/sydney_regatta.world`、`src/sim_env/models/sydney_regatta_shore/` | Sydney Regatta 测试场景（只含岸线） |
+| `src/sim_env/config/charts/sydney_regatta.{yaml,pgm}`、`scripts/charts/mesh_to_chart.py` | 场景地图及生成工具 |
+| 测试 | `test_guide.py`、`test_runtime_guide.py`、`test_chart_decision_ros.py`、`test_planning_window.py`、`test_guide_parameters.py`、`test_chart_layer_ros.py`、`test_launch.py`、`test_launch_modules.py`、`test_sydney_regatta.py` |
 
 ## 5. 附：A* 基准（0.5 米/格、400 米窗口）
 

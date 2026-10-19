@@ -76,6 +76,8 @@ export ROS_LOCALHOST_ONLY=1
 ros2 launch sim_env main.launch.py world:=ocean localization_odom_topic:=odom_gt ladds_obstacles:=true
 ```
 
+`ladds_obstacles:=true` 不能和已知地图参数 `chart_map` 同时使用，感知入口会报错退出（原因见 [远距离规划](long-range-planning.md) 4.4）。
+
 另开终端，同一 ROS 域：
 
 ```bash

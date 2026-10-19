@@ -179,6 +179,7 @@ ros2 param set /otter/usv_simulation usv_simulation.controller.pid_controller.k_
 |---|---|---|---|
 | `odom` | 当前由仿真 fake_localization 提供 | 决策、航控 | 原 Odometry；将来接定位模块 |
 | `costmap_raw` | 感知定位 | 决策、航控 | 原 Costmap，接收后各持有独立快照 |
+| `chart/obstacle_grid` | 感知地图节点（只在 launch 参数 `chart_map` 非空时启动） | 感知 costmap 的 `chart_layer`、决策 | `OccupancyGrid`，锁存，只发一次：已知地图的不可通行栅格。决策据此建粗格图求远距离引导线，见[远距离规划](../long-range-planning.md)第 4 节 |
 | `goal` | 外部任务工具 | 决策 | 原 PoseStamped |
 | `cancel_navigation` | 决策服务 | 外部任务工具 | 原 Trigger；成功前确认航控已发布零输出 |
 | `navigation/berth` | 决策服务 | 外部任务工具、LaDDS 航路适配器（0212） | `Berth`：矢量平移靠泊（先导航到泊前点，再保持艏向平移到泊位）或离泊（从泊位平移到离泊点）；只有能产生横向力的船模接受 |

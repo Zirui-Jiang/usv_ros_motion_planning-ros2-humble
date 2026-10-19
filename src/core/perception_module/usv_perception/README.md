@@ -38,6 +38,14 @@ ros2 launch usv_perception perception.launch.py \
 costmap 使用同一 LiDAR 坐标帧。只加载 YAML 明确列出的插件，并继续拒绝启用
 `static_layer`，保持当前的实时 LiDAR costmap 行为。
 
+已知地图（远距离规划第二阶段，见 `docs/long-range-planning.md` 第 4 节）：传入
+`chart_map:=<地图 YAML>`（`map_server` 格式，地图坐标）后，入口另起地图节点
+`perception_chart_node`（节点名 `chart`），把地图以锁存方式发布到 `chart/obstacle_grid`，
+并把代价地图 YAML 里的 `chart_layer`（Nav2 `StaticLayer`）插到插件清单最前面。留空则两者都不启用。
+`chart_map` 不能和 `ladds_obstacles:=true` 同时使用：滚动窗口下静态层不认 `use_maximum`，
+后一层会用自己的空闲格擦掉前一层的障碍，入口会直接报错。经 `sim_env` 主入口传入时，
+决策的 `navigation.chart_topic` 也会自动打开。
+
 感知监测只接收 `watched_topics` 和 `use_sim_time` 参数，其输入消息新鲜度仍由
 导航消费者判断。感知入口不加载规划和控制的四份 YAML，也不启动任务节点。
 
