@@ -2,7 +2,7 @@
 
 本包保持原包名 `perception` 和纯 Python 算法接口，构建类型为 `ament_python`。
 ROS 建图适配器、`perception_mapping_node` 和 `usv_tf_expander.py` 入口现由同级
-[`usv_perception`](../usv_perception/README.md) 包管理；本包仅安装建图内核和扫描队列。
+[`usv_perception`](../usv_perception/README.md) 包管理；本包仅安装建图内核、扫描队列和已知地图栅格化。
 
 ## 内核与 ROS 接口
 
@@ -33,6 +33,27 @@ TF 代替缺失的扫描时刻 TF。队列只保留最新 5 帧，按接收顺�
 未知。退出入口会清空待处理队列并销毁节点。日志每 5 秒报告累计积分次数、
 超时/溢出/重复/非法输入丢弃数，以及处理耗时和排队时间。
 
+## 已知地图栅格化
+
+`perception.chart` 把已知地图里的不可通行区域（岸线、浅滩、禁航区）转成地图坐标系下的
+`ChartGrid`：`int8` 数组，100 为不可通行，0 为可通行，-1 为未知（只有栅格图会产生），
+行号对应 y、列号对应 x，原点是第 0 行第 0 列单元的左下角，与 `OccupancyGrid` 一致。
+设计背景见[远距离规划](../../../../docs/long-range-planning.md)第 4 节。
+
+- `load_chart(path, coordinates=, origin=, resolution=)` 按扩展名选读法：
+  - `.geojson`/`.json`：Polygon 与 MultiPolygon，内环是洞；点、线要素跳过并在返回值里报告；
+    - `coordinates="wgs84"` 时按 GeoJSON 的 [经度, 纬度] 读，用 `origin=(纬度, 经度)` 经
+      `common.geodesy.GeoReference` 换到地图坐标。这个原点必须和 LaDDS 桥换算 0211 航点的原点一致；
+    - `coordinates="map"` 时直接当作地图坐标 x、y（米）。
+  - `.yaml`/`.yml`：Nav2 `map_server` 格式（`image`、`resolution`、`origin`、`negate`、
+    `occupied_thresh`、`free_thresh`，`mode` 支持 trinary 和 scale）。PGM（P5/P2）直接读，
+    其他图片格式需要 Pillow。原点带旋转的地图拒绝读取。
+- 栅格化偏保守：单元中心在多边形内（奇偶规则），或多边形的边经过该单元，都算不可通行，
+  所以比一格还窄的长条不会漏掉。默认范围是全部多边形的外接矩形外扩两格，原点对齐到分辨率的整数倍。
+- 超过 `max_cells`（默认 5000 万格）直接报错，提示改用更粗的分辨率。2026-10-19 在本机
+  Windows Python 实测：2 万个顶点、5 公里长的岸线按 1 米格栅格化（1000 万格）耗时 0.22 秒，
+  内存峰值约 100 MB。
+
 ## 与旧实现的明确差异
 
 - `NaN`、负无穷、负距离和低于 `range_min` 的数据跳过；正无穷及有限且
@@ -47,7 +68,10 @@ TF 代替缺失的扫描时刻 TF。队列只保留最新 5 帧，按接收顺�
 
 ## 验证
 
-在本包目录运行 `PYTHONPATH=. python3 -m pytest test -q` 可验证纯核和队列。
+在仓库根目录运行 `python3 -m pytest -c pytest.ini --rootdir . src/core/perception_module/perception/test -q`
+可验证纯核、队列和地图栅格化。必须带 `-c pytest.ini --rootdir .`：本包的 `setup.cfg` 有
+`[tool:pytest]` 段，单独指定本包的测试路径时 pytest 会把根目录定到本包，仓库根目录的
+`conftest.py` 不加载，`common`、`perception` 都导入不了。
 ROS 集成测试现位于 `../usv_perception/test`；没有 rclpy 时会明确跳过。
 先加载 ROS Humble 和已构建工作区，再运行
 `bash ../usv_perception/test/run_ros_tests.bash`，脚本使用独立 `ROS_DOMAIN_ID=173`，测试实际

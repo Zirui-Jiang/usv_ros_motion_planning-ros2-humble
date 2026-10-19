@@ -1,10 +1,10 @@
 <?xml version="1.0"?>
-<!-- 纯数值感知包清单：整数证据建图与扫描队列只依赖 NumPy，不依赖 ROS 节点运行。 -->
+<!-- 纯数值感知包清单：整数证据建图、扫描队列和已知地图栅格化，不依赖 ROS 节点运行。 -->
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>perception</name>
   <version>0.0.0</version>
-  <description>ROS-independent LiDAR integer-evidence occupancy mapping and scan queues</description>
+  <description>ROS-independent LiDAR integer-evidence occupancy mapping, scan queues and known-map rasterization</description>
 
   <maintainer email="913982779@qq.com">winter</maintainer>
 
@@ -12,7 +12,10 @@
 
   <buildtool_depend>ament_python</buildtool_depend>
 
+  <!-- common 提供经纬度到地图坐标的换算；python3-yaml 读 map_server 格式的栅格地图。 -->
+  <exec_depend>common</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <test_depend>python3-pytest</test_depend>
 
   <export>
