@@ -151,13 +151,13 @@ WAM-V 平时用的航路档代价地图是 0.5 米一格、窗口 400 米（2026
 
 ## LaDDS 0212
 
-航路适配器收到的 0212 里，`berthCenterLat`、`berthCenterLon`、`berthHeading` 三项都有值时走靠离泊服务，对应关系：
+航路适配器收到的 0212 里，给了 `berthCenterLat`、`berthCenterLon` 时走靠离泊服务（靠泊还必须给 `berthHeading`；离泊不给泊位中心的情况见下面“注意”），对应关系：
 
 | 0212 字段 | 用作 |
 | --- | --- |
 | `outBerthLat` / `outBerthLon` | 泊前点（靠泊）或离泊点（离泊） |
 | `berthCenterLat` / `berthCenterLon` | 靠好时的船心 |
-| `berthHeading` | 靠好时的艏向，真北顺时针度；90 是正东 |
+| `berthHeading` | 靠好时的艏向（协议原文"靠泊艏向"），真北顺时针度，90 是正东。靠泊必填。离泊时是到离泊点后要转到的艏向，可不填（不转） |
 | `berthSpeed` | 靠泊航渡段航速，节 |
 | `taskType` | 2 或 4 靠泊，1 或 3 离泊 |
 
@@ -165,12 +165,14 @@ WAM-V 平时用的航路档代价地图是 0.5 米一格、窗口 400 米（2026
 
 注意：
 
-- **字段含义是按字段名推断的**，仓库里没有 0212 的协议原文。尤其是 `berthCenter` 指船心还是泊位几何中心、`berthHeading` 的基准，联调前要和上位机确认。
+- 协议原文（东湖协议整理，不在仓库里）只写了 `berthCenter` "泊位中心点"、`berthHeading` "靠泊艏向"（0.1 度）、`berthDir` "靠泊方向"（0 左侧、1 右侧），没说 `berthCenter` 是船心还是泊位几何中心，这一点联调前要和上位机确认。
 - `outBerth` 要按“泊前点怎么选”来给，离泊位太近的点切回航路档后可能走不掉。
-- 三项都为 null 时仍按原来的单点航路执行。只给了一部分会被拒收。
+- 离泊先保持船开始平移时的实际艏向平移到离泊点（船本来就靠在泊位上，在泊位里转艏可能碰码头），到点后再原地转到 `berthHeading`：决策换一个内部任务号，以离泊点为唯一折线点、以 `berthHeading` 为艏向再做一段平移（状态里 `berth.phase` 为 `TURN`），平移控制器先定住位置转艏（`ALIGN`），转完停稳才回 0052。离泊服务请求里的 `berth.theta` 就是这个离泊后的艏向，与船的艏向相差不超过 `translation_controller.heading_tolerance_deg`（2 度）时不转。`berthHeading` 可以不给：航路适配器订阅 `<namespace>/odom`，把船的当前艏向填进去，到点不转。
+- `berthCenterLat`、`berthCenterLon` 都为 null 的离泊（`taskType` 1/3）以船收到报文时的位置为泊位平移离泊：航路适配器订阅 `<namespace>/odom`，离泊点离船 0.5～30 米时把泊位填成船位；超出范围或 2 秒内没有船位时退回单点航路并告警。靠泊不给泊位中心时仍按单点航路。给了泊位中心却缺另一项，或靠泊缺艏向，会被拒收。
 - `berthDir`、`berthType`、`berthLength`、`berthWidth` 没有使用，有值时给告警。
-- 带这三项的 0212 发给 Otter 会被决策拒绝（没有横向力），不会退回单点航路。
-- `start_ladds_*_sim.bash` 和 `route.yaml` 仍只按 Otter 写。给 WAM-V 用时，航路适配器至少要把 `navigation_namespace` 改成 `/wamv`、`map_frame` 改成 `wamv/map`；0411 定位、0054 推力这一整套 WAM-V 联调配置还没有做。
+- 按矢量平移执行的 0212 发给 Otter 会被决策拒绝（没有横向力），不会退回单点航路。
+- 用 WAM-V 联调时，`start_ladds_route_sim.bash` 和 `start_ladds_route.bash` 都加 `--robot wamv`（见 [LaDDS 多航点快速联调](ladds-multi-waypoint-quickstart.md)）。`start_ladds_all.bash` 和分容器脚本仍只按 Otter 写。
+- 0411 没有横向速度，桥解出的 odom 横向速度恒为 0，横移时航速被当成纵向速度，航控的纵向环会去纠正一个不存在的前后运动。经 0411 联调时靠泊仍能完成，终点误差比直接用仿真真值大。
 
 ## 限制
 

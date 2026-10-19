@@ -1,4 +1,4 @@
-# 验证决策节点的靠离泊服务：请求校验、靠泊“航渡 → 等细代价地图 → 平移”的任务交接、离泊的起点核验、
+# 验证决策节点的靠离泊服务：请求校验、靠泊“航渡 → 等细代价地图 → 平移”的任务交接、离泊的起点核验和到点转艏、
 # 代价地图档位（航路 / 靠泊）随任务切换，以及平移完成和中止。
 """Berthing service: validation, approach-to-translation handover, costmap profile switching and completion."""
 import json
@@ -341,7 +341,8 @@ def test_unberth_requires_the_vessel_at_the_berth_and_translates_directly(decisi
     accepted = send(decision, leaving)
     assert accepted.accepted and accepted.task_id == decision.task_id
     assert decision.berth_task.phase == 'PREPARE' and decision.mode == 'WAITING_BERTH_MAP'
-    assert decision.goal == (65., -.75, 0.) and decision.profiles == ['berth']
+    # 平移保持船的实际艏向；请求的艏向 0 与它只差 0.02 弧度，在容差内，到点不再转艏。
+    assert decision.goal == (65., -.75, .02) and decision.profiles == ['berth']
     assert send(decision, leaving).reason == 'IDEMPOTENT'
     place(decision, 65.2, 8.2, .02)
     decision._advance_prepare()
@@ -355,6 +356,31 @@ def test_unberth_requires_the_vessel_at_the_berth_and_translates_directly(decisi
     assert decision.mode == 'GOAL_REACHED' and decision.goal is None
     decision._update_costmap_profile()
     assert decision.profiles == ['berth', 'route']
+
+
+# 离泊请求的艏向与船的艏向不同：先保持船的艏向平移到离泊点，到点后换内部任务号在离泊点原地转艏（TURN），
+# 转完停稳才算完成；对外任务号不变，代价地图保持细格，上一段的迟到回报不算完成。
+def test_unberth_turns_to_the_requested_heading_after_the_translation(decision):
+    place(decision, 65.2, 8.2, .02)
+    accepted = send(decision, request(decision, Berth.Request.UNBERTH, 'leave', speed=0.,
+                                      berth=(65., 8.25, math.pi / 2)))
+    assert accepted.accepted and decision.berth_task.phase == 'TRANSLATE'
+    assert decision.goal == (65., -.75, .02)
+    first = report(decision, task_finished=True, state='GOAL_REACHED')
+    decision.state = VesselState(65., -.75, .01, stamp=decision.now_seconds(), frame_id=decision.frame)
+    decision._on_control_report(first)
+    assert decision.berth_task.phase == 'TURN' and decision.mode == 'TRANSLATING'
+    assert decision.task_id > first.task_id and decision.accepted_task_id == accepted.task_id
+    assert decision.goal == pytest.approx((65., -.75, math.pi / 2))
+    reference = decision.references[-1]
+    assert reference.motion_mode == 'TRANSLATE' and reference.active
+    assert (list(reference.route_x), list(reference.route_y)) == ([65.], [-.75])
+    assert decision.profiles == ['berth']
+    decision._on_control_report(first)
+    assert decision.berth_task.phase == 'TURN'
+    decision._on_control_report(report(decision, task_finished=True, state='GOAL_REACHED'))
+    assert decision.mode == 'GOAL_REACHED' and decision.berth_task is None
+    assert (decision.request_id, decision.accepted_task_id) == ('leave', accepted.task_id)
 
 
 # 离泊的平移扫掠上有障碍：细地图已就位时受理后立即检查，任务以 BERTH_FAILED 结束。

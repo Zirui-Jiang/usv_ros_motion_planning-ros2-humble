@@ -3,11 +3,14 @@ import json
 import math
 import time
 from collections import deque
+from dataclasses import replace
 
 import rclpy
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rcl_interfaces.msg import ParameterDescriptor
+from nav_msgs.msg import Odometry
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from usv_navigation_interfaces.msg import RouteWaypoint as RouteWaypointMessage
@@ -22,6 +25,10 @@ from .stop_task import StopExecution, parse_stop
 
 
 NAVIGATION_STATUS_FRESHNESS = 2.5
+# 离泊用到船位时（不带泊位中心或不带 berthHeading），船位须在这么多秒内更新过；不带泊位中心时以船位为泊位，
+# 离泊点离船须在决策平移服务允许的 0.5～30 米内。
+VESSEL_POSE_FRESHNESS = 2.0
+UNBERTH_TRANSLATION_RANGE = (0.5, 30.0)
 
 
 # 0211 航路适配：把完整 points 提交到 NavigateRoute。
@@ -56,6 +63,12 @@ class RouteNode(Node):
         self.create_subscription(String, values['stop_receive_topic'], self._receive_stop, 10)
         self.create_subscription(String, values['berth_receive_topic'], self._receive_berth, 10)
         self.create_subscription(String, namespace + '/navigation_status', self._navigation, 10)
+        # 导航用的船位和艏向 (x, y, yaw)（LaDDS 联调时由 0411 解出）；只用于离泊：不带泊位中心时以船位为泊位，
+        # 不带 berthHeading 时离泊后的艏向取当前艏向（到点不转）。
+        self.vessel_pose = None
+        self.vessel_pose_at = float('-inf')
+        self.create_subscription(Odometry, namespace + '/odom', self._odometry,
+                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.book = LegBook()
         self.future = None
         self.submitted_at = 0.
@@ -192,7 +205,37 @@ class RouteNode(Node):
             self._notice('INVALID_TASK', str(error))
             self._warning(str(error))
             return
-        self._queue_route(leg)
+        self._queue_route(self._resolve_unberth(leg))
+
+    def _odometry(self, message):
+        pose = message.pose.pose
+        q = pose.orientation
+        yaw = math.atan2(2. * (q.w * q.z + q.x * q.y), 1. - 2. * (q.y * q.y + q.z * q.z))
+        if all(map(math.isfinite, (pose.position.x, pose.position.y, yaw))):
+            self.vessel_pose = (pose.position.x, pose.position.y, yaw)
+            self.vessel_pose_at = time.monotonic()
+
+    # 离泊：决策保持船的当前艏向平移到离泊点，再原地转到服务请求里的泊位艏向（在泊位里先转艏可能碰码头）。
+    # 报文给了 berthHeading 就用它作离泊后的艏向；不给时填船的当前艏向，到点不转。不带泊位中心时以当前船位为泊位，
+    # 离泊点须在平移距离内。需要船位却没有新鲜船位、或离泊点不在平移距离内时退回单点航路，开到离泊点，并给出告警。
+    def _resolve_unberth(self, leg):
+        berth = getattr(leg, 'berth', None)
+        if berth is None or berth.operation != 'UNBERTH' or not (berth.at_vessel or berth.yaw is None):
+            return leg
+        pose = self.vessel_pose
+        if pose is None or time.monotonic() - self.vessel_pose_at > VESSEL_POSE_FRESHNESS:
+            reason = '没有新鲜的船位'
+        else:
+            x, y = (pose[0], pose[1]) if berth.at_vessel else (berth.x, berth.y)
+            point = leg.points[0]
+            distance = math.hypot(point.x - x, point.y - y)
+            low, high = UNBERTH_TRANSLATION_RANGE
+            # 给了泊位中心时距离由决策的靠离泊服务校验，这里只检查以船位为泊位的情况。
+            if not berth.at_vessel or low <= distance <= high:
+                yaw = pose[2] if berth.yaw is None else berth.yaw
+                return replace(leg, berth=replace(berth, x=x, y=y, yaw=yaw, at_vessel=False))
+            reason = f'离泊点离船 {distance:.1f} 米，不在平移的 {low:g}～{high:g} 米内'
+        return replace(leg, berth=None, warnings=leg.warnings + (f'离泊不平移：{reason}，按单点航路开到离泊点',))
 
     def _queue_route(self, leg):
         """把 0211/0212 任务排进同一条执行队列，后到的合法包替换未完成的执行。"""

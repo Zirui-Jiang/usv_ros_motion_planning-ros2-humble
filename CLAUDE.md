@@ -77,7 +77,7 @@ python3 scripts/validation/ros_acceptance.py --workspace "$(pwd)" --distributed 
 ### 其他子系统
 - `communication_module/usv_ladds_bridge`：LaDDS（主题 `0211` 下发航路、`0052` 回报完成）与 ROS 2 的桥接/适配器，调用决策的导航服务；用 `scripts/build_ladds_route.bash` 以基线安装区为 underlay、增量构建到仓库自己的 `install/`，启动见 `docs/ladds-multi-waypoint-quickstart.md`。
 - `mission_module/usv_mission`：保留的定点值守/圆形巡航/阵位保持，普通导航主入口不启动。
-- `src/plugins/dynamic_xml_config` 按 `src/user_config/user_config.yaml` 生成场景障碍（`scripts/main.sh` 会执行）；`user_config.yaml` 里只有 `world` 和 `robot1_type` 在启动时生效，旧的算法字段和出生位姿字段**不**决定当前行为。
+- `src/plugins/dynamic_xml_config` 按 `src/user_config/user_config.yaml` 生成场景障碍（`scripts/main.sh` 会执行）；`user_config.yaml` 里只有 `world`、`robot1_type` 和出生位姿 `robot1_x_pos`/`robot1_y_pos`/`robot1_z_pos`/`robot1_yaw`（地图米、弧度，作 `robot_x` 等启动参数的默认值）在启动时生效，旧的算法字段**不**决定当前行为。
 - `src/sim_env/test/legacy_reference.py` 是拆分前单节点实现，仅作回归参照，不是生产入口。
 
 ## 工作约定

@@ -17,7 +17,7 @@ from std_srvs.srv import Trigger
 from tf2_ros import TransformException
 from common.models import AlgorithmStatus
 from common.collision import footprint_path_is_clear
-from common.math_helper import translation_polyline
+from common.math_helper import translation_polyline, wrap_angle
 from common.visualizer import make_path
 from usv_navigation_interfaces.msg import NavigationReference, ControlReport
 from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth
@@ -37,21 +37,25 @@ TRANSLATION_SWEEP_MARGIN = .1
 STABLE_MAP_COUNT = 3
 
 
-# 一次靠离泊任务：operation 为 BERTH 或 UNBERTH；berth 为靠好位姿 (x, y, yaw)，approach 为泊前点/离泊点 (x, y)，
-# 都在本节点 map 坐标系下。阶段依次为 APPROACH（只有靠泊有：普通导航去泊前点）、PREPARE（零推力等细代价地图并做
-# 平移前检查）、TRANSLATE（矢量平移）。
+# 一次靠离泊任务：operation 为 BERTH 或 UNBERTH；berth 为泊位 (x, y, yaw)，approach 为泊前点/离泊点 (x, y)，
+# 都在本节点 map 坐标系下。靠泊的 yaw 是靠好时的艏向；离泊的 yaw 是到离泊点后要转到的艏向，平移本身保持船开始平移时的
+# 艏向 hold_yaw（船还靠在泊位里，不先转艏）。阶段依次为 APPROACH（只有靠泊有：普通导航去泊前点）、PREPARE（零推力等
+# 细代价地图并做平移前检查）、TRANSLATE（矢量平移）；离泊到点后还要转艏时 turning 置位，再经 PREPARE 进入 TURN（在离泊点原地转艏）。
 @dataclass
 class BerthTask:
     operation: str
     berth: tuple
     approach: tuple
     phase: str
+    hold_yaw: float = 0.
+    turning: bool = False
 
-    # 平移折线和保持的艏向：靠泊是 泊前点 → 泊位，离泊是 → 离泊点。
+    # 平移折线和保持的艏向：靠泊是 泊前点 → 泊位；离泊是 → 离泊点，转艏段只有离泊点一个点、艏向换成 berth 的 yaw。
     @property
     def translation(self):
-        path = (self.approach, self.berth[:2]) if self.operation == 'BERTH' else (self.approach,)
-        return path, self.berth[2]
+        if self.operation == 'BERTH':
+            return (self.approach, self.berth[:2]), self.berth[2]
+        return (self.approach,), self.berth[2] if self.turning else self.hold_yaw
 
 
 # 保留外部节点名 usv_simulation；后台规划进程与控制执行分离，ROS 回调只投递和验收快照。
@@ -397,7 +401,9 @@ class DecisionNode(NavigationInputs):
         if len(self._accepted_requests) > 256:
             self._accepted_requests.popitem(last=False)
         self.desired_speed_mps = speed if berthing else self.model.cruising_speed
-        self.berth_task = BerthTask(operation, berth, approach, 'APPROACH')
+        # 离泊受理时船舶状态一定新鲜（见 _unberth_start_problem）；开始平移时再按当时的艏向更新一次。
+        self.berth_task = BerthTask(operation, berth, approach, 'APPROACH',
+                                    hold_yaw=0. if berthing else self.state.psi)
         if berthing:
             # 泊前点按普通单目标导航；theta 带上泊位艏向，只有 Hybrid A* 用它。
             self.goal = (*approach, berth[2])
@@ -419,6 +425,14 @@ class DecisionNode(NavigationInputs):
         if offset > tolerance:
             return f'Vessel is {offset:.2f} m from the berth; unberthing must start within {tolerance:g} m'
         return ''
+
+    # 离泊平移段刚完成：离泊后的艏向与平移保持的艏向相差超过平移的艏向容差时，还要在离泊点原地转艏。
+    def _unberth_turn_pending(self):
+        task = self.berth_task
+        if task is None or task.operation != 'UNBERTH' or task.phase != 'TRANSLATE':
+            return False
+        tolerance = math.radians(self.config[C + 'translation_controller.heading_tolerance_deg'])
+        return abs(wrap_angle(task.berth[2] - task.hold_yaw)) > tolerance
 
     # 代价地图档位状态机：没有靠离泊任务时用 route（航路原配置）；靠泊任务在船进入泊前点周围
     # berth_costmap_switch_distance 以内时切到 berth（细格），离泊受理后立即切；一旦切到 berth 就保持到任务结束。
@@ -446,7 +460,7 @@ class DecisionNode(NavigationInputs):
                 and self.grid.resolution <= self.config['navigation.translation_max_resolution'] + 1e-9
                 and self._map_resolution_count >= STABLE_MAP_COUNT)
 
-    # 进入 PREPARE：靠泊航渡到点（航控已关闭航渡任务，换一个内部任务号）或离泊受理之后调用。
+    # 进入 PREPARE：靠泊航渡到点、离泊平移到点还要转艏（航控已关闭上一段任务，换一个内部任务号）或离泊受理之后调用。
     # 此时发给航控的是非活动参考，航控零推力等待；对外的请求号和任务号不变。
     def _enter_prepare(self, new_task=True):
         task = self.berth_task
@@ -478,6 +492,9 @@ class DecisionNode(NavigationInputs):
             if now - self._prepare_started > self.config['navigation.berth_map_timeout']:
                 self._reset_task('BERTH_FAILED', waiting)
             return
+        if task.operation == 'UNBERTH' and not task.turning:
+            # 离泊平移保持船此刻的艏向。
+            task.hold_yaw = self.state.psi
         path, heading = task.translation
         problem = self._translation_problem(path, heading)
         if problem:
@@ -509,15 +526,17 @@ class DecisionNode(NavigationInputs):
             return 'Translation sweep intersects lethal or unknown map cells'
         return ''
 
-    # 切到矢量平移并发布参考：goal 为平移终点加保持艏向，折线随参考的 route_x/route_y 送给航控，同时发到 global_path 供显示。
+    # 切到矢量平移并发布参考：goal 为平移终点加保持艏向，折线随参考的 route_x/route_y 送给航控；
+    # global_path 显示从当前船位接上折线的实际平移路线（与航控一致），离泊折线只有离泊点一个点，不接船位画不出线。
     def _start_translation(self, path, heading):
-        self.berth_task.phase = 'TRANSLATE'
+        self.berth_task.phase = 'TURN' if self.berth_task.turning else 'TRANSLATE'
         self.motion_mode = 'TRANSLATE'
         self.translation_path = np.asarray(path, dtype=float).reshape(-1, 2)
         self.goal = (float(self.translation_path[-1, 0]), float(self.translation_path[-1, 1]), heading)
         self.trajectory = None
         self.mode, self.reason = 'TRANSLATING', ''
-        shown = np.column_stack((self.translation_path, np.full(len(self.translation_path), heading)))
+        polyline = translation_polyline((self.state.x, self.state.y), self.translation_path)
+        shown = np.column_stack((polyline, np.full(len(polyline), heading)))
         self._publish_global_path(self.get_clock().now().to_msg(), path=shown, force=True)
         self._publish_reference()
 
@@ -795,6 +814,10 @@ class DecisionNode(NavigationInputs):
         elif (message.task_finished and self.goal is not None and self.berth_task is not None
               and self.berth_task.phase == 'APPROACH'):
             # 靠泊航渡段到点：整项任务还没完成，等细代价地图就位后接着做矢量平移。
+            self._enter_prepare()
+        elif message.task_finished and self.goal is not None and self._unberth_turn_pending():
+            # 离泊平移到点，要转到的艏向与平移保持的艏向差得多：在离泊点原地转艏，转完停稳才算完成。
+            self.berth_task.turning = True
             self._enter_prepare()
         elif message.task_finished and self.goal is not None:
             if self.route_progress is not None:

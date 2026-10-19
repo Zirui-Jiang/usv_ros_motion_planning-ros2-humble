@@ -29,7 +29,10 @@ Route defaults:
   localhost:     $ROS_LOCALHOST_ONLY
 
 Forwarded options include --world NAME|FILE, --headless true|false,
---base-install DIR, --install DIR, and extra launch arguments after --.
+--robot otter|wamv, --start-pose LAT,LON[,HEADING], --base-install DIR,
+--install DIR, and extra launch
+arguments after --. With --robot wamv, start the bridge with
+start_ladds_route.bash --robot wamv as well.
 EOF
     exit 0
 fi

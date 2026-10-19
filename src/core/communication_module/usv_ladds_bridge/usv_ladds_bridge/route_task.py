@@ -29,7 +29,9 @@ class RouteWaypoint:
 
 
 # 0212 矢量靠离泊的泊位：operation 为 BERTH（靠泊）或 UNBERTH（离泊）；x/y 为靠好时船心的 ENU 坐标（米），
-# yaw 为靠好时的艏向（ROS yaw，弧度）。泊前点/离泊点仍放在 RouteTask.points[0]。
+# yaw 为 ROS yaw（弧度）：靠泊是靠好时的艏向，离泊是到离泊点后要转到的艏向；离泊报文没给 berthHeading 时为 None，
+# 由航路适配器换成船的当前艏向（到点不转）。
+# 泊前点/离泊点仍放在 RouteTask.points[0]。
 @dataclass(frozen=True)
 class BerthTarget:
     """Berthed pose of a 0212 task executed by vector translation."""
@@ -37,7 +39,9 @@ class BerthTarget:
     operation: str
     x: float
     y: float
-    yaw: float
+    yaw: float | None
+    # 离泊报文不给泊位中心时为 True：x、y 无意义，航路适配器受理时换成船的当前位置。
+    at_vessel: bool = False
 
 
 @dataclass(frozen=True)

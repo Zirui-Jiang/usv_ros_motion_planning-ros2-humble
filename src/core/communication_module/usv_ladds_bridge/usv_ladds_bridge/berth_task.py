@@ -33,8 +33,6 @@ _IGNORED_BERTH_FIELDS = (
     'guardingHeading',
     'guardingRadius',
 )
-# 决定是否按矢量平移靠离泊执行的三个字段：任一非 null 就要求三个都有效。
-_VECTOR_BERTH_FIELDS = ('berthCenterLat', 'berthCenterLon', 'berthHeading')
 # 矢量靠离泊时仍未使用的泊位描述字段，非 null 时给出警告。
 _UNUSED_VECTOR_BERTH_FIELDS = ('berthDir', 'berthLength', 'berthWidth')
 
@@ -42,8 +40,10 @@ _UNUSED_VECTOR_BERTH_FIELDS = ('berthDir', 'berthLength', 'berthWidth')
 # 0212 靠离泊。联调报文用 outBerthLat/outBerthLon 和 berthSpeed 组成一个航路点；
 # 没有这两个坐标时，仍接受旧的 points 单点。协议原文 1 离泊、2 靠泊，联调约定 3 离泊、4 靠泊。
 # 报文另带 berthCenterLat/berthCenterLon/berthHeading 时按矢量平移靠离泊执行：outBerth 是泊前点（靠泊）或
-# 离泊点（离泊），berthCenter 是靠好时的船心，berthHeading 是靠好时的艏向（真北顺时针度）。这三个字段的含义
-# 仓库里没有协议原文，是按字段名推断的。三个都为 null 时仍按普通单点航路执行。
+# 离泊点（离泊），berthCenter 是靠好时的船心，berthHeading 是靠好时的艏向（真北顺时针度，协议原文"靠泊艏向"）。
+# berthCenter 指船心是联调约定，协议原文只写"泊位中心点"。离泊保持船的当前艏向平移到离泊点，再原地转到 berthHeading；
+# 离泊可以不给 berthHeading，到点不转（航路适配器受理时填船的当前艏向，见 route_node._resolve_unberth）。
+# 泊位中心两项都为 null 时靠泊按普通单点航路执行；离泊以船的当前位置为泊位平移离泊（见 _vector_berth）。
 def parse_berth(text: str, origin: GeoReference) -> RouteTask:
     """Parse a 0212 task: vector berthing when the berth pose is given, else one waypoint."""
     if not isinstance(text, str):
@@ -152,23 +152,27 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
     )
 
 
-# 取出矢量靠离泊的泊位位姿；三个字段都为 null（或缺省）时返回 (None, None)，沿用单点航路。
+# 取出矢量靠离泊的泊位位姿；靠泊的泊位中心两项都为 null（或缺省）时返回 (None, None)，沿用单点航路。
+# 离泊的泊位中心为 null 时（上位机的离泊报文，船就在泊位上）返回 at_vessel 的离泊目标，由航路适配器在受理时
+# 换成船的当前位置；离泊点离船太远就退回单点航路。离泊不给 berthHeading 时 yaw 为 None。
 def _vector_berth(content: dict[str, Any], origin: GeoReference, task_type: int, out_berth: bool):
     """Return (BerthTarget, fingerprint summary) or (None, None) for a single-point task."""
-    # 0 度是合法艏向，这里只能按 None 判断缺省。
-    if all(content.get(name) is None for name in _VECTOR_BERTH_FIELDS):
-        return None, None
+    unberth = task_type in (1, 3)
+    if content.get("berthCenterLat") is None and content.get("berthCenterLon") is None:
+        if not unberth or not out_berth:
+            return None, None
+        heading = _berth_heading(content, required=False)
+        target = BerthTarget(operation="UNBERTH", x=0.0, y=0.0, yaw=_yaw_or_none(heading), at_vessel=True)
+        return target, {"heading": heading, "at_vessel": True}
     if not out_berth:
         raise ValueError("berthCenterLat/berthCenterLon/berthHeading require outBerthLat/outBerthLon")
     latitude = _require_finite_number("berthCenterLat", _required_value(content, "berthCenterLat"))
     longitude = _require_finite_number("berthCenterLon", _required_value(content, "berthCenterLon"))
-    heading = _require_finite_number("berthHeading", _required_value(content, "berthHeading"))
+    heading = _berth_heading(content, required=not unberth)
     if not -90.0 <= latitude <= 90.0:
         raise ValueError("berthCenterLat must be in [-90, 90]")
     if not -180.0 <= longitude <= 180.0:
         raise ValueError("berthCenterLon must be in [-180, 180]")
-    if not 0 <= heading <= 360:
-        raise ValueError("berthHeading must be true-north clockwise degrees in [0, 360]")
     try:
         x, y, _ = origin.to_local(latitude, longitude)
     except (AttributeError, TypeError, ValueError) as exc:
@@ -176,10 +180,24 @@ def _vector_berth(content: dict[str, Any], origin: GeoReference, task_type: int,
     if not math.isfinite(x) or not math.isfinite(y):
         raise ValueError("cannot convert berthCenter to finite ENU coordinates")
     target = BerthTarget(
-        operation="BERTH" if task_type in (2, 4) else "UNBERTH",
-        x=x, y=y, yaw=heading_to_yaw(heading),
+        operation="UNBERTH" if unberth else "BERTH",
+        x=x, y=y, yaw=_yaw_or_none(heading),
     )
     return target, {"latitude": latitude, "longitude": longitude, "heading": heading}
+
+
+# 泊位艏向（真北顺时针度）：靠泊必须给；离泊可以不给，返回 None。0 度是合法艏向，只能按 None 判断缺省。
+def _berth_heading(content: dict[str, Any], required: bool):
+    if content.get("berthHeading") is None and not required:
+        return None
+    heading = _require_finite_number("berthHeading", _required_value(content, "berthHeading"))
+    if not 0 <= heading <= 360:
+        raise ValueError("berthHeading must be true-north clockwise degrees in [0, 360]")
+    return heading
+
+
+def _yaw_or_none(heading):
+    return None if heading is None else heading_to_yaw(heading)
 
 
 def _required_value(content: dict[str, Any], name: str):

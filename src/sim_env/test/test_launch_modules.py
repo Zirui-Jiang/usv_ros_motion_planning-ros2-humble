@@ -332,7 +332,7 @@ def test_robot_type_selects_wamv_model_namespace_and_default_configuration(monke
     decision = _parameters(context, nodes[("usv_decision", "decision_node")])
     assert decision == _parameters(context, nodes[("usv_control", "control_node")])
     assert (decision["dynamics.name"], decision["dynamics.type"]) == ("wamv", "Azimuth")
-    assert (decision["dynamics.max_force"], decision["dynamics.max_lateral_force"]) == (250.0, 200.0)
+    assert (decision["dynamics.max_force"], decision["dynamics.max_lateral_force"]) == (2000.0, 1600.0)
     assert decision["dynamics.thruster_x"] == -2.374
     assert decision["usv_simulation.controller.lateral_controller.enabled"] is True
     assert (decision["navigation.footprint_length"], decision["navigation.footprint_width"]) == (5.7, 2.5)
@@ -399,6 +399,11 @@ def test_rviz_configuration_follows_namespace(monkeypatch, tmp_path):
     text = generated.read_text(encoding="utf-8")
     assert "Fixed Frame: wamv/map" in text and "TF Prefix: wamv" in text and "/wamv/global_path" in text
     assert "otter" not in text
+    assert "X: 23\n        Y: -10\n" in text
+    # 换了出生点时视角对准出生点，otter 也生成副本。
+    generated = rviz_config({"robot_type": "wamv", "robot_x": "488", "robot_y": "-390.41"})
+    assert "Focal Point:\n        X: 488\n        Y: -390.41\n" in generated.read_text(encoding="utf-8")
+    assert rviz_config({"robot_x": "100"}) != PACKAGE / "rviz/sim_env.rviz"
     # 无界面启动不生成副本。
     generated.unlink()
     _launch_graph(monkeypatch, "simulation_support.launch.py", {"headless": "true", "robot_type": "wamv"})
@@ -421,7 +426,7 @@ def test_default_robot_type_keeps_otter_model_and_configuration(monkeypatch):
     assert _parameters(context, nodes[("usv_perception", "costmap_support_node")])["robot_radius"] == 1.3
 
 
-# 显式给出的 YAML 路径优先于船型默认值：WAM-V 船模配 Otter 控制器 YAML 时，±537 rpm 不覆盖 250 N，启动前即报错。
+# 显式给出的 YAML 路径优先于船型默认值：WAM-V 船模配 Otter 控制器 YAML 时，±537 rpm 不覆盖 2000 N，启动前即报错。
 # 独立感知入口同样按船型选择代价地图。
 def test_explicit_config_path_overrides_robot_type_default(monkeypatch):
     otter = PACKAGES["usv_navigation"] / "config" / CONFIG_PATHS["controller_config"]
@@ -471,6 +476,20 @@ def test_launch_argument_overrides_user_config_vessel(monkeypatch, tmp_path):
     context, actions = _launch_graph(monkeypatch, "control.launch.py", {"robot_type": "otter"})
     control = _parameters(context, _nodes(context, actions)[("usv_control", "control_node")])
     assert (control["dynamics.name"], control["dynamics.ns"]) == ("otter", "otter")
+
+
+# user_config.yaml 的 robot1_x_pos 等决定默认出生位姿，没写的项用默认出生点；命令行的 robot_x:= 等仍优先。
+def test_user_config_sets_default_spawn_pose(monkeypatch, tmp_path):
+    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
+    path = tmp_path / "user_config.yaml"
+    path.write_text(yaml.safe_dump({"robots_config": [
+        {"robot1_type": "wamv", "robot1_x_pos": "305.865", "robot1_y_pos": "-420.47", "robot1_yaw": "1.5"}]}))
+    monkeypatch.setenv("USV_USER_CONFIG", str(path))
+    names = ("robot_x", "robot_y", "robot_z", "robot_yaw")
+    context, _ = _launch_graph(monkeypatch, "main.launch.py", {"headless": "true"})
+    assert [context.launch_configurations[name] for name in names] == ["305.865", "-420.47", "0.0", "1.5"]
+    context, _ = _launch_graph(monkeypatch, "main.launch.py", {"headless": "true", "robot_x": "1.0"})
+    assert context.launch_configurations["robot_x"] == "1.0"
 
 
 # user_config.yaml 里写了未登记的船型时，各入口在返回任何节点动作之前报错并指出文件。

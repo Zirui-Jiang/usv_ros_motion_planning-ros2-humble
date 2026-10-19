@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# WAM-V LaDDS 联调一键入口：同一终端启动 WAM-V 仿真（含感知、决策、航控）和 LaDDS 桥、航路适配器；Ctrl+C 一起停止。
+set -euo pipefail
+export PATH="/usr/bin:/bin:$PATH"
+unset PYTHONHOME
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+sim_script="$script_dir/start_ladds_route_sim.bash"
+bridge_script="$script_dir/start_ladds_route.bash"
+sim_options=(--robot wamv)
+bridge_options=(--robot wamv)
+launch_arguments=()
+
+usage() {
+    cat <<EOF
+Usage: bash ${0##*/} [options] [-- ROS_LAUNCH_ARGUMENTS...]
+
+Starts the WAM-V LaDDS joint test in one terminal:
+  simulation:  $sim_script --robot wamv
+               (Gazebo ocean world with the berth, perception, decision, control)
+  bridge:      $bridge_script --robot wamv
+               (LaDDS bridge and 0211/0212 route adapter, TCP to the Windows relay)
+Start the Windows relay first: .\\scripts\\start_ladds_route_relay.ps1
+Ctrl+C stops both; press it again to force the shutdown.
+
+Options:
+  --headless BOOL       true or false (default: true)
+  --world NAME|FILE     Installed sim_env world or .world file (default: ocean)
+  --start-pose LAT,LON[,HEADING]
+                        Spawn the vessel there (HEADING: degrees clockwise from
+                        true north, default 90). When the first task is an
+                        unberth, give its berthCenterLat,berthCenterLon,berthHeading.
+  --relay-host HOST     Windows relay address (default: IPv4 default gateway)
+  --relay-port PORT     Windows relay port (default: 17880)
+  --install DIR         Workspace install (default: repository install/)
+  --base-install DIR    Underlay loaded before the workspace install (simulation)
+  -h, --help            Show this help
+
+Launch arguments after -- go to the simulation launch.
+Environment defaults: ROS_DOMAIN_ID=42, ROS_LOCALHOST_ONLY=1,
+GAZEBO_MASTER_URI=http://127.0.0.1:11347. Do not also run another
+LaDDS simulation or bridge in the same ROS domain.
+EOF
+}
+
+fail() { printf 'ERROR: %s\n' "$*" >&2; exit 2; }
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --headless|--world|--base-install|--start-pose)
+            [[ $# -ge 2 ]] || fail "$1 requires a value"
+            sim_options+=("$1" "$2"); shift 2 ;;
+        --relay-host|--relay-port)
+            [[ $# -ge 2 ]] || fail "$1 requires a value"
+            bridge_options+=("$1" "$2"); shift 2 ;;
+        --install)
+            [[ $# -ge 2 ]] || fail "$1 requires DIR"
+            sim_options+=("$1" "$2"); bridge_options+=("$1" "$2"); shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; launch_arguments=("$@"); break ;;
+        *) fail "unknown option: $1 (put ros2 launch arguments after --)" ;;
+    esac
+done
+
+if (( ${#launch_arguments[@]} )); then
+    sim_options+=(-- "${launch_arguments[@]}")
+fi
+for script in "$sim_script" "$bridge_script"; do
+    [[ -r "$script" ]] || fail "missing start script: $script"
+done
+command -v setsid >/dev/null || fail 'setsid is unavailable (install util-linux)'
+env --default-signal=INT,QUIT true 2>/dev/null \
+    || fail 'env --default-signal is unavailable (needs coreutils >= 8.31)'
+
+# 两半共用同一组 ROS/Gazebo 隔离值；未设置时取联调默认值。
+: "${ROS_DOMAIN_ID:=42}"
+: "${ROS_LOCALHOST_ONLY:=1}"
+: "${GAZEBO_MASTER_URI:=http://127.0.0.1:11347}"
+export ROS_DOMAIN_ID ROS_LOCALHOST_ONLY GAZEBO_MASTER_URI
+
+pids=()
+names=()
+stop_signal=INT
+
+# 向两组进程发同一信号；每组在独立会话里，组号就是启动时记下的 pid。
+signal_groups() {
+    local pid
+    for pid in "${pids[@]}"; do
+        kill "-$1" -- "-$pid" 2>/dev/null || true
+    done
+}
+
+# 停止过程中再按 Ctrl+C 逐级加重：INT → TERM → KILL。
+escalate() {
+    case "$stop_signal" in
+        INT) stop_signal=TERM ;;
+        *) stop_signal=KILL ;;
+    esac
+    printf '\nForcing shutdown with SIG%s...\n' "$stop_signal" >&2
+    signal_groups "$stop_signal"
+}
+
+# The trap only interrupts wait -n; stopping runs outside the handler so a
+# second Ctrl+C can still reach escalate().
+trap ':' INT TERM HUP
+
+printf 'LaDDS WAM-V joint test: simulation + bridge, ROS domain %s. Ctrl+C stops both.\n' "$ROS_DOMAIN_ID"
+# 两组各放进独立会话：终端 Ctrl+C 只到本脚本再统一转发，后台组也不会因读写终端被挂起。
+# Bash starts background commands with SIGINT/SIGQUIT ignored; restore them so
+# ros2 launch and every node react to the forwarded Ctrl+C.
+setsid env --default-signal=INT,QUIT bash "$sim_script" "${sim_options[@]}" </dev/null &
+pids+=("$!"); names+=(simulation)
+# 先让仿真起来再连中继，桥一启动就要收 /wamv/odom_gt 和航控推力。
+sleep 5
+setsid env --default-signal=INT,QUIT bash "$bridge_script" "${bridge_options[@]}" </dev/null &
+pids+=("$!"); names+=(bridge)
+
+status=0
+wait -n || status=$?
+# From here on always finish stopping, even if the terminal is already gone.
+set +e
+exited=""
+for index in "${!pids[@]}"; do
+    kill -0 "${pids[$index]}" 2>/dev/null || exited="${names[$index]}"
+done
+if [[ -n "$exited" ]]; then
+    printf '\n%s exited with status %s; stopping the other half...\n' "$exited" "$status" >&2
+else
+    status=130
+    printf '\nStopping simulation and bridge...\n' >&2
+fi
+
+trap escalate INT TERM HUP
+signal_groups INT
+for pid in "${pids[@]}"; do
+    # Wait for the whole group, not only its leader, so no node outlives the script.
+    while kill -0 -- "-$pid" 2>/dev/null; do
+        wait "$pid" 2>/dev/null || sleep 0.5
+    done
+done
+exit "$status"

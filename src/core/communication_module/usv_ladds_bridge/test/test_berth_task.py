@@ -189,12 +189,11 @@ def test_berth_heading_270_is_west():
     assert abs(parse_berth(_vector_message(berthHeading=270), ORIGIN).berth.yaw) == pytest.approx(math.pi)
 
 
-# 三个字段要么都给、要么都不给；给了一部分或数值越界都拒收，不退回单点航路。
+# 给了泊位中心就按矢量平移执行，三个字段缺一个或数值越界都拒收，不退回单点航路。
 @pytest.mark.parametrize("changes, message", [
     ({"berthHeading": None}, "berthHeading"),
     ({"berthCenterLat": None}, "berthCenterLat"),
     ({"berthCenterLon": None}, "berthCenterLon"),
-    ({"berthCenterLat": None, "berthCenterLon": None}, "berthCenterLat"),
     ({"berthHeading": 361}, "berthHeading"),
     ({"berthHeading": -1}, "berthHeading"),
     ({"berthHeading": "90"}, "berthHeading"),
@@ -217,6 +216,126 @@ def test_legacy_points_format_cannot_carry_a_berth_pose():
 def test_null_berth_pose_keeps_single_point_route():
     assert parse_berth(_out_berth_message(4), ORIGIN).berth is None
     assert parse_berth(json.dumps(_content()), ORIGIN).berth is None
+
+
+# 上位机 2026-10-15 联调发来的离泊报文原样：泊位中心为 null、只给离泊点和艏向（船就在泊位上）。
+# 解析成"以船位为泊位"的离泊目标，艏向取 berthHeading；船位由航路适配器受理时填，完成回离泊码 3。
+UPPER_COMPUTER_UNBERTH = {
+    "content": {
+        "areas": None, "areasCount": None, "berthCenterLat": None, "berthCenterLon": None,
+        "berthDir": None, "berthHeading": 90, "berthLength": None, "berthSpeed": 16,
+        "berthType": None, "berthWidth": None, "outBerthLat": 39.941483710845375,
+        "outBerthLon": 116.33994070434356, "taskType": 1, "travelId": 12,
+    },
+    "head": {"packageSeq": 119, "packageType": 0, "recvPlatform": 1000, "sendPlatform": 1000,
+             "time": "2026-10-15 20:45:23.680"},
+}
+
+
+def test_unberth_without_berth_center_unberths_from_the_vessel_position():
+    route = parse_berth(json.dumps(UPPER_COMPUTER_UNBERTH), ORIGIN)
+    assert route.berth.operation == "UNBERTH" and route.berth.at_vessel
+    assert route.berth.yaw == pytest.approx(0.0)
+    assert (route.travel_id, route.task_type, route.task_finish) == (12, 1, 3)
+    assert len(route.points) == 1 and route.points[0].speed_knots == 16
+    assert not any("berthHeading" in warning for warning in route.warnings)
+
+
+# 只有离泊才以船位为泊位；靠泊不给泊位中心时仍按单点航路开到 outBerth。
+@pytest.mark.parametrize("changes", [{"taskType": 2}, {"taskType": 4}])
+def test_berth_center_null_otherwise_keeps_single_point_route(changes):
+    message = deepcopy(UPPER_COMPUTER_UNBERTH)
+    message["content"].update(changes)
+    assert parse_berth(json.dumps(message), ORIGIN).berth is None
+
+
+# 离泊可以不给 berthHeading（航路适配器填船的当前艏向，到点不转）；靠泊仍必须给。
+@pytest.mark.parametrize("task_type", [1, 3])
+def test_unberth_berth_heading_is_optional(task_type):
+    message = deepcopy(UPPER_COMPUTER_UNBERTH)
+    message["content"].update(taskType=task_type, berthHeading=None)
+    at_vessel = parse_berth(json.dumps(message), ORIGIN).berth
+    assert at_vessel.operation == "UNBERTH" and at_vessel.at_vessel and at_vessel.yaw is None
+    centered = parse_berth(_vector_message(task_type, berthHeading=None), ORIGIN)
+    assert centered.berth.operation == "UNBERTH" and centered.berth.yaw is None
+    assert not any("berthHeading" in warning for warning in centered.warnings)
+    with pytest.raises(ValueError, match="berthHeading"):
+        parse_berth(_vector_message(task_type, berthHeading=400), ORIGIN)
+    with pytest.raises(ValueError, match="berthHeading"):
+        parse_berth(_vector_message(task_type + 1, berthHeading=None), ORIGIN)
+
+
+def test_unberth_without_berth_center_rejects_invalid_heading():
+    message = deepcopy(UPPER_COMPUTER_UNBERTH)
+    message["content"]["berthHeading"] = 400
+    with pytest.raises(ValueError, match="berthHeading"):
+        parse_berth(json.dumps(message), ORIGIN)
+
+
+def _resolve_unberth(leg, vessel_pose, age=0.0):
+    import time
+    from types import SimpleNamespace
+    from usv_ladds_bridge.route_node import RouteNode
+
+    node = SimpleNamespace(vessel_pose=vessel_pose, vessel_pose_at=time.monotonic() - age)
+    return RouteNode._resolve_unberth(node, leg)
+
+
+# 航路适配器受理时：离泊点在船 0.5～30 米内就换成以当前船位为泊位的平移离泊，否则退回单点航路并告警。
+def test_route_node_resolves_unberth_at_vessel_position():
+    pytest.importorskip("rclpy")
+    leg = parse_berth(json.dumps(UPPER_COMPUTER_UNBERTH), ORIGIN)
+    point = leg.points[0]
+
+    # 船头朝北（yaw π/2）时向右舷横移；报文的 berthHeading 90（正东，yaw 0）是到点后要转到的艏向，原样传给决策。
+    near = _resolve_unberth(leg, (point.x - 10.0, point.y, math.pi / 2))
+    assert near.berth.operation == "UNBERTH" and not near.berth.at_vessel
+    assert (near.berth.x, near.berth.y) == pytest.approx((point.x - 10.0, point.y))
+    assert near.berth.yaw == pytest.approx(0.0) and near.warnings == leg.warnings
+    # 不给 berthHeading 时离泊后的艏向取船的当前艏向，到点不转。
+    message = deepcopy(UPPER_COMPUTER_UNBERTH)
+    message["content"]["berthHeading"] = None
+    headless = _resolve_unberth(parse_berth(json.dumps(message), ORIGIN), (point.x - 10.0, point.y, math.pi / 2))
+    assert headless.berth.yaw == pytest.approx(math.pi / 2)
+    for far in (_resolve_unberth(leg, (point.x - 107.0, point.y, 0.0)),
+                _resolve_unberth(leg, (point.x, point.y + 10.0, 0.0), age=5.0),
+                _resolve_unberth(leg, None)):
+        assert far.berth is None
+        assert any("离泊不平移" in warning for warning in far.warnings)
+
+
+# 给了泊位中心的离泊：泊位位置照报文；给了 berthHeading 就不用船位，原样提交；不给时离泊后的艏向取船的当前艏向。
+def test_route_node_unberth_with_berth_center_uses_berth_heading():
+    pytest.importorskip("rclpy")
+    leg = parse_berth(_vector_message(1), ORIGIN)
+    assert _resolve_unberth(leg, None) is leg
+    headless = parse_berth(_vector_message(1, berthHeading=None), ORIGIN)
+    resolved = _resolve_unberth(headless, (headless.berth.x + 0.3, headless.berth.y, -math.pi / 2))
+    assert (resolved.berth.x, resolved.berth.y) == pytest.approx((headless.berth.x, headless.berth.y))
+    assert resolved.berth.yaw == pytest.approx(-math.pi / 2) and resolved.warnings == headless.warnings
+    stale = _resolve_unberth(headless, (headless.berth.x, headless.berth.y, 0.0), age=5.0)
+    assert stale.berth is None and any("没有新鲜的船位" in warning for warning in stale.warnings)
+    berthing = parse_berth(_vector_message(2), ORIGIN)
+    assert _resolve_unberth(berthing, (0.0, 0.0, 1.0)) is berthing
+
+
+# 里程计四元数换成 ROS yaw；非有限值不更新船位。
+def test_route_node_odometry_records_vessel_heading():
+    pytest.importorskip("rclpy")
+    from types import SimpleNamespace
+    from nav_msgs.msg import Odometry
+    from usv_ladds_bridge.route_node import RouteNode
+
+    node = SimpleNamespace(vessel_pose=None, vessel_pose_at=float("-inf"))
+    message = Odometry()
+    message.pose.pose.position.x, message.pose.pose.position.y = 487.998, -400.415
+    message.pose.pose.orientation.z = math.sin(math.pi / 4)
+    message.pose.pose.orientation.w = math.cos(math.pi / 4)
+    RouteNode._odometry(node, message)
+    assert node.vessel_pose == pytest.approx((487.998, -400.415, math.pi / 2))
+    message.pose.pose.position.x = float("nan")
+    RouteNode._odometry(node, message)
+    assert node.vessel_pose[0] == pytest.approx(487.998)
 
 
 # 泊位位姿进入指纹：同一个泊前点换了泊位或艏向就是不同的任务内容。

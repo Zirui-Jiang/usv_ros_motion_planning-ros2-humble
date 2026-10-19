@@ -1,5 +1,6 @@
-# 场景选择与生成器输入。启动时读取 world 和 robot1_type（otter 或 wamv），命令行的 world:=、robot_type:= 优先。
-# 其余 robot1_* 字段当前不读取：导航算法选择以共享算法 YAML 和 launch 覆盖为准，出生位姿用 robot_x 等启动参数。
+# 场景选择与生成器输入。启动时读取 world、robot1_type（otter 或 wamv）和出生位姿 robot1_x_pos/y_pos/z_pos（地图坐标，米）、
+# robot1_yaw（弧度，正东为 0、逆时针为正）；命令行的 world:=、robot_type:=、robot_x:= 等优先。
+# 其余 robot1_* 字段当前不读取：导航算法选择以共享算法 YAML 和 launch 覆盖为准。
 world: "ocean"
 # rviz_file: "sim_env.rviz"
 rviz_file: ""
@@ -10,10 +11,14 @@ robots_config:
     robot1_path_planner: "astar"
     robot1_trajectory_planner: "adrc"
     robot1_controller: "adrc"
-    robot1_x_pos: "23.0"
-    robot1_y_pos: "-10.0"
+    # 联调初始泊位（现场给定）：船就在泊位中心，berthCenterLat 39.941483710845375、berthCenterLon 116.33994070434356，
+    # 按 LaDDS 桥 route.yaml 的原点换算为地图 (487.998, -400.415)。原为 23.0, -10.0。
+    # 船头朝北（robot1_yaw π/2），左舷靠西侧码头。离泊点 39.94148371、116.34016105 在正东 18.8 米：
+    # 离泊时保持艏向向右舷横移过去，到点后原地转到报文的 berthHeading（现场填 90，即转到船头朝东）。船头朝南时改成 -1.5707963。
+    robot1_x_pos: "487.998"
+    robot1_y_pos: "-400.415"
     robot1_z_pos: "0.0"
-    robot1_yaw: "0.0"
+    robot1_yaw: "1.5707963"
 
 plugins:
   obstacles: "obstacles_config.yaml"

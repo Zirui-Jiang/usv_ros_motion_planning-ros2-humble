@@ -4,9 +4,10 @@
 [停船与终点值守](README.stop-guard.md)。普通 taskType=16 仍按原航路完成流程回 0052；
 taskType=80 到终点进入值守时也回一次 0052，回传 `taskType: 80`、`taskFinish: 2`，表示航路终点到达，不表示微控退出。
 值守保持活动，周期状态不重复反馈；0331 主动刹停仍不回 0052。
-`0212` 靠离泊有两种执行方式。报文里 `berthCenterLat`、`berthCenterLon`、`berthHeading` 三项都有值时按 **矢量平移靠离泊** 执行
+`0212` 靠离泊有两种执行方式。报文给了 `berthCenterLat`、`berthCenterLon`（靠泊还必须给 `berthHeading`）时按 **矢量平移靠离泊** 执行
 （调用决策的 `navigation/berth` 服务，需要 WAM-V 这类能出横向力的船，见 [`docs/wamv-berthing.md`](../../../../docs/wamv-berthing.md)）；
-三项都为 null 时按 **单点航路** 执行。两种方式都在停稳后回一次 `0052` 并原样带回任务类型：离泊 `taskFinish: 3`，靠泊 `taskFinish: 4`；
+离泊先保持船的当前艏向平移到离泊点，再原地转到 `berthHeading`（可不给，不给就不转）；
+`berthCenterLat`、`berthCenterLon` 都为 null 时，离泊（`taskType` 1/3）以船当前位置为泊位平移离泊（离泊点须在船 0.5～30 米内，否则退回单点航路并告警），其余按 **单点航路** 执行。两种方式都在停稳后回一次 `0052` 并原样带回任务类型：离泊 `taskFinish: 3`，靠泊 `taskFinish: 4`；
 协议原文格式（`outBerthLat`/`outBerthLon`/`berthSpeed`）用 `taskType` `1` 离泊、`2` 靠泊，也兼容 `3`/`4`；旧 `points` 单点格式只收 `3` 离泊、`4` 靠泊；
 不做锁船。单点航路的示例报文见
 [`docs/examples/ladds-0212-single-waypoint.json`](../../../../docs/examples/ladds-0212-single-waypoint.json)。

@@ -835,9 +835,13 @@ def test_vector_berth_goes_to_the_berth_service_and_reports_0052_on_completion()
 
 def test_vector_unberth_request_carries_no_transit_speed():
     node = _berth_harness()
+    # 离泊请求的 theta 是到离泊点后要转到的艏向，取 berthHeading（90 即正东，yaw 0），与船的当前艏向（这里朝北）无关。
+    berth = node.origin.to_local(30.54618, 114.3938)
+    node.vessel_pose, node.vessel_pose_at = (berth[0], berth[1], 1.5707963), time.monotonic()
     node._receive_berth(_vector_berth_message(task_type=3))
     request = node.berth_client.requests[0]
     assert request.operation == Berth.Request.UNBERTH and request.desired_speed_mps == 0.0
+    assert request.berth.theta == pytest.approx(0.0)
     record = node.book.active
     node.berth_client.futures[0].resolve(
         accepted=True, planner_session='planner-a', task_id=7, reason='ACCEPTED')

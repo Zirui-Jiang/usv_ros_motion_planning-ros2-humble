@@ -2,6 +2,7 @@
 """Simulation composition and forwarding entries for ordinary navigation."""
 from dataclasses import dataclass
 import os
+import re
 import sys
 import tempfile
 
@@ -41,18 +42,33 @@ def load_user_config():
     return navigation_launch.load_user_config()[1]
 
 
+# 出生位姿默认取用户场景配置 robots_config 里 robot1 的 x/y/z_pos（米）和 yaw（弧度）；没写的项用 ocean 的默认出生点。
+def user_spawn_pose(values):
+    """Default spawn pose from robot1_x_pos/robot1_y_pos/robot1_z_pos/robot1_yaw of user_config.yaml."""
+    pose = {"robot_x": "23.0", "robot_y": "-10.0", "robot_z": "0.0", "robot_yaw": "0.0"}
+    keys = {"robot_x": "robot1_x_pos", "robot_y": "robot1_y_pos", "robot_z": "robot1_z_pos", "robot_yaw": "robot1_yaw"}
+    for entry in values.get("robots_config") or []:
+        if isinstance(entry, dict) and "robot1_type" in entry:
+            for name, key in keys.items():
+                if entry.get(key) not in (None, ""):
+                    pose[name] = str(float(entry[key]))
+            break
+    return pose
+
+
 # 声明各入口共用的参数，感知配置默认值来自感知包自己的安装资源。
 def common_arguments():
     from ament_index_python.packages import get_package_share_directory
     from launch.actions import DeclareLaunchArgument
     perception_share = get_package_share_directory("usv_perception")
     user_config = load_user_config()
+    spawn = user_spawn_pose(user_config)
     arguments = [
         DeclareLaunchArgument("world", default_value=str(user_config.get("world", "ocean"))),
-        DeclareLaunchArgument("robot_x", default_value="23.0"),
-        DeclareLaunchArgument("robot_y", default_value="-10.0"),
-        DeclareLaunchArgument("robot_z", default_value="0.0"),
-        DeclareLaunchArgument("robot_yaw", default_value="0.0"),
+        DeclareLaunchArgument("robot_x", default_value=spawn["robot_x"]),
+        DeclareLaunchArgument("robot_y", default_value=spawn["robot_y"]),
+        DeclareLaunchArgument("robot_z", default_value=spawn["robot_z"]),
+        DeclareLaunchArgument("robot_yaw", default_value=spawn["robot_yaw"]),
         DeclareLaunchArgument("gui", default_value="true", choices=["true", "false"],
                               description="Start the Gazebo client"),
         DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"],
@@ -160,23 +176,31 @@ def _simulation_nodes(context, settings):
     if rviz:
         nodes.append(Node(
             package="rviz2", executable="rviz2", name="rviz2",
-            arguments=["-d", _rviz_config(settings.share, namespace)],
+            arguments=["-d", _rviz_config(settings.share, namespace, pose)],
             parameters=[{"use_sim_time": settings.use_sim_time}], output="screen"))
     # 有 GUI 时若 Windows VcXsrv 可达，子进程改走本机 X，而不是 WSLg。
     return [*launch_environment_actions(gui or rviz), *nodes]
 
 
-# 随包安装的 RViz 配置按 otter 命名空间写固定坐标系、TF 前缀和话题；其他命名空间启动时在临时目录生成替换后的副本。
-def _rviz_config(share, namespace):
+# 随包安装的 RViz 配置按 otter 命名空间写固定坐标系、TF 前缀和话题，视角对准默认出生点 (23, -10)；
+# 其他命名空间或其他出生点启动时在临时目录生成替换后的副本，视角对准实际出生点。
+def _rviz_config(share, namespace, pose):
     source = os.path.join(share, "rviz", "sim_env.rviz")
-    if namespace == "otter":
+    at_default = (pose["x"], pose["y"]) == (23.0, -10.0)
+    if namespace == "otter" and at_default:
         return source
     with open(source, encoding="utf-8") as stream:
         text = stream.read()
     # Every "otter" in the shipped file is a namespace: TF prefix, fixed frame, topics and the goal tool name.
+    text = text.replace("otter", namespace)
+    if not at_default:
+        text, count = re.subn(r"(Focal Point:\r?\n\s+X: )[^\r\n]*(\r?\n\s+Y: )[^\r\n]*",
+                              lambda match: f"{match.group(1)}{pose['x']:g}{match.group(2)}{pose['y']:g}", text)
+        if count != 1:
+            raise ValueError(f"{source}: expected exactly one view focal point, found {count}")
     path = os.path.join(tempfile.gettempdir(), "sim_env_" + namespace.replace("/", "_") + ".rviz")
     with open(path, "w", encoding="utf-8") as stream:
-        stream.write(text.replace("otter", namespace))
+        stream.write(text)
     return path
 
 

@@ -82,6 +82,22 @@ ros2 topic echo /ladds/task_status
 
 另开一个同环境终端可观察 `/otter/navigation_status`。如果任一终端继承了 `ROS_LOCALHOST_ONLY=0`，wrapper 会尊重这个显式值；联调时应像上面一样统一显式设为 `1`。
 
+### 用 WAM-V 联调（含 0212 矢量平移靠离泊）
+
+两个终端都加 `--robot wamv`，其余与上面相同：
+
+```bash
+bash scripts/start_ladds_route_sim.bash --headless false --robot wamv
+bash scripts/start_ladds_route.bash --relay-host 172.27.128.1 --robot wamv
+```
+
+- 仿真端改用安装区 `robots/wamv/` 下的船模和控制器配置（Otter 用的是本 profile 的 `ladds_single_leg_dynamics.yaml`），话题和坐标系都在 `/wamv` 下。
+- 桥端把安装区 `route.yaml` 复制到临时目录，只把 `/otter` 话题和 `otter/` 坐标系换成 `/wamv`、`wamv/`，其余参数相同；退出时删除。
+- 两端的 `--robot` 必须一致，否则导航收不到 `/wamv/odom`，桥也收不到推力和心跳。
+- 靠离泊的 0212 字段、泊前点和样例见 [WAM-V 矢量平移靠离泊](wamv-berthing.md)。0212 必须带 `travelId`，否则被拒收（协议原文的 0212 没有这个字段）。
+- 0411 只有一个航速，没有横向速度；桥解出的 `/wamv/odom` 横向速度恒为 0，横移时这个航速被当成纵向速度。靠泊仍能完成，但精度不如直接用仿真真值。
+- 靠泊准备段检查不通过（`BERTH_FAILED`）时只在 `/ladds/task_status` 上报 `ABORTED`，不会经 LaDDS 回报上位机。
+
 ## 4. 0211 报文
 
 支持带 `head`/`content` 的完整报文，也支持直接发送 `content` 对象。核心约束如下：

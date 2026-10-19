@@ -13,6 +13,11 @@ base_install="${LADDS_BASE_INSTALL:-}"
 profile_install="${LADDS_SINGLE_LEG_INSTALL:-$(cd -- "$script_dir/.." && pwd -P)/install}"
 world_argument="${LADDS_SINGLE_LEG_WORLD:-ocean}"
 headless="${LADDS_SINGLE_LEG_HEADLESS:-true}"
+# 船型：otter 用本 profile 的联调动力学；wamv 用安装区 robots/wamv 下的船模与控制器配置（可做矢量平移靠离泊）。
+robot="${LADDS_ROBOT:-otter}"
+# 出生船位：空则用世界默认的 (23, -10)；给出 "纬度,经度[,艏向]" 时按 LaDDS 桥的坐标原点换成地图坐标，
+# 艏向为真北顺时针度、缺省 90。联调第一步是离泊时，填离泊报文的 berthCenter 和 berthHeading。
+start_pose="${LADDS_START_POSE:-}"
 # 默认主入口同时启动三个业务模块；分容器联调时由包装脚本改为只启动仿真支撑。
 sim_launch="${LADDS_SIM_LAUNCH:-main.launch.py}"
 launch_arguments=()
@@ -33,10 +38,17 @@ Options:
   --world NAME|FILE   Installed sim_env world name or readable .world file
                       (default: $world_argument)
   --headless BOOL     true or false (default: $headless)
+  --robot NAME        otter or wamv (default: $robot); start the LaDDS bridge
+                      with the same --robot
+  --start-pose LAT,LON[,HEADING]
+                      Spawn the vessel at this WGS84 position, converted with
+                      the LaDDS bridge origin; HEADING is degrees clockwise
+                      from true north (default 90). Default: map (23, -10)
   -h, --help          Show this help
 
 Build the workspace install with: bash scripts/build_ladds_route.bash
 Environment defaults, used only when the caller has not set them:
+  LADDS_ROBOT=otter
   ROS_DOMAIN_ID=42
   ROS_LOCALHOST_ONLY=1
   GAZEBO_MASTER_URI=http://127.0.0.1:11347
@@ -52,6 +64,8 @@ while [[ $# -gt 0 ]]; do
         --install) [[ $# -ge 2 ]] || fail '--install requires DIR'; profile_install="$2"; shift 2 ;;
         --world) [[ $# -ge 2 ]] || fail '--world requires NAME or FILE'; world_argument="$2"; shift 2 ;;
         --headless) [[ $# -ge 2 ]] || fail '--headless requires true or false'; headless="$2"; shift 2 ;;
+        --robot) [[ $# -ge 2 ]] || fail '--robot requires otter or wamv'; robot="$2"; shift 2 ;;
+        --start-pose) [[ $# -ge 2 ]] || fail '--start-pose requires LAT,LON[,HEADING]'; start_pose="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         --) shift; launch_arguments=("$@"); break ;;
         *) fail "unknown option: $1 (put ros2 launch arguments after --)" ;;
@@ -59,6 +73,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$headless" == true || "$headless" == false ]] || fail '--headless must be true or false'
+[[ "$robot" == otter || "$robot" == wamv ]] || fail '--robot must be otter or wamv'
 [[ "$sim_launch" == main.launch.py || "$sim_launch" == simulation_support.launch.py ]] \
     || fail 'LADDS_SIM_LAUNCH must be main.launch.py or simulation_support.launch.py'
 [[ -r /opt/ros/humble/setup.bash ]] || fail 'ROS Humble setup is unavailable'
@@ -73,7 +88,8 @@ if [[ -z "$base_install" ]]; then
     fi
 fi
 [[ -r "$base_install/setup.bash" ]] || fail "base install has no setup.bash: $base_install"
-[[ -r "$profile_dir/ladds_single_leg_dynamics.yaml" ]] || fail 'single-leg dynamics profile is missing'
+[[ "$robot" != otter || -r "$profile_dir/ladds_single_leg_dynamics.yaml" ]] \
+    || fail 'single-leg dynamics profile is missing'
 [[ -r "$profile_dir/ladds_single_leg_world.py" ]] || fail 'single-leg world copier is missing'
 for executable in python3 realpath mktemp; do
     command -v "$executable" >/dev/null || fail "$executable is unavailable"
@@ -83,8 +99,8 @@ done
 # same validated configuration and the original vessel pose is preserved.
 for argument in "${launch_arguments[@]}"; do
     case "$argument" in
-        world:=*|headless:=*|dynamics_config:=*|controller_config:=*|trajectory_config:=*|planner_config:=*|robot_x:=*|robot_y:=*|robot_z:=*|robot_yaw:=*)
-            fail "launch argument is owned by this profile: $argument" ;;
+        world:=*|headless:=*|robot_type:=*|dynamics_config:=*|controller_config:=*|trajectory_config:=*|planner_config:=*|robot_x:=*|robot_y:=*|robot_z:=*|robot_yaw:=*)
+            fail "launch argument is owned by this profile: $argument (use --robot to select the vessel)" ;;
     esac
 done
 
@@ -129,32 +145,71 @@ world_for_launch="${runtime_world%.world}"
 GAZEBO_MASTER_URI="$requested_gazebo_master_uri"
 export ROS_DOMAIN_ID ROS_LOCALHOST_ONLY GAZEBO_MASTER_URI
 
-controller_config="$navigation_share/config/robots/otter/controller_params_otter.yaml"
+controller_config="$navigation_share/config/robots/$robot/controller_params_$robot.yaml"
+if [[ "$robot" == otter ]]; then
+    dynamics_config="$profile_dir/ladds_single_leg_dynamics.yaml"
+else
+    dynamics_config="$navigation_share/config/robots/$robot/dynamics_$robot.yaml"
+fi
 trajectory_config="$navigation_share/config/trajectory_planner/trajectory_planner_params.yaml"
 planner_config="$navigation_share/config/path_planner/common_planner_params.yaml"
-for config in "$controller_config" "$trajectory_config" "$planner_config"; do
+for config in "$dynamics_config" "$controller_config" "$trajectory_config" "$planner_config"; do
     [[ -r "$config" ]] || fail "navigation config is unreadable: $config"
 done
+
+pose_arguments=()
+if [[ -n "$start_pose" ]]; then
+    # 与桥解 0411、0211、0212 用同一个原点（安装区 route.yaml），上位机看到的船位就是给出的经纬度。
+    bridge_params="$(ros2 pkg prefix --share usv_ladds_bridge)/config/route.yaml" \
+        || fail 'usv_ladds_bridge is absent from the selected installs'
+    pose="$(python3 - "$bridge_params" "$start_pose" <<'PY'
+import math
+import sys
+
+import yaml
+from common.geodesy import GeoReference
+
+params = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["usv_ladds_route"]["ros__parameters"]
+parts = [float(value) for value in sys.argv[2].split(",")]
+if len(parts) not in (2, 3) or not all(math.isfinite(value) for value in parts):
+    raise SystemExit("--start-pose needs LAT,LON[,HEADING] as finite numbers")
+heading = parts[2] if len(parts) == 3 else 90.0
+x, y, _ = GeoReference(params["origin_latitude"], params["origin_longitude"], 0.0).to_local(parts[0], parts[1])
+print(f"{x:.3f} {y:.3f} {math.radians(90.0 - heading):.6f} {heading:g}")
+PY
+)" || fail "cannot convert --start-pose $start_pose"
+    read -r start_x start_y start_yaw start_heading <<< "$pose"
+    pose_arguments=("robot_x:=$start_x" "robot_y:=$start_y" "robot_yaw:=$start_yaw")
+fi
 
 printf 'Single-leg simulation profile:\n'
 printf '  base install: %s\n  overlay: %s\n  source world: %s\n' \
     "$base_install" "$profile_install" "$source_world"
 printf '  runtime world: %s\n  ROS domain: %s\n  Gazebo master: %s\n' \
     "$runtime_world" "$ROS_DOMAIN_ID" "$GAZEBO_MASTER_URI"
-printf '  launch: sim_env %s\n' "$sim_launch"
-printf '  speed profile: waypoint speed comes from the 0211 message; dynamics.velocity_max=10.29 m/s (20 kn)\n'
-printf '  localization: /otter/odom_gt -> usv_ladds_tx 0411 -> usv_ladds_rx /otter/odom (navigation needs the adapter running)\n'
-printf '  0141 obstacles: usv_ladds_rx /otter/ladds/obstacle_grid -> costmap ladds_obstacle_layer\n'
+printf '  launch: sim_env %s\n  vessel: %s\n' "$sim_launch" "$robot"
+if [[ -n "$start_pose" ]]; then
+    printf '  start pose: %s -> map (%s, %s), heading %s deg\n' "$start_pose" "$start_x" "$start_y" "$start_heading"
+fi
+if [[ "$robot" == otter ]]; then
+    printf '  speed profile: waypoint speed comes from the 0211 message; dynamics.velocity_max=10.29 m/s (20 kn)\n'
+else
+    printf '  dynamics: %s\n' "$dynamics_config"
+fi
+printf '  localization: /%s/odom_gt -> usv_ladds_tx 0411 -> usv_ladds_rx /%s/odom (navigation needs the adapter running)\n' \
+    "$robot" "$robot"
+printf '  0141 obstacles: usv_ladds_rx /%s/ladds/obstacle_grid -> costmap ladds_obstacle_layer\n' "$robot"
 
 # Ground truth goes to odom_gt so usv_ladds_tx/radar can encode 0411/0141 and
-# usv_ladds_rx is the only /otter/odom publisher; a later launch argument wins.
+# usv_ladds_rx is the only /<robot>/odom publisher; a later launch argument wins.
 # ladds_obstacles only matters where main.launch.py includes perception.
 ros2 launch sim_env "$sim_launch" \
-    "world:=$world_for_launch" "headless:=$headless" \
-    "dynamics_config:=$profile_dir/ladds_single_leg_dynamics.yaml" \
+    "world:=$world_for_launch" "headless:=$headless" "robot_type:=$robot" \
+    "dynamics_config:=$dynamics_config" \
     "controller_config:=$controller_config" \
     "trajectory_config:=$trajectory_config" \
     "planner_config:=$planner_config" \
     "localization_odom_topic:=odom_gt" \
     "ladds_obstacles:=true" \
+    "${pose_arguments[@]}" \
     "${launch_arguments[@]}"
