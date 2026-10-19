@@ -83,6 +83,17 @@ def test_gate_uses_the_planner_threshold_and_unknown_policy():
         assert (abs(gate[1]) > 0.) == slides
 
 
+# 验证：交点虽然可通行，但在一块被墙围住、从起点到不了的水域里时，改选朝外边上能到达的点。
+def test_unreachable_pocket_is_not_chosen_as_gate():
+    data = np.zeros((100, 100), np.uint8)
+    data[0:cell(0., 15.)[0] + 1, cell(30., 0.)[1]:cell(32., 0.)[1] + 1] = 254   # 竖墙 x 30..32，y -50..15
+    data[cell(0., 13.)[0]:cell(0., 15.)[0] + 1, cell(30., 0.)[1]:] = 254         # 横墙 y 13..15，x 30..50
+    gate, _ = planning_gate(((0., 0.), (1000., 0.)), grid(data), margin=10.)
+    assert gate[0] == pytest.approx(40.) and gate[1] > 15.
+    data[cell(0., 13.)[0]:, cell(30., 0.)[1]:cell(32., 0.)[1] + 1] = 254          # 竖墙封到顶：整条朝外边都到不了
+    assert planning_gate(((0., 0.), (1000., 0.)), grid(data), margin=10.) is None
+
+
 def test_polyline_guide_exits_at_its_first_outside_vertex():
     gate, index = planning_gate(((0., 0.), (20., 0.), (20., 1000.)), grid(), margin=10.)
     np.testing.assert_allclose(gate, (20., 40., math.pi/2), atol=1e-9)

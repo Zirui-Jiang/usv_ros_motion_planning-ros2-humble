@@ -8,9 +8,15 @@ as open water: the grid search ends at a gate on the window boundary and the
 route continues along a guide polyline. Only the part inside the window can be
 validated; the executable trajectory is still checked on the latest map.
 """
+from collections import deque
 import math
 
 import numpy as np
+
+try:  # 连通区域标记用 scipy（C 实现）；没有时退回纯 Python 广度优先搜索，结果相同、慢一些。
+    from scipy.ndimage import label as _label
+except ImportError:  # pragma: no cover - depends on the host
+    _label = None
 
 
 # 地图快照按 margin 内缩后的范围；内缩至少一格、至多短边的四分之一，小地图上窗口不为空。
@@ -74,17 +80,55 @@ def _facing_sides(bounds, beyond, spacing):
     return np.vstack(sides)
 
 
-# 引导线第一次离开窗口处的出口点：交点可通行就用交点，否则取朝外边上离交点最近的可通行点。
+# 从起点出发在细格上能到达的可通行格（八邻域，与 A* 的阻塞规则一致）。起点常落在膨胀软代价带里，
+# 以起点附近 seed 格以内的可通行格作种子，相当于 A* 起点按严格下降规则离开膨胀带。
+def reachable_cells(grid, start, threshold=254., unknown_is_obstacle=True, seed=4):
+    """Boolean (height, width) mask of free cells connected to ``start``."""
+    costs = np.asarray(grid.data)
+    free = costs < threshold
+    if unknown_is_obstacle:
+        free &= costs != 255
+    else:
+        free |= costs == 255
+    cell = grid.world_to_map(float(start[0]), float(start[1]))
+    if cell is None:
+        return np.zeros_like(free)
+    x, y = cell
+    y0, y1 = max(0, y - seed), min(grid.height, y + seed + 1)
+    x0, x1 = max(0, x - seed), min(grid.width, x + seed + 1)
+    seeds = np.zeros_like(free)
+    seeds[y0:y1, x0:x1] = free[y0:y1, x0:x1]
+    if not seeds.any():
+        return seeds
+    if _label is not None:
+        labels, _ = _label(free, structure=np.ones((3, 3), dtype=int))
+        return np.isin(labels, np.unique(labels[seeds]))
+    reached = seeds.copy()
+    queue = deque(zip(*np.nonzero(seeds)))
+    while queue:
+        i, j = queue.popleft()
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                a, b = i + di, j + dj
+                if 0 <= a < grid.height and 0 <= b < grid.width and free[a, b] and not reached[a, b]:
+                    reached[a, b] = True
+                    queue.append((a, b))
+    return reached
+
+
+# 引导线第一次离开窗口处的出口点：交点从起点可到达就用交点，否则取朝外边上离交点最近、且可到达的可通行点。
 def planning_gate(guide, grid, *, margin, threshold=254., unknown_is_obstacle=True):
     """Return ``(gate, index)`` where ``guide`` first leaves the window, or ``None``.
 
     ``gate`` is ``(x, y, yaw)`` facing ``guide[index]``, the first guide vertex
     outside the window. A gate is free by the planner's goal rule
-    (``GridSnapshot.is_blocked`` with the same threshold and unknown policy).
-    A blocked crossing slides along the window sides whose outward half-plane
-    contains that vertex, so the continuation leaves the window at once.
-    ``None`` means the start is outside the window, the guide never leaves it,
-    or those sides have no free sample at map resolution.
+    (``GridSnapshot.is_blocked`` with the same threshold and unknown policy)
+    and reachable from ``guide[0]`` inside the snapshot (``reachable_cells``);
+    a free point in a separate pocket of water would only make the fine search
+    fail. A blocked or unreachable crossing slides along the window sides whose
+    outward half-plane contains that vertex, so the continuation leaves the
+    window at once. ``None`` means the start is outside the window, the guide
+    never leaves it, or those sides have no free reachable sample.
     """
     # 引导点可以是位姿或带航速的航点，只取前两项坐标。
     points = np.array([np.asarray(point, dtype=float)[:2] for point in guide])
@@ -98,9 +142,12 @@ def planning_gate(guide, grid, *, margin, threshold=254., unknown_is_obstacle=Tr
         return None
     start, beyond = points[index-1], points[index]
     crossing = start+_exit_fraction(bounds, start, beyond)*(beyond-start)
+    reachable = reachable_cells(grid, points[0], threshold, unknown_is_obstacle)
 
     def free(point):
-        return not grid.is_blocked(float(point[0]), float(point[1]), threshold, unknown_is_obstacle)
+        cell = grid.world_to_map(float(point[0]), float(point[1]))
+        return (cell is not None and reachable[cell[1], cell[0]]
+                and not grid.is_blocked(float(point[0]), float(point[1]), threshold, unknown_is_obstacle))
 
     if free(crossing):
         best = crossing
