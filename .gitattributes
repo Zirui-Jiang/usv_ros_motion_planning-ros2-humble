@@ -8,3 +8,5 @@ src/core/perception_module/usv_perception/scripts/* text eol=lf
 src/sim_env/scripts/* text eol=lf
 # 测试夹具按原始字节校验 SHA-256，Windows 检出时不能做换行转换。
 **/test/fixtures/** -text
+# 已知地图的 PGM 是二进制栅格；全是可通行格时不含 0 字节，可能被误判为文本而改坏换行。
+*.pgm binary

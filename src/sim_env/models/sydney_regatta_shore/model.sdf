@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sydney Regatta Centre 岸线：显示和碰撞都用原模型的岸线碰撞网格（含 0.001 节点缩放，单位换算后为米）。
+     原 VRX 世界把整个模型放在 z = 0.2，世界文件沿用这个高度。 -->
+<sdf version="1.6">
+  <model name="sydney_regatta_shore">
+    <pose>0 0 0 0 0 0</pose>
+    <static>true</static>
+    <link name="link">
+      <!-- 没有贴图，界面里显示为灰色岸体；只用于算法测试，不追求外观。 -->
+      <visual name="visual">
+        <geometry>
+          <mesh>
+            <uri>model://sim_env/models/sydney_regatta_shore/meshes/sydney_regatta_shore.dae</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <ambient>0.45 0.42 0.35 1</ambient>
+          <diffuse>0.55 0.52 0.42 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+      <!-- 激光扫描与船体接触都基于这份网格；地图 config/charts/sydney_regatta 由同一份网格生成。 -->
+      <collision name="collision">
+        <geometry>
+          <mesh>
+            <uri>model://sim_env/models/sydney_regatta_shore/meshes/sydney_regatta_shore.dae</uri>
+          </mesh>
+        </geometry>
+      </collision>
+    </link>
+  </model>
+</sdf>
