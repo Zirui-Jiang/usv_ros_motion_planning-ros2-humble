@@ -161,6 +161,30 @@ def planning_gate(guide, grid, *, margin, threshold=254., unknown_is_obstacle=Tr
     return np.array([best[0], best[1], yaw]), index
 
 
+# 在路线第一次离开窗口处切开：返回（窗口内前缀，以截断点开头的窗口外剩余部分）。
+def split_at_window(path, grid, *, margin):
+    """Split ``path`` where it first leaves the window into ``(prefix, rest)``.
+
+    ``prefix`` ends with the cut point and ``rest`` starts with it. A path that
+    stays on the grid returns ``(path, empty)``, so goals inside the map keep
+    their full validation. ``None`` means the path starts outside the window
+    and has no checkable prefix.
+    """
+    points = np.asarray(path, dtype=float)
+    if points.ndim != 2 or not len(points) or points.shape[1] != 3 or not np.isfinite(points).all():
+        raise ValueError('path must contain finite (x, y, yaw) rows')
+    if not any(is_beyond(grid, point) for point in points):
+        return points, np.empty((0, 3))
+    bounds = window_bounds(grid, margin)
+    if not _inside(bounds, points[0]):
+        return None
+    index = next(i for i in range(1, len(points)) if not _inside(bounds, points[i]))
+    start, end = points[index-1], points[index]
+    cut = start+_exit_fraction(bounds, start[:2], end[:2])*(end-start)
+    cut[2] = math.atan2(end[1]-start[1], end[0]-start[0])
+    return np.vstack((points[:index], cut)), np.vstack((cut, points[index:]))
+
+
 # 只复核路线在窗口内的部分：整条都在地图内则原样返回，否则截到第一次离开窗口处。
 def window_prefix(path, grid, *, margin):
     """Cut ``path`` where it first leaves the window, for collision validation.
@@ -171,16 +195,5 @@ def window_prefix(path, grid, *, margin):
     reject a first route vertex outside the window: the cut would then fall on
     a backward stub and leave the forward route unchecked.
     """
-    points = np.asarray(path, dtype=float)
-    if points.ndim != 2 or not len(points) or points.shape[1] != 3 or not np.isfinite(points).all():
-        raise ValueError('path must contain finite (x, y, yaw) rows')
-    if not any(is_beyond(grid, point) for point in points):
-        return points
-    bounds = window_bounds(grid, margin)
-    if not _inside(bounds, points[0]):
-        return None
-    index = next(i for i in range(1, len(points)) if not _inside(bounds, points[i]))
-    start, end = points[index-1], points[index]
-    cut = start+_exit_fraction(bounds, start[:2], end[:2])*(end-start)
-    cut[2] = math.atan2(end[1]-start[1], end[0]-start[0])
-    return np.vstack((points[:index], cut))
+    split = split_at_window(path, grid, margin=margin)
+    return None if split is None else split[0]

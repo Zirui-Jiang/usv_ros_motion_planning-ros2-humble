@@ -24,6 +24,7 @@ DEFAULTS = {
     "navigation.planning_timeout": 1.0, "navigation.max_expansions": 200000,
     # 共享 common_planner_params.yaml 中决策专用的参数，任务模块只接受、不使用。
     "navigation.planning_window_margin": 10.0,
+    "navigation.chart_topic": "", "navigation.guide_resolution": 5.0, "navigation.guide_clearance": 5.0,
     "navigation.costmap_topic": "costmap_raw",
     "navigation.footprint_length": 2.2, "navigation.footprint_width": 1.2,
     "mission.geo.enabled": False, "mission.geo.latitude": 0.0,
@@ -180,7 +181,8 @@ def validate_parameters(values):
         if isinstance(default, bool):
             valid = type(value) is bool
         elif isinstance(default, str):
-            valid = isinstance(value, str) and bool(value)
+            # 已知地图话题可以留空（关闭）；其余字符串参数不能为空。
+            valid = isinstance(value, str) and (bool(value) or key == "navigation.chart_topic")
         elif isinstance(default, int):
             valid = type(value) is int and value > 0
         elif isinstance(default, float):

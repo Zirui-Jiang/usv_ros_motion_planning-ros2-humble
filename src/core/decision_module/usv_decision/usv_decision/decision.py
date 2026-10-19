@@ -11,7 +11,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.task import Future
 from geometry_msgs.msg import Pose, PoseStamped
-from nav_msgs.msg import Path
+from nav_msgs.msg import OccupancyGrid, Path
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import TransformException
@@ -23,11 +23,12 @@ from usv_navigation_interfaces.msg import NavigationReference, ControlReport
 from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth
 from usv_navigation.configuration import DEFAULTS, HOT_PARAMETERS, C, T, validate_update
 from trajectory_planner.trajectory import restart_trajectory_clock
+from .guide import build_guide_grid
 from .runtime import LatestPlanWorker, PlanningRequest
 from .route_progress import RouteProgress
 from usv_navigation.state_rules import fresh
 from usv_navigation.protocol import set_message_trajectory, route_window, PEER_TIMEOUT
-from usv_navigation.ros_support import NavigationInputs
+from usv_navigation.ros_support import NavigationInputs, seconds, yaw
 from usv_navigation.node_runner import run_node
 
 
@@ -114,6 +115,14 @@ class DecisionNode(NavigationInputs):
         self.profile_pub.publish(String(data=self.costmap_profile))
         self.create_subscription(PoseStamped, 'goal', self._on_goal, 1)
         self.create_subscription(ControlReport, 'navigation/control_report', self._on_control_report, 10)
+        # 已知地图（远距离规划第二阶段）：订阅不可通行栅格，降采样成粗格图随规划请求下发；话题留空则不订阅，
+        # 窗口外仍按第一阶段走直线。
+        self.guide_grid = None
+        if self.config['navigation.chart_topic']:
+            self.create_subscription(
+                OccupancyGrid, self.config['navigation.chart_topic'], self._on_chart,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                           durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.service_group = ReentrantCallbackGroup()
         self.create_service(NavigateTo, 'navigation/navigate_to', self._navigate,
                             callback_group=self.service_group)
@@ -126,6 +135,31 @@ class DecisionNode(NavigationInputs):
         self.create_service(Trigger, 'export_parameters', self._export)
         self.create_timer(1. / self.config['navigation.planning_frequency'], self._planning)
         self.create_timer(1. / self.config[C + 'control_frequency'], self._tick, clock=self.steady_clock)
+
+    # 收到已知地图后建粗格图：坐标系须与导航地图一致、原点不旋转；膨胀距离为船体半对角线加安全距离。
+    def _on_chart(self, message):
+        try:
+            info = message.info
+            if message.header.frame_id != self.frame:
+                raise ValueError('chart frame mismatch')
+            if abs(yaw(info.origin.orientation)) > 1e-8:
+                raise ValueError('rotated chart origins are unsupported')
+            data = np.asarray(message.data, dtype=np.int8).reshape(info.height, info.width)
+            half_diagonal = .5 * math.hypot(self.config['navigation.footprint_length'],
+                                            self.config['navigation.footprint_width'])
+            self.guide_grid = build_guide_grid(
+                data, info.resolution, info.origin.position.x, info.origin.position.y,
+                guide_resolution=self.config['navigation.guide_resolution'],
+                clearance=half_diagonal + self.config['navigation.guide_clearance'],
+                threshold=254. * self.config['obstacle_factor'], frame_id=self.frame,
+                stamp=seconds(message.header.stamp))
+            self.counters['chart_updates'] += 1
+            self.get_logger().info(
+                f'Known map {info.width}x{info.height} at {info.resolution:g} m -> guide grid '
+                f'{self.guide_grid.width}x{self.guide_grid.height} at {self.guide_grid.resolution:g} m')
+        except (ValueError, TypeError) as error:
+            self.counters['invalid_chart'] += 1
+            self.reason = str(error)
 
     # PID 热参数随参考同步；LOS 热参数另增规划版本并使旧轨迹失效，但不更换任务号。
     def _apply_parameters(self):
@@ -657,7 +691,8 @@ class DecisionNode(NavigationInputs):
                                                self.route.copy(), dict(self.config),
                                                self.desired_speed_mps,
                                                self.route_progress.remaining if self.route_progress else (),
-                                               self.route_progress.radius if self.route_progress else 1.5))
+                                               self.route_progress.radius if self.route_progress else 1.5,
+                                               guide_grid=self.guide_grid))
         except Exception as error:
             self.trajectory = None
             self.mode, self.reason = 'PLANNING_ERROR', str(error)

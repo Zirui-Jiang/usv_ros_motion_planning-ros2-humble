@@ -15,6 +15,14 @@ navigation:
   # 再直线接到真实目标。规划窗口是地图快照往里缩本项距离（米）的范围，出口点离地图边缘至少这么远；
   # 实际内缩不小于一格、不大于地图短边的四分之一。设计见 docs/long-range-planning.md。
   planning_window_margin: 10.0
+  # 已知地图（第二阶段）：话题上是不可通行栅格（nav_msgs/OccupancyGrid，100 不可通行），留空则不订阅、
+  # 窗口外仍走直线。设为 chart/obstacle_grid 时订阅本船命名空间下的地图。
+  # 决策把它按最大值降采样成 guide_resolution（米）一格的粗格图，离不可通行区保持
+  # “船体半对角线 + guide_clearance（米）”，在上面用 A* 求窗口外的引导线。
+  # 粗格不能比最窄航道粗太多：航道宽至少约 2×(半对角线 + guide_clearance) + 3×guide_resolution。
+  chart_topic: ""
+  guide_resolution: 5.0
+  guide_clearance: 5.0
   costmap_topic: costmap_raw
 
 path_planner:

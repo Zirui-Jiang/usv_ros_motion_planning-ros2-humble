@@ -38,6 +38,10 @@ DEFAULTS = {
     "navigation.planning_timeout": 1.0, "navigation.max_expansions": 500000,
     # 地图外目标的出口点距代价地图边缘的内缩距离，米；实际取值不小于一格、不大于地图短边的四分之一。
     "navigation.planning_window_margin": 10.0,
+    # 已知地图话题（远距离规划第二阶段，nav_msgs/OccupancyGrid）；留空不订阅，窗口外按第一阶段走直线。
+    "navigation.chart_topic": "",
+    # 由已知地图降采样出的粗格大小，米；粗格图上离不可通行区保持船体半对角线加本项的距离，米。
+    "navigation.guide_resolution": 5.0, "navigation.guide_clearance": 5.0,
     "navigation.costmap_topic": "costmap_raw",
     "navigation.footprint_length": 2.2, "navigation.footprint_width": 1.2,
     # 离泊下发时允许船位偏离泊位点的最大距离，米；超过则拒绝，避免从别处按泊位的平移路线走。
@@ -156,6 +160,8 @@ HOT_PARAMETERS = frozenset(
     ("k_p_speed", "k_i_speed", "k_d_speed", "k_p_course", "k_i_course", "k_d_course")
 ) | frozenset(T + "los." + k for k in
               ("lookahead_distance", "switch_dist", "kp_yaw", "yaw_rate_max"))
+# 可以留空的字符串参数：空串表示关闭该功能。其余字符串参数（话题名、算法名等）都不能为空。
+OPTIONAL_STRINGS = frozenset({"navigation.chart_topic"})
 
 
 # 合并显式参数时若同名值不一致立即报错，避免后载入配置悄悄覆盖前者。
@@ -217,7 +223,7 @@ def validate_parameters(values):
         if isinstance(default, bool):
             valid = type(value) is bool
         elif isinstance(default, str):
-            valid = isinstance(value, str) and bool(value)
+            valid = isinstance(value, str) and (bool(value) or key in OPTIONAL_STRINGS)
         elif isinstance(default, int):
             valid = type(value) is int and value > 0
         elif isinstance(default, float):
