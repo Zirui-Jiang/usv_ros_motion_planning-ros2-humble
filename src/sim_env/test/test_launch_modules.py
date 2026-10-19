@@ -317,6 +317,25 @@ def _record_xacro_commands(monkeypatch):
 
 
 # 船型切换仿真船模、默认的船模/控制器/代价地图 YAML，并把命名空间默认值改成同名的 wamv；决策与航控仍得到同一份参数。
+# 验证：主入口给了已知地图时，感知启动地图节点、chart 层排最前，决策与航控参数快照一致且都带上地图话题；默认不订阅。
+def test_chart_map_reaches_perception_and_decision(monkeypatch):
+    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
+    chart = PACKAGE / "config/charts/sydney_regatta.yaml"
+    context, actions = _launch_graph(monkeypatch, "main.launch.py", {
+        "headless": "true", "world": "sydney_regatta", "chart_map": str(chart)})
+    nodes = _nodes(context, actions)
+    decision = _parameters(context, nodes[("usv_decision", "decision_node")])
+    assert decision == _parameters(context, nodes[("usv_control", "control_node")])
+    assert decision["navigation.chart_topic"] == "chart/obstacle_grid"
+    assert _parameters(context, nodes[("usv_perception", "perception_chart_node")])["map_file"] == str(chart)
+    costmap = _parameters(context, nodes[("usv_perception", "costmap_support_node")])
+    assert list(costmap["plugins"])[0] == "chart_layer"
+    default_context, default_actions = _launch_graph(monkeypatch, "main.launch.py", {"headless": "true"})
+    default_nodes = _nodes(default_context, default_actions)
+    assert _parameters(default_context, default_nodes[("usv_decision", "decision_node")])["navigation.chart_topic"] == ""
+    assert ("usv_perception", "perception_chart_node") not in default_nodes
+
+
 def test_robot_type_selects_wamv_model_namespace_and_default_configuration(monkeypatch):
     monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     commands = _record_xacro_commands(monkeypatch)

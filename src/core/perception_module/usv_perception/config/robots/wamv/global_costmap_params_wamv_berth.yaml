@@ -72,6 +72,17 @@ costmap:
     # The bridge publishes transient-local, so a restarted costmap gets the latest grid.
     map_subscribe_transient_local: true
     subscribe_to_updates: false
+  # 已知地图层（远距离规划第二阶段）：感知的地图节点把地图文件发布成锁存的不可通行栅格。
+  # 不在 plugins 清单里；只有 launch 参数 chart_map 非空时才插到清单最前面。
+  # 不能与 0141 层同时用：滚动窗口下静态层直接覆盖下层，use_maximum 不生效（2026-10-19 实测），
+  # 两层叠加时后一层会用自己范围内的空闲格擦掉前一层的障碍，launch 因此拒绝同时打开。
+  # map_topic 由 launch 按命名空间改写为 /<命名空间>/chart/obstacle_grid。
+  chart_layer:
+    plugin: "nav2_costmap_2d::StaticLayer"
+    enabled: true
+    map_topic: /wamv/chart/obstacle_grid
+    map_subscribe_transient_local: true
+    subscribe_to_updates: false
 
   # sensor management parameters
   obstacle_layer:

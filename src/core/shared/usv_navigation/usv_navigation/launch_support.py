@@ -18,8 +18,10 @@ ALGORITHM_CONFIGS = (
 )
 NAVIGATION_ARGUMENT_NAMES = (
     "robot_type", "robot_namespace", "use_sim_time", "planner_name", "controller_name",
-    "trajectory_name", *[name for name, _ in ALGORITHM_CONFIGS],
+    "trajectory_name", "chart_map", *[name for name, _ in ALGORITHM_CONFIGS],
 )
+# chart_map 非空时感知发布已知地图的话题（相对本船命名空间），决策据此订阅（远距离规划第二阶段）。
+CHART_TOPIC = "chart/obstacle_grid"
 
 
 # 指定用户场景配置文件的环境变量；设置后只读这一个文件。
@@ -124,6 +126,9 @@ def navigation_arguments():
                               description="Override project controller; empty preserves YAML (default pid)"),
         DeclareLaunchArgument("trajectory_name", default_value="", choices=["", "los"],
                               description="Override project trajectory planner; empty preserves YAML (default los)"),
+        DeclareLaunchArgument("chart_map", default_value="",
+                              description="Known map (map_server YAML) for long-range guide planning; "
+                                          "empty disables it and keeps straight guides beyond the costmap"),
     ]
     for name, relative in ALGORITHM_CONFIGS:
         arguments.append(DeclareLaunchArgument(
@@ -177,6 +182,10 @@ def navigation_settings(context):
     ):
         if _value(context, argument):
             navigation[parameter] = _value(context, argument)
+    # 给了已知地图时决策订阅感知发布的地图话题；项目 YAML 已写明话题时以 YAML 为准。
+    if _value(context, "chart_map").strip() and not navigation.get("navigation.chart_topic"):
+        navigation["navigation.chart_topic"] = CHART_TOPIC
+        logs.append(LogInfo(msg=f"[usv_navigation] chart_map given: decision subscribes {CHART_TOPIC}"))
     navigation["dynamics.ns"] = namespace
     navigation = resolve_parameters(navigation)
     return NavigationSettings(namespace, use_sim_time, navigation, logs)

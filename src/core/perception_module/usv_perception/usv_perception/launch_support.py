@@ -105,6 +105,28 @@ def _launch_setup(context):
         # A static layer overwrites the cells it covers, so it must precede the LiDAR layer.
         costmap["plugins"] = ["ladds_obstacle_layer", *plugins]
         logs.append(LogInfo(msg=f"[usv_perception] 0141 obstacle layer: {grid_topic}"))
+    # 已知地图（远距离规划第二阶段）：地图节点发布锁存的不可通行栅格，chart 层插到清单最前面。
+    # 滚动窗口下静态层直接覆盖下层（use_maximum 不生效，2026-10-19 实测），与 0141 层叠加会互相擦掉，故不允许同时打开。
+    chart_nodes = []
+    chart_map = _value(context, "chart_map").strip()
+    if chart_map:
+        if _value(context, "ladds_obstacles").lower() == "true":
+            raise ValueError("chart_map cannot be combined with ladds_obstacles: in a rolling costmap the later "
+                             "static layer overwrites the earlier one with its free cells")
+        chart_map = os.path.abspath(os.path.expanduser(chart_map))
+        if not os.path.isfile(chart_map):
+            raise ValueError(f"chart_map is not a readable file: {chart_map}")
+        layer = costmap.get("chart_layer")
+        if not isinstance(layer, dict) or not str(layer.get("plugin", "")).endswith("StaticLayer"):
+            raise ValueError("chart_map requires a StaticLayer section named chart_layer")
+        chart_topic = "/" + namespace + "/chart/obstacle_grid"
+        layer.update(enabled=True, map_topic=chart_topic)
+        costmap["plugins"] = ["chart_layer", *costmap["plugins"]]
+        logs.append(LogInfo(msg=f"[usv_perception] known map: {chart_map} -> {chart_topic}"))
+        chart_nodes.append(Node(
+            package="usv_perception", executable="perception_chart_node", name="chart",
+            prefix=[sys.executable], namespace=namespace, output="screen",
+            parameters=[{"map_file": chart_map, "use_sim_time": use_sim_time}]))
     logs.append(LogInfo(msg="[usv_perception] berth costmap profile: " + (
         f"{berth_path} (resolution {berth_profile[0]:g} m, window {berth_profile[1]:g} m)"
         if berth_profile is not None else "none, the costmap keeps its startup resolution")))
@@ -128,6 +150,7 @@ def _launch_setup(context):
              prefix=[sys.executable], namespace=namespace, output="screen",
              parameters=[{"watched_topics": ["odom", "costmap_raw", "map"], "use_sim_time": use_sim_time,
                           "costmap_node": "costmap", **profiles}]),
+        *chart_nodes,
     ]
 
 
@@ -151,6 +174,9 @@ def launch_description():
         DeclareLaunchArgument("robot_y", default_value="-10.0"),
         DeclareLaunchArgument("ladds_obstacles", default_value="false", choices=["true", "false"],
                               description="Prepend the LaDDS 0141 obstacle grid as a static costmap layer"),
+        DeclareLaunchArgument("chart_map", default_value="",
+                              description="Known map (map_server YAML) published by the chart node and "
+                                          "prepended as the chart_layer; empty disables both"),
         DeclareLaunchArgument("mapping_config", default_value=os.path.join(share, "config", "costmap", "mapping.yaml"),
                               description="Project mapping YAML path (not a ros2 param dump)"),
         DeclareLaunchArgument("costmap_config", default_value=[

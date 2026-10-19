@@ -238,6 +238,34 @@ def test_ladds_obstacles_requires_the_static_layer_section(monkeypatch, tmp_path
         _launch_graph(monkeypatch, {"costmap_config": str(path), "ladds_obstacles": "true"})
 
 
+# 验证：给了已知地图时启动地图节点，chart 层排在清单最前，话题随命名空间改写；默认两者都没有。
+def test_chart_map_starts_the_chart_node_and_prepends_the_chart_layer(monkeypatch, tmp_path):
+    chart = tmp_path / "chart.yaml"
+    chart.write_text("image: chart.pgm\nresolution: 1.0\norigin: [0.0, 0.0, 0.0]\n")
+    context, actions = _launch_graph(monkeypatch, {"chart_map": str(chart), "robot_namespace": "boat_two"})
+    nodes = _nodes(context, actions)
+    costmap = _parameters(context, nodes[("usv_perception", "costmap_support_node")])
+    assert list(costmap["plugins"]) == ["chart_layer", "obstacle_layer", "inflation_layer"]
+    assert costmap["chart_layer.plugin"] == "nav2_costmap_2d::StaticLayer"
+    assert costmap["chart_layer.map_topic"] == "/boat_two/chart/obstacle_grid"
+    assert costmap["chart_layer.map_subscribe_transient_local"] is True
+    chart_node = nodes[("usv_perception", "perception_chart_node")]
+    assert _value(context, chart_node._Node__node_namespace) == "boat_two"
+    assert _parameters(context, chart_node)["map_file"] == str(chart)
+    default_context, default_actions = _launch_graph(monkeypatch)
+    assert ("usv_perception", "perception_chart_node") not in _nodes(default_context, default_actions)
+
+
+# 验证：已知地图文件不存在时启动前报错；与 0141 层同时打开时报错（滚动窗口下两个静态层会互相覆盖）。
+def test_chart_map_must_exist_and_excludes_the_0141_layer(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="chart_map"):
+        _launch_graph(monkeypatch, {"chart_map": str(tmp_path / "missing.yaml")})
+    chart = tmp_path / "chart.yaml"
+    chart.write_text("image: chart.pgm\nresolution: 1.0\norigin: [0.0, 0.0, 0.0]\n")
+    with pytest.raises(ValueError, match="ladds_obstacles"):
+        _launch_graph(monkeypatch, {"chart_map": str(chart), "ladds_obstacles": "true"})
+
+
 # 验证：重复 YAML 键和 ROS 参数导出快照被拒绝作为工程配置。
 @pytest.mark.parametrize("argument,text", [
     ("mapping_config", "width: 8\nwidth: 16\n"),

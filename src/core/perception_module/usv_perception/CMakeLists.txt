@@ -19,6 +19,7 @@ ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
   scripts/perception_mapping_node
   scripts/perception_monitor
+  scripts/perception_chart_node
   scripts/usv_tf_expander.py
   DESTINATION lib/${PROJECT_NAME})
 
