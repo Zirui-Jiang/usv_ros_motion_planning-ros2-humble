@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+**回复语言：必须用中文（简体）。** 对话回复、中途进度说明、提问、总结、提交信息和文档一律用中文，长时间的技术工作中也不能切换成英文；即使工具输出、日志或代码是英文也一样。代码标识符、命令、路径、报错原文保持原样。
+
 ROS 2 Humble + Gazebo Classic 11 的 Otter 无人艇导航仿真：感知定位 → 决策规划（全局搜索 + LOS 轨迹）→ 航行控制（PID/LQR/ADRC）。导航算法为 Python/NumPy；Gazebo/RViz 插件、仿真定位与 Nav2 costmap 支撑为 C++。项目文档、源码注释均为中文。术语表见 `CONTEXT.md`，接口与话题全表见 `docs/distributed-navigation/README.md`。
 
 ## 运行环境
