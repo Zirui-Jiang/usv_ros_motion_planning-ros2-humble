@@ -28,14 +28,14 @@ def test_wamv_project_yaml_resolves_with_azimuth_thrusters():
     values = project_parameters("wamv")
     model = USVModel.from_mapping(section(values, "dynamics."))
     assert (model.name, model.type) == ("wamv", "Azimuth")
-    # 横向力归一化基准 200 N；回转轴在转动中心后 2.374 m，用于补偿横向力带出的转艏力矩。
-    assert (model.max_force, model.max_lateral_force, model.thruster_x) == (250.0, 200.0, -2.374)
+    # 单桨 2000 N、横向力归一化基准 1600 N（为 20 节由 250 / 200 同比放大）；回转轴在转动中心后 2.374 m，用于补偿横向力带出的转艏力矩。
+    assert (model.max_force, model.max_lateral_force, model.thruster_x) == (2000.0, 1600.0, -2.374)
     # 附加质量显式为零，不沿用 Otter 默认值。
     assert (model.x_dot_u, model.y_dot_v, model.n_dot_r) == (0.0, 0.0, 0.0)
     assert (values["navigation.footprint_length"], values["navigation.footprint_width"]) == (5.7, 2.5)
     lateral = LateralThrust(model, section(values, LATERAL))
-    assert lateral.enabled and lateral.max_force == 200.0
-    # 两台桨的转速上限覆盖 250 N；横向力由推力输出口按全回转方式分给两台桨。
+    assert lateral.enabled and lateral.max_force == 1600.0
+    # 两台桨的转速上限覆盖 2000 N；横向力由推力输出口按全回转方式分给两台桨。
     output = ThrusterOutput(model, section(values, C + "thrust_allocator."))
     assert output.azimuth and output.has_lateral
 
@@ -108,11 +108,11 @@ def test_translation_controller_parameters_resolve_per_vessel():
 
 @pytest.mark.parametrize("overrides, message", [
     # 横向力限幅超过船模的横向力基准。
-    ({TRANSLATION + "lateral_force_max": 250.0}, "stay within"),
-    # 三个限幅合起来超过单台全回转桨的最大推力。
-    ({TRANSLATION + "force_max": 200.0, TRANSLATION + "force_min": -200.0,
+    ({TRANSLATION + "lateral_force_max": 1700.0}, "stay within"),
+    # 三个限幅合起来超过单台全回转桨的最大推力：0.5×3800 + 0.5×(150 + 2.374×100)/1.027 ≈ 2089 > 2000。
+    ({TRANSLATION + "force_max": 3800.0, TRANSLATION + "force_min": -3800.0,
       TRANSLATION + "command_limit": 1.0}, "one azimuth thruster"),
-    ({TRANSLATION + "translate_speed": 3.0}, "velocity_max"),
+    ({TRANSLATION + "translate_speed": 11.0}, "velocity_max"),
     ({TRANSLATION + "position_tolerance": 0.0}, "must be positive"),
     ({"navigation.translation_start_tolerance": 0.0}, "must be positive"),
 ])

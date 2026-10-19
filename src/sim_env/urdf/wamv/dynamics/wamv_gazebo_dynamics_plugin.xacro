@@ -13,11 +13,13 @@
         <yDotV>0.0</yDotV>
         <nDotR>0.0</nDotR>
         <!-- Linear and quadratic drag -->
-        <!-- 阻尼取官方 VRX 最新版的数值（osrf/vrx main 分支 wamv_gazebo_dynamics_plugin.xacro，新 Gazebo 的 SimpleHydrodynamics 插件）。
+        <!-- 阻尼取官方 VRX 最新版的数值（osrf/vrx main 分支 wamv_gazebo_dynamics_plugin.xacro，新 Gazebo 的 SimpleHydrodynamics 插件），
+             只有纵向两项为跑 20 节联调改过：VRX 为 xU 100、xUU 150，满推 500 牛只到约 3 节；现改为纯线性 xU 250、xUU 0，
+             在 1 米/秒处阻力仍为 250 牛，低于它略大、高于它小得多（理由见 dynamics_wamv.yaml）。
              原 VRX Classic 版为 xU 51.3、xUU 72.4、yV 40、yVV 0、kP 50、mQ 50、nR 400、nRR 0，没有 kPP、mQQ。
              纵向、横向、转艏六项须与 dynamics_wamv.yaml 的 x_u、x_u_u、y_v、y_v_v、n_r、n_r_r 一致（那里带负号）。 -->
-        <xU>100.0</xU>
-        <xUU>150.0</xUU>
+        <xU>250.0</xU>
+        <xUU>0.0</xUU>
         <yV>100.0</yV>
         <yVV>100.0</yVV>
         <zW>500.0</zW>

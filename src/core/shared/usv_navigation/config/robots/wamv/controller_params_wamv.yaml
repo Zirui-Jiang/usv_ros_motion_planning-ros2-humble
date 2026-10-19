@@ -1,23 +1,26 @@
 # WAM-V 普通导航控制参数：结构与 Otter 相同，另加 0924 横向控制器段；横向力由两台全回转桨偏转桨角合成。
 # ADRC 与值守的增益是针对官方 VRX 最新版水动力阻尼（见 dynamics_wamv.yaml）在无界面仿真里调出来的，不是实船标定值；PID、LQR 没有在这套阻尼下重新验证。
+# 之后为跑 20 节联调把纵向阻尼改成纯线性、单桨推力放大到 2000 N（见 dynamics_wamv.yaml），增益未改，按归一化命令写的量已同比缩放。
 controller:
   controller_name: adrc
   # 历史拼写由 configuration.normalize_parameters 映射到 control_frequency，单位 Hz。
   control_frequncy: 10.0
 
   # 增益直接标定为归一化双桨命令，沿用原 WAM-V 工程的 PID 增益（与 Otter 相同）；原工程的横向 PID 由下方 lateral_controller 取代。
+  # 单桨推力由 250 牛放大到 2000 牛后，增益按 250/2000 缩小（原 2.0 / 0.5 / 2.0），输出的牛顿数与原来相同。
   pid_controller:
     goal_distance_tolerance: 1.5
     goal_speed_tolerance: 0.25
     lookahead_time: 2.6
-    k_p_speed: 2.0
-    k_i_speed: 0.5
+    k_p_speed: 0.25
+    k_i_speed: 0.0625
     k_d_speed: 0.0
-    k_p_course: 2.0
+    k_p_course: 0.25
     k_i_course: 0.0
     k_d_course: 0.0
 
   # LQR 离散时间和求解超时单位秒；权重沿用 Otter，尚未针对 WAM-V 调整。
+  # R 惩罚归一化输入：单桨推力放大 8 倍后 R 放大 64 倍（原 [20, 20]），解出的牛顿意义增益不变。
   lqr_controller:
     goal_distance_tolerance: 1.0
     goal_speed_tolerance: 0.25
@@ -28,7 +31,7 @@ controller:
     solve_timeout: 0.08
     # Q 依次惩罚 x、y、psi、u、v、r 误差，R 对应左右两路输入。
     Q_matrix_diag: [1, 1, 100, 10, 10, 10]
-    R_matrix_diag: [20, 20]
+    R_matrix_diag: [1280, 1280]
 
   adrc_controller:
     goal_distance_tolerance: 1.5
@@ -37,17 +40,19 @@ controller:
     command_limit: 1.0
     sample_time: 0.1
     max_sample_gap: 0.5
-    # 航速环输出纵向力（牛顿）。1 m/s 巡航的稳态阻力约 250 N，由积分项提供；限幅取两台艉推合力 500 N。
+    # 航速环输出纵向力（牛顿）。1 m/s 巡航的稳态阻力约 250 N，由积分项提供。
     # 沿用 VRX Classic 阻尼（同航速阻力 124 N）时的 80 / 40，积分攒得慢，10 米航段最高只到 0.89 m/s；加大后为 0.97 m/s。
+    # 力和积分限幅原为两台艉推合力 500 N；为 20 节（阻力约 2572 N）放大到两桨满推 4000 N，增益未改。
     k_p_speed: 200.0
     k_i_speed: 150.0
-    force_min: -500.0
-    force_max: 500.0
-    speed_integral_min: -500.0
-    speed_integral_max: 500.0
+    force_min: -4000.0
+    force_max: 4000.0
+    speed_integral_min: -4000.0
+    speed_integral_max: 4000.0
     # 艏向环输出转艏力矩（牛·米）。转艏阻尼为 800 + 800|r|：沿用 VRX Classic 阻尼时的 300 / 400、限幅 300，
-    # 最多只转到 0.29 弧度/秒，三航点航路的转角冲出 3.1 米。限幅取 500，接近两台艉推纯差动能给出的最大力矩
+    # 最多只转到 0.29 弧度/秒，三航点航路的转角冲出 3.1 米。限幅取 500，当时接近两台 250 N 艉推纯差动能给出的最大力矩
     # （2 × 250 × 1.027 ≈ 513）；船体自身阻尼已经够大，微分增益减半。调整后同一转角冲出 1.4–1.6 米。
+    # 单桨放大到 2000 N 后差动上限远高于此，限幅和增益仍保持这组调好的值。
     k_p_heading: 600.0
     k_d_heading: 200.0
     k_i_heading: 1.0
@@ -97,8 +102,9 @@ controller:
     acceleration_gain: 0.0
     filter_window_length: 10
     filter_history_length: 50
-    command_limit: 0.4
-    command_slew_rate: 0.6
+    # 命令限幅和变化率是归一化量：原为 0.4、0.6（单桨 250 N 时即 100 N、150 N/秒），单桨放大到 2000 N 后按 250/2000 缩小，牛顿数不变。
+    command_limit: 0.05
+    command_slew_rate: 0.075
 
   # 0924 推力分配器把纵向力、横向力和转艏力矩换算成两台全回转桨的桨角与转速（东湖 0054）：
   # 侧推命令为零时桨角恒为 0（mode 0），非零时偏转桨角（mode 1）。
@@ -106,11 +112,11 @@ controller:
     water_density: 1000.0
     propeller_diameter: 0.259
     thrust_coefficient: 0.5
-    # 转速上下限须覆盖 dynamics.max_force：250 N 对应 632.46 rpm，取 ±633；低于 max_force 时启动报错。
-    left_rpm_min: -633.0
-    left_rpm_max: 633.0
-    right_rpm_min: -633.0
-    right_rpm_max: 633.0
+    # 转速上下限须覆盖 dynamics.max_force：2000 N 对应 1788.85 rpm，取 ±1789（原 250 N 时为 ±633）；低于 max_force 时启动报错。
+    left_rpm_min: -1789.0
+    left_rpm_max: 1789.0
+    right_rpm_min: -1789.0
+    right_rpm_max: 1789.0
     # 全回转桨偏离船艏方向的最大桨角，弧度（0.785 = 45°）。横向力需要更大桨角时只减小横向力，前进和转艏照给。
     # 须不大于仿真推力插件的桨角限位（wamv_gazebo_thruster_config.xacro 的 maxAngle，π/2）。
     max_deflection: 0.785
@@ -153,8 +159,10 @@ controller:
     # 纵向位置偏差换算成期望航速的比例（1/秒）及其上限（米/秒）：0.24 × k_p_speed 250 相当于 60 牛/米，与横向环的比例增益一致。
     position_speed_gain: 0.24
     max_correction_speed: 0.3
-    command_limit: 0.6
-    command_slew_rate: 0.6
+    # 命令限幅和变化率是归一化量，变化率同时作用于纵向和侧推命令：原为 0.6、0.6（单桨 250 N、侧推基准 200 N），
+    # 两个基准同比放大 8 倍后按 250/2000 缩小，纵向 150 N/秒、侧推 120 N/秒的变化率不变。
+    command_limit: 0.075
+    command_slew_rate: 0.075
     # 起步前先原地转到目标艏向：误差和转艏角速度连续 align_time 秒都在门限内才开始平移。
     align_tolerance_deg: 3.0
     align_yaw_rate: 0.02
@@ -170,8 +178,8 @@ controller:
     max_sample_gap: 0.5
     # 平移折线（含入口点接上折线的一段）的最大长度，米。
     max_path_length: 30.0
-    # 纵向航速环，增益同值守。力限幅收到 ±100 牛：与下面的力矩、横向力限幅合起来，单台桨合力不超过 250 牛
-    # （0.5×100 + 0.5×(150 + 2.374×100)/1.027 = 238.6），推力分配不必再整体缩小。
+    # 纵向航速环，增益同值守。力限幅收到 ±100 牛：与下面的力矩、横向力限幅合起来，单台桨合力 238.6 牛
+    # （0.5×100 + 0.5×(150 + 2.374×100)/1.027），当时按单桨 250 牛定的，推力分配不必再整体缩小；单桨放大到 2000 牛后余量更大。
     k_p_speed: 250.0
     k_i_speed: 7.0
     force_min: -100.0

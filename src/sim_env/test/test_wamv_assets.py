@@ -60,8 +60,8 @@ def test_hydrodynamic_damping_matches_navigation_model():
         assert float(plugin.findtext(element)) == -dynamics[key], (element, key)
     for element, key in (("xDotU", "x_dot_u"), ("yDotV", "y_dot_v"), ("nDotR", "n_dot_r")):
         assert float(plugin.findtext(element)) == dynamics[key] == 0.0
-    # 数值取官方 VRX 最新版（osrf/vrx main 分支）；垂荡、横摇、纵摇阻尼只在仿真侧。
-    assert [dynamics[key] for _, key in pairs] == [-100.0, -150.0, -100.0, -100.0, -800.0, -800.0]
+    # 数值取官方 VRX 最新版（osrf/vrx main 分支），纵向两项为跑 20 节改成纯线性 250；垂荡、横摇、纵摇阻尼只在仿真侧。
+    assert [dynamics[key] for _, key in pairs] == [-250.0, 0.0, -100.0, -100.0, -800.0, -800.0]
     assert [float(plugin.findtext(element)) for element in ("zW", "kP", "kPP", "mQ", "mQQ")] == [500.0, 300.0, 600.0, 900.0, 900.0]
 
 

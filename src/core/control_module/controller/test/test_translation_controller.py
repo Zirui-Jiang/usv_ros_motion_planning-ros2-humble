@@ -71,18 +71,18 @@ def test_wamv_yaml_reuses_tuned_gains_inside_the_single_thruster_envelope():
     ({"settle_time": 0.}, "must be positive"),
     ({"command_limit": 1.5}, "command_limit"),
     ({"approach_speed": .5}, "approach_speed <= translate_speed"),
-    ({"translate_speed": 2.}, "approach_speed <= translate_speed"),
+    ({"translate_speed": 11.}, "approach_speed <= translate_speed"),
     ({"slow_distance": 40.}, "slow_distance"),
     ({"heading_tolerance_deg": 200.}, "180 degrees"),
     # 内环配置由交付类校验。
     ({"k_p_speed": -1.}, "nonnegative"),
     ({"moment_min": 10.}, "moment_min"),
     # 横向力限幅不得超过船模的横向力基准。
-    ({"lateral_force_max": 250.}, "stay within"),
-    # 三个限幅合起来超过单桨最大推力。
-    ({"force_max": 200., "force_min": -200., "command_limit": 1.}, "one azimuth thruster"),
-    # 左右桨命令会被 allocate_force 缩小。
-    ({"command_limit": .3}, "exceed command_limit"),
+    ({"lateral_force_max": 1700.}, "stay within"),
+    # 三个限幅合起来超过单桨最大推力（2000 N）。
+    ({"force_max": 3800., "force_min": -3800., "command_limit": 1.}, "one azimuth thruster"),
+    # 左右桨命令会被 allocate_force 缩小：(100 + 150/1.027)/(2×2000) ≈ 0.062。
+    ({"command_limit": .05}, "exceed command_limit"),
 ])
 def test_invalid_configuration_is_rejected(overrides, message):
     with pytest.raises(ValueError, match=message):

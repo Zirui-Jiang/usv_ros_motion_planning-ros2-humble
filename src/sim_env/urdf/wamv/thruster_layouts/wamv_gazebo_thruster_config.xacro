@@ -16,10 +16,11 @@
       <!-- mappingType   0: linear 1: GLF 2: square -->
       <!-- 原 WAM-V 配置为 1（GLF，正反向不对称且非线性）；导航侧按 推力 = 命令 × max_force 建模，故改用线性映射。 -->
       <!-- maxForceFwd/Rev 须与 dynamics_wamv.yaml 的 max_force 一致；T 布局的独立侧推器还须等于 max_lateral_force。 -->
+      <!-- 原为 250 牛（满推约 3 节）；为跑 20 节联调放大到 2000 牛，不是实船推进器的数值，见 dynamics_wamv.yaml。 -->
       <mappingType>0</mappingType>
       <maxCmd>1.0</maxCmd>
-      <maxForceFwd>250.0</maxForceFwd>
-      <maxForceRev>-250.0</maxForceRev>
+      <maxForceFwd>2000.0</maxForceFwd>
+      <maxForceRev>-2000.0</maxForceRev>
       <!-- 航控的桨角不超过 thrust_allocator.max_deflection（默认 ±π/4），在此限位之内。 -->
       <maxAngle>${pi/2}</maxAngle>
     </wamv_thruster>
