@@ -9,6 +9,7 @@ import pytest
 
 rclpy = pytest.importorskip('rclpy')
 from common.models import GridSnapshot, VesselState
+from trajectory_planner.trajectory import Trajectory
 from usv_decision.decision import DecisionNode, STABLE_MAP_COUNT
 from usv_navigation_interfaces.msg import ControlReport
 from usv_navigation_interfaces.srv import Berth, StopNavigation
@@ -85,9 +86,17 @@ def report(node, **kwargs):
                          task_id=node.task_id, reference_sequence=node.sequence, **kwargs)
 
 
+# 航渡段已经发出一条到泊前点的终段轨迹：单航点航路只认终段参考之后的到点回报。
+def terminal_reference(node):
+    node.trajectory = Trajectory([[0., 0., node.state.x, node.state.y, node.state.psi, 0., 0., 0.]],
+                                 node.now_seconds(), node.frame, APPROACH)
+    node._publish_reference()
+
+
 # 航渡段到达泊前点：航控回报任务完成。地图参数原样传给 place。
 def arrive(node, x=65.3, y=-1., psi=.4, **grid):
     place(node, x, y, psi, **grid)
+    terminal_reference(node)
     node._on_control_report(report(node, task_finished=True, state='GOAL_REACHED'))
 
 
@@ -133,15 +142,17 @@ def test_request_without_frame_is_rejected(decision):
     assert decision.goal is None
 
 
-# 靠泊受理：先按普通单目标导航去泊前点；重复请求幂等，同号不同参数拒绝，已有任务时新请求报 BUSY。
-def test_berth_starts_as_ordinary_navigation_to_the_approach_point(decision):
+# 靠泊受理：先按单航点航路去泊前点；重复请求幂等，同号不同参数拒绝，已有任务时新请求报 BUSY。
+def test_berth_starts_as_a_single_waypoint_route_to_the_approach_point(decision):
     accepted = send(decision, request(decision))
     assert accepted.accepted and accepted.reason == 'ACCEPTED' and accepted.task_id == decision.task_id
     assert decision.motion_mode == 'NAVIGATE'
     assert decision.goal == (65., -.75, 0.) and decision.desired_speed_mps == .8
+    assert decision.route_progress.points == ((65., -.75, 0., .8),)
     assert (decision.berth_task.operation, decision.berth_task.phase) == ('BERTH', 'APPROACH')
+    # 还没有终段轨迹时参考按途经处理，航控不会据此判到点。
     reference = decision.references[-1]
-    assert reference.active and reference.motion_mode == 'NAVIGATE' and not reference.pass_through
+    assert reference.active and reference.motion_mode == 'NAVIGATE' and reference.pass_through
     assert not reference.guard_on_arrival and list(reference.route_x) == []
     snapshot = (decision.task_id, decision.version)
     assert send(decision, request(decision)).reason == 'IDEMPOTENT'
@@ -155,6 +166,28 @@ def test_berth_starts_as_ordinary_navigation_to_the_approach_point(decision):
         operation='BERTH', phase='APPROACH', berth=[65., 8.25, 0.], approach=[65., -.75])
     # 还不知道船位时不切代价地图。
     assert decision.statuses[-1]['costmap_profile'] == 'route'
+    assert (decision.statuses[-1]['waypoint_count'], decision.statuses[-1]['passed_waypoints']) == (1, 0)
+
+
+# 航渡段的规划请求带上泊前点这一个航点和航渡航速，走 0211 航路的规划（plan_route_navigation）。
+def test_approach_planning_uses_the_route_planner(decision):
+    offered = []
+    decision.worker.offer = offered.append
+    place(decision, 40., -5.)
+    assert send(decision, request(decision)).accepted
+    assert offered and offered[-1].waypoints == ((65., -.75, 0., .8),)
+    assert offered[-1].goal == (65., -.75, 0.) and offered[-1].desired_speed_mps == .8
+
+
+# 航渡段只认终段参考之后的到点回报：还没发出终段轨迹时的完成回报不交接平移。
+def test_approach_finish_requires_a_terminal_reference(decision):
+    send(decision, request(decision))
+    place(decision, 65.3, -1., .4)
+    decision._on_control_report(report(decision, task_finished=True, state='GOAL_REACHED'))
+    assert decision.berth_task.phase == 'APPROACH' and decision.motion_mode == 'NAVIGATE'
+    terminal_reference(decision)
+    decision._on_control_report(report(decision, task_finished=True, state='GOAL_REACHED'))
+    assert decision.berth_task.phase == 'TRANSLATE'
 
 
 # 到达泊前点且细代价地图已就位：先换一个内部任务号发一条零推力等待的参考（PREPARE），检查通过后再换号进入平移；
@@ -182,6 +215,8 @@ def test_arrival_at_the_approach_point_hands_over_to_translation(decision):
     assert status['state'] != 'GOAL_REACHED' and status['motion_mode'] == 'TRANSLATE'
     assert (status['task_id'], status['current_task_id']) == (accepted.task_id, decision.task_id)
     assert status['berth']['phase'] == 'TRANSLATE' and status['costmap_profile'] == 'berth'
+    # 航渡段的单航点航路已走完。
+    assert (status['waypoint_count'], status['passed_waypoints']) == (1, 1)
     # 平移靠续租：定时重发也递增序号。
     sequence = decision.sequence
     decision._publish_reference(changed=False)
@@ -321,6 +356,7 @@ def test_stale_inputs_wait_in_prepare_until_the_timeout(decision, case, message)
         decision.state = VesselState(65.3, -1., .4, stamp=decision.now_seconds() - 5., frame_id=decision.frame)
     else:
         decision.grid = None
+    terminal_reference(decision)
     decision._on_control_report(report(decision, task_finished=True, state='GOAL_REACHED'))
     assert decision.berth_task.phase == 'PREPARE' and decision.goal == BERTH
     expire_prepare(decision)

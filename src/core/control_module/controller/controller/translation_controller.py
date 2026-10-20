@@ -305,6 +305,12 @@ class TranslationController:
             desired_surge = surge_reference + _clip(cfg["position_speed_gain"] * surge_error,
                                                     cfg["max_correction_speed"])
             surge = self.speed_loop.compute(heading, state.psi, desired_surge, state.u, step)
+            # 纵向同横向：船体阻尼和参考点加减速所需的力由前馈补上，速度环只管剩下的偏差。没有前馈时积分要攒出
+            # 几十牛去顶阻尼，参考点停在终点后这股积分把船推过头，再靠退积分慢慢挪回来（斜向离泊实测要停稳约 70 秒）。
+            surge -= self.model.x_u * surge_reference + self.model.x_u_u * abs(surge_reference) * surge_reference
+            surge += ((self.model.mass + self.model.x_dot_u) * self._acceleration
+                      * (c * direction[0] + s * direction[1]))
+            surge = min(max(surge, cfg["force_min"]), cfg["force_max"])
             yaw = self.heading_loop.compute(heading, state.psi, desired_surge, state.u, step,
                                             measurement_stamp=stamp)
             # 横向环对移动参考点做比例加微分；船体阻尼和参考点加减速所需的力由前馈补上，不靠位置偏差去顶，

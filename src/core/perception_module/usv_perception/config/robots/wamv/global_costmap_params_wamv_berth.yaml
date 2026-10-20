@@ -1,6 +1,6 @@
 # WAM-V 靠离泊用的细代价地图：除 resolution、width、height 外与 global_costmap_params_wamv.yaml 完全相同
 # （由 sim_env/test/test_ocean_berth.py 核对）。启动时用 costmap_config:=<本文件的绝对路径> 指定。
-# 默认配置 5 米一格，宽 8 米的泊位槽整个被墙格盖住；这里取 0.1 米一格，滚动窗口缩到 100 米。
+# 默认配置 5 米一格，宽 8 米的泊位槽整个被墙格盖住；这里取 0.1 米一格，滚动窗口 200 米。
 # 独立感知启动入口读取 costmap 段并按船舶命名空间覆盖话题和坐标系；下面的 wamv 前缀对应该船型的默认命名空间。
 # Global costmap parameters for the WAM-V USV (ROS 2 / nav2_costmap_2d).
 # NOTE: the node loads these parameters directly on the `usv_simulation` node,
@@ -16,11 +16,12 @@ costmap:
   transform_tolerance: 0.5
   # 分辨率取 0.1 米：靠好时船边离靠船面 0.5 米，墙格最坏占到靠船面内侧一格；再扣掉航控逐拍筛查每侧 0.1 米余量、
   # 2 度艏向误差在船艏艉带出的 0.1 米和 0.1 米位置误差，0.2 米一格恰好碰上，0.1 米一格还剩约 0.1 米。
-  # 滚动窗口以艇为中心、边长 100 米（1000×1000 格）：下发靠泊时泊前点须在艇周围约 45 米以内，
-  # 否则目标落在地图外，规划每拍都报起点或终点越界。默认出生点 (23, -10) 到泊前点 (65, -0.75) 约 43 米。
+  # 滚动窗口以艇为中心、边长 200 米（2000×2000 格，地图消息约 4 MB/帧）。原为 100 米：2026-10-20 前端联调里，
+  # 泊前点航渡按 0212 的 berthSpeed 16 节生成 LOS 轨迹，转弯半径约 27 米，甩出半边 50 米的窗口（出图按不通处理），
+  # 决策沿用旧路线每拍报 NO_PATH、船停在泊前点 35 米外。
   resolution: 0.1
-  width: 100
-  height: 100
+  width: 200
+  height: 200
   origin_z: 0.0
   z_resolution: 1
   z_voxels: 2

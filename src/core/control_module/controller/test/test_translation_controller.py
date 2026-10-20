@@ -70,9 +70,10 @@ def test_wamv_yaml_reuses_tuned_gains_inside_the_single_thruster_envelope():
     ({"filter_window_length": 10.}, "must be an integer"),
     ({"settle_time": 0.}, "must be positive"),
     ({"command_limit": 1.5}, "command_limit"),
-    ({"approach_speed": .5}, "approach_speed <= translate_speed"),
+    ({"approach_speed": TRANSLATION["translate_speed"] + .1}, "approach_speed <= translate_speed"),
     ({"translate_speed": 11.}, "approach_speed <= translate_speed"),
-    ({"slow_distance": 40.}, "slow_distance"),
+    # 减速段不得长于平移折线上限；上限随船模 YAML 调整，按配置值取。
+    ({"slow_distance": TRANSLATION["max_path_length"] + 1.}, "slow_distance"),
     ({"heading_tolerance_deg": 200.}, "180 degrees"),
     # 内环配置由交付类校验。
     ({"k_p_speed": -1.}, "nonnegative"),
@@ -81,7 +82,7 @@ def test_wamv_yaml_reuses_tuned_gains_inside_the_single_thruster_envelope():
     ({"lateral_force_max": 1700.}, "stay within"),
     # 三个限幅合起来超过单桨最大推力（2000 N）。
     ({"force_max": 3800., "force_min": -3800., "command_limit": 1.}, "one azimuth thruster"),
-    # 左右桨命令会被 allocate_force 缩小：(100 + 150/1.027)/(2×2000) ≈ 0.062。
+    # 左右桨命令会被 allocate_force 缩小：(200 + 150/1.027)/(2×2000) ≈ 0.087。
     ({"command_limit": .05}, "exceed command_limit"),
 ])
 def test_invalid_configuration_is_rejected(overrides, message):
@@ -190,6 +191,20 @@ def test_closed_loop_unberthing_translates_out_to_the_departure_point():
     assert max(abs(state.x - 65.) for state in states) <= .1
     # 离泊一侧同样不冲过终点太多。
     assert min(state.y for state in states) >= APPROACH[1] - .05
+
+
+# 斜向长距离平移（纵向分量为主，2026-10-20 前端离泊的几何）：纵向有阻尼前馈，参考点停在终点后船不被积分推过头，
+# 很快停稳。没有前馈时船冲过终点约 0.5 米，再用一两牛的净推力挪回来，停稳阶段要约 70 秒。
+def test_long_diagonal_translation_stops_at_the_end_without_overshoot():
+    end = (36.42, 27.47)
+    states, _, phases, done = run((0., 0., 0., 0., 0., 0.), [end], 0., seconds=300.)
+    assert done
+    direction = (end[0] / math.hypot(*end), end[1] / math.hypot(*end))
+    beyond = max((state.x - end[0]) * direction[0] + (state.y - end[1]) * direction[1] for state in states)
+    assert beyond <= .1
+    assert phases.count("SETTLE") * .1 <= 10.
+    final = states[-1]
+    assert math.hypot(final.x - end[0], final.y - end[1]) <= .1
 
 
 # 目标艏向 π、当前 -3.0 弧度：转过 ±π 走短弧，不绕大圈。

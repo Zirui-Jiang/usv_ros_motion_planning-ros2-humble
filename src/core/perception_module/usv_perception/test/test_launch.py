@@ -95,7 +95,7 @@ def test_wamv_monitor_receives_route_and_berth_costmap_profiles(monkeypatch):
     nodes = _nodes(context, actions)
     monitor = _parameters(context, nodes[("usv_perception", "perception_monitor")])
     assert list(monitor["route_costmap"]) == [0.5, 400.0, 400.0]
-    assert list(monitor["berth_costmap"]) == [0.1, 100.0, 100.0]
+    assert list(monitor["berth_costmap"]) == [0.1, 200.0, 200.0]
     costmap = _parameters(context, nodes[("usv_perception", "costmap_support_node")])
     assert (costmap["resolution"], costmap["width"], costmap["height"]) == (0.5, 400, 400)
 

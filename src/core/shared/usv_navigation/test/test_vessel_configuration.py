@@ -96,7 +96,7 @@ def test_translation_controller_parameters_resolve_per_vessel():
     model = USVModel.from_mapping(section(wamv, "dynamics."))
     controller = TranslationController(model, section(wamv, TRANSLATION))
     assert controller.lateral is not None
-    assert (wamv[TRANSLATION + "translate_speed"], wamv[TRANSLATION + "approach_speed"]) == (0.3, 0.1)
+    assert (wamv[TRANSLATION + "translate_speed"], wamv[TRANSLATION + "approach_speed"]) == (0.5, 0.1)
     assert (wamv[TRANSLATION + "position_tolerance"], wamv[TRANSLATION + "heading_tolerance_deg"]) == (0.1, 2.0)
     assert wamv["navigation.translation_start_tolerance"] == 1.0
     otter = project_parameters("otter")
@@ -109,7 +109,7 @@ def test_translation_controller_parameters_resolve_per_vessel():
 @pytest.mark.parametrize("overrides, message", [
     # 横向力限幅超过船模的横向力基准。
     ({TRANSLATION + "lateral_force_max": 1700.0}, "stay within"),
-    # 三个限幅合起来超过单台全回转桨的最大推力：0.5×3800 + 0.5×(150 + 2.374×100)/1.027 ≈ 2089 > 2000。
+    # 三个限幅合起来超过单台全回转桨的最大推力：0.5×3800 + 0.5×(150 + 2.374×200)/1.027 ≈ 2204 > 2000。
     ({TRANSLATION + "force_max": 3800.0, TRANSLATION + "force_min": -3800.0,
       TRANSLATION + "command_limit": 1.0}, "one azimuth thruster"),
     ({TRANSLATION + "translate_speed": 11.0}, "velocity_max"),

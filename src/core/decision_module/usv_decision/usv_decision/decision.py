@@ -36,11 +36,14 @@ from usv_navigation.node_runner import run_node
 TRANSLATION_SWEEP_MARGIN = .1
 # 代价地图切到细格后，连续收到这么多张同一分辨率的地图才用它做平移前检查：刚重建的地图可能还没画上障碍。
 STABLE_MAP_COUNT = 3
+# 靠泊航渡段按单航点航路规划时用的航点半径，米（Berth 服务不带这一项）；与单航段联调配置一致。
+# 只有一个航点时它不决定到点，到点仍按航控的终点判定；它只影响轨迹在路径拐角处的限速。
+APPROACH_WAYPOINT_RADIUS = 1.5
 
 
 # 一次靠离泊任务：operation 为 BERTH 或 UNBERTH；berth 为泊位 (x, y, yaw)，approach 为泊前点/离泊点 (x, y)，
 # 都在本节点 map 坐标系下。靠泊的 yaw 是靠好时的艏向；离泊的 yaw 是到离泊点后要转到的艏向，平移本身保持船开始平移时的
-# 艏向 hold_yaw（船还靠在泊位里，不先转艏）。阶段依次为 APPROACH（只有靠泊有：普通导航去泊前点）、PREPARE（零推力等
+# 艏向 hold_yaw（船还靠在泊位里，不先转艏）。阶段依次为 APPROACH（只有靠泊有：按单航点航路去泊前点）、PREPARE（零推力等
 # 细代价地图并做平移前检查）、TRANSLATE（矢量平移）；离泊到点后还要转艏时 turning 置位，再经 PREPARE 进入 TURN（在离泊点原地转艏）。
 @dataclass
 class BerthTask:
@@ -373,7 +376,7 @@ class DecisionNode(NavigationInputs):
         response.accepted, response.reason, response.task_id = True, 'ACCEPTED', self.task_id
         return response
 
-    # 靠离泊入口：全部校验通过后才改任务。靠泊先按普通导航去泊前点，到点后再平移；离泊直接开始平移。
+    # 靠离泊入口：全部校验通过后才改任务。靠泊先按单航点航路去泊前点，到点后再平移；离泊直接开始平移。
     def _berth(self, request, response):
         """Validate a berthing or unberthing request before changing the active task."""
         response.planner_session, response.task_id = self.session, 0
@@ -439,8 +442,12 @@ class DecisionNode(NavigationInputs):
         self.berth_task = BerthTask(operation, berth, approach, 'APPROACH',
                                     hold_yaw=0. if berthing else self.state.psi)
         if berthing:
-            # 泊前点按普通单目标导航；theta 带上泊位艏向，只有 Hybrid A* 用它。
-            self.goal = (*approach, berth[2])
+            # 泊前点按单航点航路处理，与 0211 航路同一套规划（plan_route_navigation）：每次从当前船位重新搜索，
+            # 轨迹在拐角和终点按减速包络限速；只认终段参考之后的到点回报。theta 带上泊位艏向，只有 Hybrid A* 用它。
+            self.route_progress = RouteProgress([(*approach, berth[2], speed)], APPROACH_WAYPOINT_RADIUS,
+                                                max_speed=self.model.velocity_max, frame_id=self.frame)
+            self._snapshot_route_progress()
+            self.goal = self.route_progress.points[0][:3]
             self._update_costmap_profile()
             self._publish_reference()
             self._planning()
@@ -849,6 +856,8 @@ class DecisionNode(NavigationInputs):
         elif (message.task_finished and self.goal is not None and self.berth_task is not None
               and self.berth_task.phase == 'APPROACH'):
             # 靠泊航渡段到点：整项任务还没完成，等细代价地图就位后接着做矢量平移。
+            if self.route_progress is not None:
+                self.route_progress.finish()
             self._enter_prepare()
         elif message.task_finished and self.goal is not None and self._unberth_turn_pending():
             # 离泊平移到点，要转到的艏向与平移保持的艏向差得多：在离泊点原地转艏，转完停稳才算完成。
