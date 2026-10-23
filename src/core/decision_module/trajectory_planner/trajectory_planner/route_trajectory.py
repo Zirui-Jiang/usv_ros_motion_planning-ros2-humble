@@ -14,6 +14,28 @@ from .los_trajectory_planner import LosTrajectoryPlanner
 from .trajectory import Trajectory, TrajectoryResult
 
 
+# 刚走完的一步 start→end 上，从比例 after 起第一次落进以 point 为圆心、radius 为半径的圆的位置；没落进返回 None。
+def _disk_entry(start, end, point, radius, after=0.):
+    """Earliest fraction of the step ``start -> end`` inside the disk, not before ``after``.
+
+    One integration step covers 0.1 s of travel, which exceeds the 0.6 m
+    switching disk above 6 m/s. A check at step ends alone can jump over the
+    disk; pure pursuit then turns back to orbit the node it has just passed.
+    """
+    delta, offset = end-start, start-point
+    a = float(delta @ delta)
+    c = float(offset @ offset)-radius*radius
+    if a <= 1e-18:
+        return after if c <= 0. else None
+    b = 2.*float(offset @ delta)
+    discriminant = b*b-4.*a*c
+    if discriminant < 0.:
+        return None
+    root = math.sqrt(discriminant)
+    hit = max(after, (-b-root)/(2.*a))
+    return hit if hit <= min(1., (-b+root)/(2.*a))+1e-12 else None
+
+
 class RouteTrajectoryPlanner:
     def __init__(self, model, config=None, waypoint_radius=1.5, preview_time=2.6):
         self.model = model
@@ -80,6 +102,8 @@ class RouteTrajectoryPlanner:
             caps[i] = min(caps[i], limits[i+1])
         caps[-1] = 0.
         index, elapsed, travelled = 0, 0., 0.
+        # 上一步的起点；首步前与当前位置重合，退化为原来的点距离判断。
+        last = xy.copy()
         acceleration_holds = []
         for n in range(1, int(math.ceil(horizon/dt))+1):
             if time.perf_counter() >= deadline:
@@ -88,15 +112,26 @@ class RouteTrajectoryPlanner:
             previous_speed, rate = speed, 0.
             while elapsed < output_time-1e-12:
                 step = min(.1, output_time-elapsed)
-                distance = float(np.linalg.norm(nodes[index+1]-xy))
-                while index < len(limits)-1 and distance <= switch:
+                # 按刚走过的整段判断是否经过切换圆，连续经过的几个节点须按先后落进各自的圆。
+                fraction = 0.
+                while index < len(limits)-1:
+                    node = nodes[index+1]
+                    hit = _disk_entry(last, xy, node, switch, fraction)
+                    if hit is None:
+                        # 没进切换圆，但已越过节点（过节点、垂直于来向航段的线）且这一步在航点到达圆内：
+                        # 实际航点进度到这里已算经过，预测也接着去下一个节点，不再掉头绕回来。
+                        if (float((xy-node) @ delta[index]) < 0.
+                                or _disk_entry(last, xy, node, self.radius, fraction) is None):
+                            break
+                        hit = fraction
+                    fraction = hit
                     if limits[index+1] > limits[index]:
                         # The controller previews velocity as well as heading.
                         # Delay a predicted increase so it cannot accelerate
                         # the real boat to the next leg's speed before passage.
                         acceleration_holds.append((elapsed+self.preview, limits[index]))
                     index += 1
-                    distance = float(np.linalg.norm(nodes[index+1]-xy))
+                distance = float(np.linalg.norm(nodes[index+1]-xy))
                 desired_yaw = math.atan2(nodes[index+1, 1]-xy[1], nodes[index+1, 0]-xy[0])
                 error = wrap_angle(desired_yaw-yaw)
                 rate = float(np.clip(cfg['kp_yaw']*error, -cfg['yaw_rate_max'], cfg['yaw_rate_max']))
@@ -118,6 +153,7 @@ class RouteTrajectoryPlanner:
                     desired_speed, rate = 0., 0.
                 new_speed = float(np.clip(desired_speed, max(0., speed+self.model.acceleration_min*step), speed+accel*step))
                 motion = .5*(speed+new_speed)*step
+                last = xy.copy()
                 xy += motion*np.array([math.cos(yaw+.5*rate*step), math.sin(yaw+.5*rate*step)])
                 yaw = wrap_angle(yaw+rate*step)
                 speed = new_speed
