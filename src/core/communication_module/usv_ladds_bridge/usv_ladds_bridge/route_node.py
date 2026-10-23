@@ -1,4 +1,5 @@
-"""0211 航路适配节点：把完整 points 提交到 NavigateRoute；带泊位位姿的 0212 提交到靠离泊服务 Berth。"""
+"""0211 航路适配节点：把完整 points 提交到 NavigateRoute；带泊位位姿的 0212 提交到靠离泊服务 Berth；
+0254 完整航路按当前船位回 0255 当前航段。"""
 import json
 import math
 import time
@@ -19,6 +20,7 @@ from common.geodesy import GeoReference
 
 from .berth_task import parse_berth
 from .leg_state import LegBook
+from .route_locate import locate_vessel, make_segment_report, parse_full_route
 from .route_task import parse_route
 from .single_leg import make_completion, make_progress
 from .stop_task import StopExecution, parse_stop
@@ -29,6 +31,12 @@ NAVIGATION_STATUS_FRESHNESS = 2.5
 # 离泊点离船须在决策平移服务允许的 0.5～30 米内。
 VESSEL_POSE_FRESHNESS = 2.0
 UNBERTH_TRANSLATION_RANGE = (0.5, 30.0)
+# 0254 到达时没有新鲜船位就先挂起，这么多秒内等到新鲜船位再回 0255，超时放弃并告警。
+FULL_ROUTE_POSE_WAIT = 10.0
+# 船离匹配到的航线边超过这么多米仍回 0255，但告警：多半是船已远离航线，或 0254 不是本船的航线。
+FULL_ROUTE_OFF_ROUTE_WARNING = 100.0
+# 前进速度不低于该值（米/秒）时才用艏向区分往返航线的去程和返程；低速、倒车时艏向不代表航迹方向。
+FULL_ROUTE_HEADING_SPEED = 0.5
 
 
 # 0211 航路适配：把完整 points 提交到 NavigateRoute。
@@ -41,6 +49,8 @@ class RouteNode(Node):
                         progress_topic='/ladds/progress_tx',
                         stop_receive_topic='/ladds/stop_rx',
                         berth_receive_topic='/ladds/berth_rx',
+                        full_route_receive_topic='/ladds/full_route_rx',
+                        segment_topic='/ladds/segment_tx',
                         status_topic='/ladds/task_status', service_timeout=5.0,
                         waypoint_radius=1.5)
         values = {k: self.declare_parameter(
@@ -58,15 +68,22 @@ class RouteNode(Node):
         self.stop_client = self.create_client(StopNavigation, namespace + '/navigation/stop')
         self.tx = self.create_publisher(String, values['transmit_topic'], 10)
         self.progress_tx = self.create_publisher(String, values['progress_topic'], 10)
+        self.segment_tx = self.create_publisher(String, values['segment_topic'], 10)
         self.status_pub = self.create_publisher(String, values['status_topic'], 10)
         self.create_subscription(String, values['receive_topic'], self._receive, 10)
         self.create_subscription(String, values['stop_receive_topic'], self._receive_stop, 10)
         self.create_subscription(String, values['berth_receive_topic'], self._receive_berth, 10)
+        self.create_subscription(String, values['full_route_receive_topic'],
+                                 self._receive_full_route, 10)
+        # 还没回 0255 的 0254：(航路, 收到时刻)；新的 0254 替换旧的。
+        self.pending_full_route = None
         self.create_subscription(String, namespace + '/navigation_status', self._navigation, 10)
-        # 导航用的船位和艏向 (x, y, yaw)（LaDDS 联调时由 0411 解出）；只用于离泊：不带泊位中心时以船位为泊位，
-        # 不带 berthHeading 时离泊后的艏向取当前艏向（到点不转）。
+        # 导航用的船位和艏向 (x, y, yaw)（LaDDS 联调时由 0411 解出）；用于离泊（不带泊位中心时以船位为泊位，
+        # 不带 berthHeading 时离泊后的艏向取当前艏向，到点不转）和 0254 定位所在航段。
         self.vessel_pose = None
         self.vessel_pose_at = float('-inf')
+        # 船的前进速度（米/秒），0254 定位时判断艏向能否代表航迹方向。
+        self.vessel_speed = 0.
         self.create_subscription(Odometry, namespace + '/odom', self._odometry,
                                  QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.book = LegBook()
@@ -105,8 +122,9 @@ class RouteNode(Node):
             f'0211 route adapter: ENU origin {self.origin.latitude}, '
             f'{self.origin.longitude}; frame={self.frame}; speed unit=knots; '
             f'waypoint radius={self.waypoint_radius} m; '
-            'configure DDS receive=0211+0331+0212 and send=0052+0053; '
+            'configure DDS receive=0211+0331+0212+0254 and send=0052+0053+0255; '
             '0212 with berthCenterLat/Lon and berthHeading runs as vector berthing; '
+            '0254 is answered once with 0255 from the current pose and starts no navigation; '
             'each received 0211 or 0212 starts a new execution, so send once per execution')
 
     def _notice(self, state, reason='', record=None):
@@ -214,6 +232,46 @@ class RouteNode(Node):
         if all(map(math.isfinite, (pose.position.x, pose.position.y, yaw))):
             self.vessel_pose = (pose.position.x, pose.position.y, yaw)
             self.vessel_pose_at = time.monotonic()
+            speed = message.twist.twist.linear.x
+            self.vessel_speed = speed if math.isfinite(speed) else 0.
+
+    # 0254 完整航路只是查询，不启动也不打断导航；按当前船位算出所在航段与下一个航点后回一次 0255。
+    def _receive_full_route(self, message):
+        try:
+            route = parse_full_route(message.data, self.origin)
+        except (ValueError, TypeError) as error:
+            self._notice('INVALID_FULL_ROUTE', str(error))
+            self._warning(str(error))
+            return
+        self.pending_full_route = (route, time.monotonic())
+        self._answer_full_route()
+
+    # 有新鲜船位就回 0255；没有就由定时器继续等，超过 FULL_ROUTE_POSE_WAIT 秒放弃。每个 0254 最多回一次。
+    def _answer_full_route(self):
+        if self.pending_full_route is None:
+            return
+        route, received_at = self.pending_full_route
+        now = time.monotonic()
+        pose = self.vessel_pose
+        if pose is None or now - self.vessel_pose_at > VESSEL_POSE_FRESHNESS:
+            if now - received_at > FULL_ROUTE_POSE_WAIT:
+                self.pending_full_route = None
+                reason = (f'0254 travelId {route.travel_id}：{FULL_ROUTE_POSE_WAIT:g} 秒内'
+                          '没有新鲜船位，未回 0255')
+                self._notice('FULL_ROUTE_UNANSWERED', reason)
+                self._warning(reason)
+            return
+        self.pending_full_route = None
+        yaw = pose[2] if self.vessel_speed >= FULL_ROUTE_HEADING_SPEED else None
+        location = locate_vessel(route, pose[0], pose[1], self.waypoint_radius, yaw=yaw)
+        # 裸 JSON，发到 LaDDS 0255 前由 usv_ladds_tx 套 head/content。
+        self.segment_tx.publish(String(data=json.dumps(
+            make_segment_report(route, location), ensure_ascii=False)))
+        reason = (f'0254 travelId {route.travel_id}：下一个点是航段 {location.task_no} 的 '
+                  f'taskIndex {location.task_index}，船离航线 {location.distance:.1f} 米')
+        self._notice('SEGMENT_REPORTED', reason)
+        if location.distance > FULL_ROUTE_OFF_ROUTE_WARNING:
+            self._warning(f'{reason}，超过 {FULL_ROUTE_OFF_ROUTE_WARNING:g} 米，0255 可能不可靠')
 
     # 离泊：决策保持船的当前艏向平移到离泊点，再原地转到服务请求里的泊位艏向（在泊位里先转艏可能碰码头）。
     # 报文给了 berthHeading 就用它作离泊后的艏向；不给时填船的当前艏向，到点不转。不带泊位中心时以当前船位为泊位，
@@ -654,6 +712,7 @@ class RouteNode(Node):
         self._notice(record.state, record.reason, record)
 
     def _tick(self):
+        self._answer_full_route()
         if (self.stop_record is not None and not self.stop_record.accepted
                 and time.monotonic() - self.stop_submitted_at > self.service_timeout):
             self.stop_retry_at = 0.

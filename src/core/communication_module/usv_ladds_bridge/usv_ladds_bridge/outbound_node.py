@@ -1,4 +1,4 @@
-"""LaDDS 发布节点 usv_ladds_tx：把仿真 odom 编成 0411 发出、航控推力转发到 0054，并发布内部 JSON。"""
+"""LaDDS 发布节点 usv_ladds_tx：把仿真 odom 编成 0411 发出、航控推力转发到 0054、0255 航段回执补 head 发出，并发布内部 JSON。"""
 
 from __future__ import annotations
 
@@ -73,6 +73,8 @@ class LaDDSOutboundNode(Node):
         self.create_subscription(
             String, "/ladds/progress_tx", self._on_progress_tx, config.queue_depth
         )
+        if config.segment_send_topic:
+            self._setup_segment(config)
         if config.ownship_input_topic:
             self.create_subscription(
                 Odometry,
@@ -111,7 +113,23 @@ class LaDDSOutboundNode(Node):
             f"0141 from {config.obstacle_input_topic or 'disabled'}, "
             f"0051 module status from {config.heartbeat_input_topic}, "
             f"{config.progress_send_topic} route progress from /ladds/progress_tx, "
+            f"{config.segment_send_topic or 'no'} segment reply from /ladds/segment_tx, "
             f"{thrust})"
+        )
+
+    # 0255 回执主题启用时：订阅航路适配节点给出的裸 JSON，发送前补 head。
+    # 中继没登记该主题时只告警，不影响 0411/0054 等其它主题；收到 0254 时 0255 会发送失败。
+    def _setup_segment(self, config: BridgeConfig) -> None:
+        registered = getattr(self._client, "send_topics", None)
+        if registered is not None and config.segment_send_topic not in registered:
+            self.get_logger().error(
+                f"segment reply topic {config.segment_send_topic} is not registered by the relay "
+                f"(registered: {', '.join(registered) or '-'}); restart the relay with "
+                f"-SegmentSendTopic '{config.segment_send_topic}' or 0254 queries get no reply"
+            )
+        self._envelope_topics = self._envelope_topics | {config.segment_send_topic}
+        self.create_subscription(
+            String, "/ladds/segment_tx", self._on_segment_tx, config.queue_depth
         )
 
     # 推力主题启用时：核对中继已登记该主题，只保留最新一条航控命令，并启动 0.1 s 看门狗。
@@ -132,7 +150,7 @@ class LaDDSOutboundNode(Node):
                 f"(registered: {', '.join(registered) or '-'}); start the relay with "
                 f"-ThrustSendTopic '{config.thrust_send_topic}' or set thrust_send_topic to ''"
             )
-        self._envelope_topics = ENVELOPE_TOPICS | {config.thrust_send_topic}
+        self._envelope_topics = self._envelope_topics | {config.thrust_send_topic}
         self._thrust = ThrustForwarder(config.thrust_timeout_sec)
         # Keep only the newest command: after a stalled relay acknowledgement,
         # a backlog of old thrust must never be released late.
@@ -212,6 +230,14 @@ class LaDDSOutboundNode(Node):
             message.data.encode("utf-8"),
             source_topic="/ladds/progress_tx",
             transport_topic=self._config.progress_send_topic,
+        )
+
+    # 航路适配节点按 0254 算出的 0255 裸 JSON，同样补 head 后发到回执主题。
+    def _on_segment_tx(self, message: String) -> None:
+        self._send_payload(
+            message.data.encode("utf-8"),
+            source_topic="/ladds/segment_tx",
+            transport_topic=self._config.segment_send_topic,
         )
 
     def _on_ownship(self, message: Odometry) -> None:

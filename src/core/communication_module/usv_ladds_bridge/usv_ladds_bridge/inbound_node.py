@@ -1,4 +1,4 @@
-"""LaDDS 接收节点 usv_ladds_rx：订 0211/0331/0212 任务，0411 解成内部 odom，0141 画成障碍栅格。"""
+"""LaDDS 接收节点 usv_ladds_rx：订 0211/0331/0212 任务和 0254 完整航路，0411 解成内部 odom，0141 画成障碍栅格。"""
 
 from __future__ import annotations
 
@@ -100,6 +100,9 @@ class LaDDSInboundNode(Node):
         self._berth_rx_publisher = self.create_publisher(
             String, "/ladds/berth_rx", config.queue_depth
         )
+        self._full_route_rx_publisher = self.create_publisher(
+            String, "/ladds/full_route_rx", config.queue_depth
+        )
         self._bytes_rx_publisher = self.create_publisher(
             UInt8MultiArray, "/ladds/rx_bytes", config.queue_depth
         )
@@ -172,13 +175,15 @@ class LaDDSInboundNode(Node):
             self.get_logger().info(
                 "LaDDS bridge started "
                 f"(rx; TCP relay {config.relay_host}:{config.relay_port}, "
-                f"version {version}); subscribe 0211/0331/0212/0411/0141"
+                f"version {version}); subscribe 0211/0331/0212/0411/0141, "
+                f"full route {config.full_route_receive_topic or '-'}"
             )
         else:
             self.get_logger().info(
                 f"LaDDS bridge started (rx; native SDK {version}, "
                 f"domain {config.domain_id}, receive {config.receive_topic}, "
                 f"berth {config.berth_receive_topic or '-'}, "
+                f"full route {config.full_route_receive_topic or '-'}, "
                 f"ownship {config.ownship_receive_topic}, QoS {config.qos})"
             )
 
@@ -342,11 +347,14 @@ class LaDDSInboundNode(Node):
                 config.ownship_receive_topic,
                 config.obstacle_receive_topic,
                 config.berth_receive_topic,
+                config.full_route_receive_topic,
             )
             if channel == "stop":
                 self._stop_rx_publisher.publish(text_message)
             elif channel == "berth":
                 self._berth_rx_publisher.publish(text_message)
+            elif channel == "full_route":
+                self._full_route_rx_publisher.publish(text_message)
             elif channel == "route":
                 self._text_rx_publisher.publish(text_message)
             elif channel == "ownship":
@@ -421,6 +429,8 @@ def _create_client(
         berth_receive_topic=config.berth_receive_topic,
         ownship_receive_topic=config.ownship_receive_topic,
         obstacle_receive_topic=config.obstacle_receive_topic,
+        full_route_receive_topic=config.full_route_receive_topic,
+        segment_send_topic=config.segment_send_topic,
         src=config.src,
         dst=config.dst,
         max_payload_bytes=config.max_payload_bytes,

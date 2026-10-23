@@ -7,6 +7,10 @@ usv_ladds_rx:
     stop_receive_topic: "0331"
     berth_receive_topic: "0212"
     send_topic: "0052"
+    # 回航时后端发 0254 完整航路，桥按当前船位回 0255（所在航段 taskNo 与下一个点 taskIndex），不启动导航。
+    # Windows 中继也要登记这两个主题：start_ladds_route_relay.ps1 已写好。
+    full_route_receive_topic: "0254"
+    segment_send_topic: "0255"
     ownship_send_topic: "0411"
     obstacle_send_topic: "0141"
     status_send_topic: "0051"
@@ -65,6 +69,8 @@ usv_ladds_route:
     receive_topic: /ladds/rx
     stop_receive_topic: /ladds/stop_rx
     berth_receive_topic: /ladds/berth_rx
+    full_route_receive_topic: /ladds/full_route_rx
+    segment_topic: /ladds/segment_tx
     transmit_topic: /ladds/tx
     progress_topic: /ladds/progress_tx
     status_topic: /ladds/task_status

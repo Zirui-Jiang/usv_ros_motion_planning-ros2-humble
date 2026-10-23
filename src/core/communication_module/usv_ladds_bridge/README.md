@@ -13,6 +13,43 @@ taskType=80 到终点进入值守时也回一次 0052，回传 `taskType: 80`、
 [`docs/examples/ladds-0212-single-waypoint.json`](../../../../docs/examples/ladds-0212-single-waypoint.json)。
 航路联调时 Windows 中继需显式加上 `-BerthReceiveTopic '0212'`，只改 ROS YAML 不够。
 
+## 0254 完整航路 → 0255 当前航段
+
+人工接管后点"继续行驶"时，后端发 `0254` 完整航路（`travelId` 和按 `taskNo` 分段的经纬度点），航路适配器按当前船位回一条 `0255`，告诉后端船现在在哪个任务段、下一个点是哪个；后端再按 `0255` 把剩下的航段用 `0211` 重新下发，船收到 `0211` 才走。`0254` 只是查询，不会启动导航，也不会打断正在执行的导航。2026-10-21 与前端联调时，后端在回执后 150–260 毫秒内就重发了航段。`0255` 的 `content`：
+
+```json
+{"taskIndex": 1, "taskNo": 2, "travelId": 3}
+```
+
+- 定位方法：各段按 `taskNo` 顺序连成一条折线，上一段末点到下一段首点的连接边也算在内；找到离船最近的边，这条边的终点就是下一个点。船进入某点的 `waypoint_radius`（`route.yaml` 设为 3 米）就算已经过了这个点；一段的末点已经过了，就报下一段的首点；船还没到起点时，报第一个点。最后一个点不会被算作已过。
+- `taskIndex` 的口径和 `0053` 一致：等于这一段里已经过的点数，也就是下一个点在本段里的序号（从 0 起，已与后端确认）。后端按它重发时，新 `0211` 只含剩下的点，之后的 `0053` 按新 `0211` 从 0 数，换算回原航段要加上这个偏移。
+- 判断规则看的是"船投影落在哪条边"，不是"离哪个点最近"：船在第 1 点正南、航线往东北走时，沿航线方向看船还没越过第 1 点，报第 1 点。船停在航线拐弯外侧、离两条边差不多远时，结果可能在相邻两个点之间翻转（联调中遇到过两条边只差 2 厘米的情况）。
+- 船以 0.5 米/秒以上的速度前进时，用艏向区分往返航线的去程和返程；低速或倒车时只看距离。
+- 船位取自 `/otter/odom`（联调时由 0411 解出）。收到 0254 时如果船位已超过 2 秒没更新，就先挂起；10 秒内等到新船位再回复，超时放弃，并在 `/ladds/task_status` 报 `FULL_ROUTE_UNANSWERED`。船离航线超过 100 米时仍回 0255，但会打告警。新到的 0254 会替换还没回复的旧 0254。
+- 尚未处理的情况：环线（起点和终点重合）或往返航线的掉头点附近停船时，分不清是刚出发还是快跑完，目前只按几何最近来判断。
+- 外层 `head` 由发布节点补上，`packageSeq` 用桥自己的递增序号，不回填 0254 的序号。
+- Windows 中继必须同时登记这两个主题：`start_ladds_route_relay.ps1` 已带上 `-FullRouteReceiveTopic '0254' -SegmentSendTopic '0255'`，改用旧中继时收不到 0254。中继没登记 0255 时，ROS 端的发布节点启动时会报错提示，但不会退出，其它主题照常工作。
+
+改了桥的代码后要按下文第 1 节重新构建。仿真按[多航点快速联调](../../../../docs/ladds-multi-waypoint-quickstart.md)起好以后（Windows 中继也要开着：桥连不上中继就起不来，仿真里也就没有 `/otter/odom`），不用联调工具也能自测，直接往航路适配器的 ROS 话题发报文。
+
+两份示例围绕 `user_config.yaml` 的联调出生点 (488, -400)（船头朝北）：[`ladds-0254-full-route.json`](../../../../docs/examples/ladds-0254-full-route.json) 是 `travelId` 3 的完整航路，航段 1 为 (488,-400) → (488,-320) → (568,-320)，航段 2 为 (568,-240) → (488,-240)；[`ladds-0211-full-route-segment-1.json`](../../../../docs/examples/ladds-0211-full-route-segment-1.json) 是同一航次的航段 1（4 节）。各位置的预期回执：
+
+| 船的位置 | 预期 0255 `content` |
+| --- | --- |
+| 出生点不动 | `{"taskIndex": 1, "taskNo": 1, "travelId": 3}`（起点已在到达半径内，下一个点是正北 80 米处） |
+| 发航段 1 的 0211 后，在前 80 米中途用 0331 刹停 | `{"taskIndex": 1, "taskNo": 1, "travelId": 3}` |
+| 转过 (488,-320) 往东开时刹停 | `{"taskIndex": 2, "taskNo": 1, "travelId": 3}` |
+| 航段 1 跑完、停在 (568,-320) 的 3 米内 | `{"taskIndex": 0, "taskNo": 2, "travelId": 3}`（差几米没到时仍报 `taskNo` 1、`taskIndex` 2） |
+
+```bash
+# 在仓库根目录执行；ROS 域要与联调仿真一致（默认 42）
+source /opt/ros/humble/setup.bash && source install/setup.bash
+export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1
+ros2 topic echo /ladds/segment_tx &
+ros2 topic pub --once /ladds/full_route_rx std_msgs/msg/String \
+  "{data: '$(tr -d '\n' < docs/examples/ladds-0254-full-route.json)'}"
+```
+
 ## 0054 航控推力
 
 航控在唯一推进输出口把归一化左右桨命令经 0924 推力分配器换算为桨角与转速，发布 `/otter/thrusters/vector_cmd`（`usv_navigation_interfaces/ThrusterCommand`）。`route.yaml` 的 `thrust_send_topic: "0054"` 使发布节点订阅它并发到 LaDDS `0054`，外层同样带 `head`，`content` 为暂定格式：
@@ -54,7 +91,7 @@ ROS 图里节点：`/usv_ladds_rx` 接收，`/usv_ladds_tx` 发布，
 
 当前实测链路：**Windows LaDDS 1.0.3 → 本机 TCP → WSL Ubuntu 22.04 / ROS 2 Humble**，双向可用。
 
-用户联调配置：DDS 数据域 **1**、主题字符串 **`0211`**、**`0212`**、**`0331`**、**`0051`**、**`0052`**、**`0053`**、**`0054`**、**`0411`** 和 **`0141`**（均保留前导零）、QoS **尽力传输 / best_effort**、IP 留空使用活动接口。报文为可按 UTF-8 解码的 JSON，现场样本含 `head` 与 `content`。桥接原样接收 0211/0212/0331；发出的 `0051`、`0052`、`0053`、`0054`、`0411`、`0141` 在 LaDDS 上带 `head`（`sendPlatform` 1000、`recvPlatform` 1001、`packageType` 0、递增 `packageSeq`、发出时刻 `time`）和 `content`。`0411` 由发布节点把 `nav_msgs/Odometry` 编成 JSON，由接收节点再解回 odom；`0141` 收到后剥外壳解到 `/ladds/targets`，并画成障碍栅格供 costmap 使用。
+用户联调配置：DDS 数据域 **1**、主题字符串 **`0211`**、**`0212`**、**`0254`**、**`0331`**、**`0051`**、**`0052`**、**`0053`**、**`0054`**、**`0255`**、**`0411`** 和 **`0141`**（均保留前导零）、QoS **尽力传输 / best_effort**、IP 留空使用活动接口。报文为可按 UTF-8 解码的 JSON，现场样本含 `head` 与 `content`。桥接原样接收 0211/0212/0254/0331；发出的 `0051`、`0052`、`0053`、`0054`、`0255`、`0411`、`0141` 在 LaDDS 上带 `head`（`sendPlatform` 1000、`recvPlatform` 1001、`packageType` 0、递增 `packageSeq`、发出时刻 `time`）和 `content`。`0411` 由发布节点把 `nav_msgs/Odometry` 编成 JSON，由接收节点再解回 odom；`0141` 收到后剥外壳解到 `/ladds/targets`，并画成障碍栅格供 costmap 使用。
 
 感知、决策、航控的心跳从 `0051` 出去。`content.code` 分别为 `perception`、`decision`、`control`；`content.state` 为 0（未启动或未正常工作）或 1（已启动且正常工作）。发布节点订阅 `/otter/navigation/heartbeat`，约每秒每个模块一条，状态变化时立即再发。任务完成仍走 `0052`，报文是 `travelId` / `taskFinish`。
 
@@ -152,6 +189,8 @@ ros2 topic echo /ladds/rx
 | `/ladds/rx` | `std_msgs/msg/String` | LaDDS `0211` 收到的有效 UTF-8 文本 |
 | `/ladds/berth_rx` | `std_msgs/msg/String` | LaDDS `0212` 收到的有效 UTF-8 文本 |
 | `/ladds/stop_rx` | `std_msgs/msg/String` | LaDDS `0331` 收到的有效 UTF-8 文本 |
+| `/ladds/full_route_rx` | `std_msgs/msg/String` | LaDDS `0254` 收到的有效 UTF-8 文本，航路适配器据此回 0255 |
+| `/ladds/segment_tx` | `std_msgs/msg/String` | 航路适配器给出的 0255 裸 JSON，发布节点补 `head` 后发到 `segment_send_topic`（航路配置 `0255`） |
 | `/ladds/task_status` | `std_msgs/msg/String` | 航路适配器的执行状态 JSON（状态、原因、航点进度、警告等），只在 ROS 内观察，不发到 LaDDS |
 | `/otter/odom_gt` | `nav_msgs/msg/Odometry` | 仿真真值里程计；发布节点编成 `0411` 发出，同时回灌到 `/ladds/ownship` |
 | `/ladds/ownship` | `std_msgs/msg/String` | 发布节点编出的 0411 JSON；接收节点订阅后解 odom |
@@ -193,6 +232,7 @@ ROS 发布成功只代表提交给 ROS；TCP 的 `sent` 响应代表 SDK 的 `La
 - 收不到数据：先确认工具确实正在发送，域为 1、主题是字符串 `0211`、QoS 尽力传输。工具显示“添加订阅”本身不表示它在发布。
 - TCP 模式的 DDS 域、主题和 QoS 以 **Windows 中继参数**为准；ROS 同名参数仅对 native 后端生效。
 - 队列默认最多 100 包，满时丢弃新包并计数，适用于本轮低频通信检查；不是可靠任务队列，也不提供状态新鲜度保证。
+- 中继逐包日志：中继把收到的每包（高频的 `0411`、`0141` 除外）记一行时间、主题、长度、是否入队（队列满被丢时标 `DROPPED`）和报文开头，桥连上、断开也各记一行；同时打在中继窗口里，并追加到 `%LOCALAPPDATA%\usv_ladds\relay_packets.log`（启动行末尾会打出路径，可用 `-PacketLog` 改位置）。报文"发了没反应"时先查这里：没有这包就是没到中继，有而桥上没有就是中继到桥这一段的问题。
 
 ## 代码和测试
 

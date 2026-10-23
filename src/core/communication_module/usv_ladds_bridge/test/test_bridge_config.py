@@ -91,6 +91,48 @@ def test_optional_berth_subscription_is_separate_from_route_and_stop():
         BridgeConfig.from_mapping({'berth_receive_topic': '0411'})
 
 
+# 0254 单独分到 full_route 通道；0254/0255 都不能占用别的收发主题，0255 也不能是接收主题。
+def test_full_route_query_and_segment_reply_topics_are_separate():
+    config = BridgeConfig.from_mapping({
+        'send_topic': '0052',
+        'stop_receive_topic': '0331',
+        'berth_receive_topic': '0212',
+        'full_route_receive_topic': '0254',
+        'segment_send_topic': '0255',
+    })
+    channels = {
+        topic: receive_channel(
+            topic,
+            config.receive_topic,
+            config.stop_receive_topic,
+            config.ownship_receive_topic,
+            config.obstacle_receive_topic,
+            config.berth_receive_topic,
+            config.full_route_receive_topic,
+        )
+        for topic in ('0254', '0211', '0212', '0331', '0255')
+    }
+    assert channels == {
+        '0254': 'full_route', '0211': 'route', '0212': 'berth', '0331': 'stop', '0255': None,
+    }
+    for override in ({'full_route_receive_topic': '0211'}, {'full_route_receive_topic': '0331'},
+                     {'full_route_receive_topic': '0212'}, {'full_route_receive_topic': '0411'},
+                     {'full_route_receive_topic': ' '}):
+        with pytest.raises(ValueError, match='full_route_receive_topic'):
+            BridgeConfig.from_mapping({'stop_receive_topic': '0331',
+                                       'berth_receive_topic': '0212', **override})
+    for override in ({'segment_send_topic': '0052'}, {'segment_send_topic': '0053'},
+                     {'segment_send_topic': '0051'}, {'segment_send_topic': '0054'},
+                     {'segment_send_topic': '0254'}, {'segment_send_topic': '0211'},
+                     {'segment_send_topic': ' '}):
+        with pytest.raises(ValueError, match='segment_send_topic'):
+            BridgeConfig.from_mapping({'send_topic': '0052', 'thrust_send_topic': '0054',
+                                       'full_route_receive_topic': '0254', **override})
+    with pytest.raises(ValueError, match='thrust_send_topic'):
+        BridgeConfig.from_mapping({'send_topic': '0052', 'full_route_receive_topic': '0254',
+                                   'thrust_send_topic': '0254'})
+
+
 def test_missing_library_path_has_actionable_error():
     with pytest.raises(ValueError, match="library_path.*LADDS_LIBRARY_PATH"):
         BridgeConfig.from_mapping(
@@ -188,6 +230,8 @@ def test_default_transport_parameters_match_bridge_contract():
     assert config.thrust_send_topic == ""
     assert config.thrust_input_topic == "/otter/thrusters/vector_cmd"
     assert config.thrust_timeout_sec == 0.5
+    assert config.full_route_receive_topic == ""
+    assert config.segment_send_topic == ""
 
 
 # 航路配置启用 0054；推力主题不能占用其它发送/接收主题，ROS 输入话题不能以数字开头。
@@ -254,11 +298,19 @@ def test_bridge_yaml_keeps_ladds_topic_ids_as_strings():
         "receive_topic",
         "stop_receive_topic",
         "berth_receive_topic",
+        "full_route_receive_topic",
+        "segment_send_topic",
         "ownship_receive_topic",
         "obstacle_receive_topic",
     )
     route = yaml.safe_load((config_dir / "route.yaml").read_text(encoding="utf-8"))
     assert route["usv_ladds_rx"]["ros__parameters"]["thrust_send_topic"] == "0054"
+    assert route["usv_ladds_rx"]["ros__parameters"]["full_route_receive_topic"] == "0254"
+    assert route["usv_ladds_rx"]["ros__parameters"]["segment_send_topic"] == "0255"
+    assert route["usv_ladds_route"]["ros__parameters"]["full_route_receive_topic"] == (
+        "/ladds/full_route_rx")
+    assert route["usv_ladds_route"]["ros__parameters"]["segment_topic"] == "/ladds/segment_tx"
+    BridgeConfig.from_mapping(route["usv_ladds_rx"]["ros__parameters"])
     for filename in ("bridge.yaml", "route.yaml", "single_leg.yaml"):
         loaded = yaml.safe_load((config_dir / filename).read_text(encoding="utf-8"))
         assert "usv_ladds_rx" in loaded

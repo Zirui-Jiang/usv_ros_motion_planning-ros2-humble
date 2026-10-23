@@ -38,7 +38,7 @@ bash scripts/build_ladds_route.bash --packages usv_ladds_bridge
 .\scripts\start_ladds_route_relay.ps1
 ```
 
-该入口把航路联调话题固定写好（DDS 域 `1`，接收 `0211`/`0331`/`0212`/`0411`/`0141`，发送 `0052`/`0051`/`0053`/`0054`/`0411`/`0141`），再调用原 `start_ladds_relay.ps1`；`-ListenAddress`、`-Port`、`-LibraryPath` 等非话题参数可照常追加。需要改话题时直接使用原脚本并逐项传参。
+该入口把航路联调话题固定写好（DDS 域 `1`，接收 `0211`/`0331`/`0212`/`0254`/`0411`/`0141`，发送 `0052`/`0051`/`0053`/`0054`/`0255`/`0411`/`0141`；`0254`/`0255` 是回航时的完整航路查询与当前航段回执，见[桥 README](../src/core/communication_module/usv_ladds_bridge/README.md#0254-完整航路--0255-当前航段)），再调用原 `start_ladds_relay.ps1`；`-ListenAddress`、`-Port`、`-LibraryPath` 等非话题参数可照常追加。需要改话题时直接使用原脚本并逐项传参。
 
 `-ProgressSendTopic` 默认即 `0053`，`-ThrustSendTopic` 默认即 `0054`（航控推力）；中继只在启动时注册发布主题，更新本脚本后须重启中继，0053、0054 才能发出。启动行末尾的 `send topics` 应包含 `0054`；未登记时 ROS 端桥启动即报错退出。记录脚本显示的 WSL 虚拟网卡 IPv4。LaDDS 使用 DDS 域 `1`；ROS 仿真、适配器和观察终端使用 ROS 域 `42`。两者是不同中间件的独立域号，无需相等。
 

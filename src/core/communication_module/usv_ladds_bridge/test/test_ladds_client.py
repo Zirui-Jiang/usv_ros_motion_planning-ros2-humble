@@ -271,6 +271,34 @@ def test_start_registers_thrust_topic_and_reports_send_topics():
     assert "0054" not in LaDDSClient("libLaDDS.so").send_topics
 
 
+# 0254 完整航路登记为订阅、0255 航段回执登记为发布；未配置时都不登记。
+def test_start_registers_full_route_query_and_segment_reply_topics():
+    library = FakeLibrary()
+    client = LaDDSClient(
+        "libLaDDS.so",
+        send_topic="0052",
+        progress_send_topic="0053",
+        receive_topic="0211",
+        full_route_receive_topic="0254",
+        segment_send_topic="0255",
+        library_loader=lambda _path: library,
+    )
+    client.start()
+    try:
+        assert ("sub", 2**40 + 7, b"0254", 2) in library.calls
+        assert ("pub", 2**40 + 7, b"0255", 2) in library.calls
+        assert client.send_topics == ("0052", "0053", "0255")
+        library.emit(b'{"content":{"travelId":3}}', topic=b"0254")
+        assert client.receive().topic == "0254"
+        client.send(b'{"travelId":3,"taskNo":2,"taskIndex":1}', topic="0255")
+        assert library.calls[-1][2] == b"0255"
+    finally:
+        client.close()
+    assert "0255" not in LaDDSClient("libLaDDS.so").send_topics
+    with pytest.raises(ValueError, match="full_route_receive_topic"):
+        LaDDSClient("libLaDDS.so", receive_topic="0211", full_route_receive_topic="0211")
+
+
 def test_start_registers_ownship_and_obstacle_subscribe_topics():
     library = FakeLibrary()
     client = LaDDSClient(
@@ -456,6 +484,40 @@ def test_receive_queue_keeps_oldest_packet_and_counts_new_packet_when_full():
     assert client.receive().payload == b"old"
     assert client.receive() is None
     assert client.dropped_messages == 1
+
+
+# 收包观察者：入队和队列满丢包都会被告知；观察者自己出错不影响收包，也不算丢包。
+def test_packet_observer_sees_queued_and_dropped_packets_and_cannot_break_receive():
+    library = FakeLibrary()
+    seen = []
+    client = LaDDSClient(
+        "libLaDDS.so", queue_depth=1, library_loader=lambda _path: library,
+        packet_observer=lambda packet, queued: seen.append((packet.topic, packet.payload, queued)),
+    )
+    client.start()
+    try:
+        library.emit(b"first", topic=b"0254")
+        library.emit(b"second", topic=b"0211")
+        assert seen == [("0254", b"first", True), ("0211", b"second", False)]
+        assert client.dropped_messages == 1
+    finally:
+        client.close()
+
+    def broken(_packet, _queued):
+        raise RuntimeError("observer failure")
+
+    library = FakeLibrary()
+    client = LaDDSClient("libLaDDS.so", library_loader=lambda _path: library,
+                         packet_observer=broken)
+    client.start()
+    try:
+        library.emit(b"kept", topic=b"0254")
+        assert client.receive().payload == b"kept"
+        assert client.dropped_messages == 0
+    finally:
+        client.close()
+    with pytest.raises(TypeError, match="packet_observer"):
+        LaDDSClient("libLaDDS.so", packet_observer="not callable")
 
 
 def test_callback_discards_oversized_native_packet_without_raising():

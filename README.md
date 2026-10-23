@@ -4,7 +4,7 @@
 
 本文对应按业务模块整理后的源码。当前工作分支为 `cursor/ros2toladds`，远端默认分支为 `ziruijiang/ladds-adapter-integration`。首次接手项目可从“构建与启动”开始；模块接口与独立运行说明见[三模块普通导航](docs/distributed-navigation/README.md)。
 
-LaDDS 联调工具与 ROS 2 的通信入口见 [LaDDS 双向通信桥](src/core/communication_module/usv_ladds_bridge/README.md)。航路联调配置使用 DDS 域 1、尽力传输：接收 `0211`（航路）、`0212`（靠离泊）、`0331`（刹停）、`0411`（本船导航）和 `0141`（目标运动），发送 `0051`（模块状态）、`0052`（任务完成）、`0053`（航点进度）、`0054`（航控推力）和 `0411`；`0141` 在航路配置下只收不发。默认通过 Windows SDK + 本机 TCP 中继连接 WSL，另保留 Linux SDK 的 `native` 后端。接收节点 `usv_ladds_rx` 把 `0411` 解成内部 `odom`，把收到的 `0141` 解到 `/ladds/targets` 并画成障碍栅格供代价地图叠加。
+LaDDS 联调工具与 ROS 2 的通信入口见 [LaDDS 双向通信桥](src/core/communication_module/usv_ladds_bridge/README.md)。航路联调配置使用 DDS 域 1、尽力传输：接收 `0211`（航路）、`0212`（靠离泊）、`0254`（回航时的完整航路）、`0331`（刹停）、`0411`（本船导航）和 `0141`（目标运动），发送 `0051`（模块状态）、`0052`（任务完成）、`0053`（航点进度）、`0054`（航控推力）、`0255`（当前所属航段）和 `0411`；`0141` 在航路配置下只收不发。默认通过 Windows SDK + 本机 TCP 中继连接 WSL，另保留 Linux SDK 的 `native` 后端。接收节点 `usv_ladds_rx` 把 `0411` 解成内部 `odom`，把收到的 `0141` 解到 `/ladds/targets` 并画成障碍栅格供代价地图叠加。
 
 0914 控制器使用独立 Otter 参数文件启动，接入接口、参数来源、运行和回退命令见 [0914 控制器接入说明](docs/0914-controller-integration.md)，实际验证结果见[接入验证记录](docs/validation/adrc-0914-v1/README.md)。
 

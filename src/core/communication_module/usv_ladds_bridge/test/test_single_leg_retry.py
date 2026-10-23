@@ -126,6 +126,7 @@ class _Harness:
         self.cancel_timed_out = False
         self.cancel_session = ''
         self.service_timeout = 0.01
+        self.pending_full_route = None
         self.notices = []
         self.completions = []
         self.tx = _Publisher()

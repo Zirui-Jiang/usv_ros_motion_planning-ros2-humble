@@ -54,6 +54,9 @@ class BridgeConfig:
     thrust_input_topic: str = "/otter/thrusters/vector_cmd"
     # 超过该秒数未收到航控推力命令时，看门狗改发零推力。
     thrust_timeout_sec: float = 0.5
+    # 0254 完整航路查询与 0255 当前航段回执；为空时不订阅、不发送，航路联调 route.yaml 配为 "0254"/"0255"。
+    full_route_receive_topic: str = ""
+    segment_send_topic: str = ""
     # 0141 接收侧障碍栅格；话题为空时只转发 /ladds/targets，不生成栅格。
     obstacle_grid_topic: str = ""
     obstacle_grid_frame: str = "otter/map"
@@ -137,6 +140,8 @@ class BridgeConfig:
                 values.get("thrust_input_topic", "/otter/thrusters/vector_cmd")
             ),
             thrust_timeout_sec=float(values.get("thrust_timeout_sec", 0.5)),
+            full_route_receive_topic=str(values.get("full_route_receive_topic", "")),
+            segment_send_topic=str(values.get("segment_send_topic", "")),
             obstacle_grid_topic=str(values.get("obstacle_grid_topic", "")),
             obstacle_grid_frame=str(values.get("obstacle_grid_frame", "otter/map")),
             obstacle_grid_resolution=float(values.get("obstacle_grid_resolution", 1.0)),
@@ -258,7 +263,40 @@ class BridgeConfig:
                 "obstacle_send_topic and status_send_topic"
             )
         self._validate_thrust()
+        self._validate_full_route()
         self._validate_obstacle_grid()
+
+    # 0254 不能与其它接收主题重复；0255 不能与其它发送主题重复，也不能是接收主题，否则会收到自己发的回执。
+    def _validate_full_route(self) -> None:
+        receive_topics = {
+            self.receive_topic,
+            self.stop_receive_topic,
+            self.berth_receive_topic,
+            self.ownship_receive_topic,
+            self.obstacle_receive_topic,
+        }
+        if self.full_route_receive_topic:
+            if not self.full_route_receive_topic.strip():
+                raise ValueError("full_route_receive_topic must be empty or a non-blank topic")
+            if self.full_route_receive_topic in receive_topics:
+                raise ValueError(
+                    "full_route_receive_topic must be different from the other receive topics"
+                )
+        if not self.segment_send_topic:
+            return
+        if not self.segment_send_topic.strip():
+            raise ValueError("segment_send_topic must be empty or a non-blank topic")
+        if self.segment_send_topic in {
+            self.send_topic,
+            self.ownship_send_topic,
+            self.obstacle_send_topic,
+            self.status_send_topic,
+            self.progress_send_topic,
+            self.thrust_send_topic,
+        }:
+            raise ValueError("segment_send_topic must be different from the other send topics")
+        if self.segment_send_topic in receive_topics | {self.full_route_receive_topic}:
+            raise ValueError("segment_send_topic must not be a receive topic")
 
     # 障碍栅格参数：分辨率、半径和系数必须为正的有限数，超时为 0 表示不清空。
     def _validate_obstacle_grid(self) -> None:
@@ -311,6 +349,7 @@ class BridgeConfig:
             self.receive_topic,
             self.stop_receive_topic,
             self.berth_receive_topic,
+            self.full_route_receive_topic,
             self.ownship_receive_topic,
             self.obstacle_receive_topic,
         }:
@@ -389,6 +428,7 @@ def receive_channel(
     ownship_topic: str = "",
     obstacle_topic: str = "",
     berth_topic: str = "",
+    full_route_topic: str = "",
 ) -> Optional[str]:
     """Route by transport metadata; preserve generic bridge when stop is disabled."""
     if ownship_topic and topic == ownship_topic:
@@ -397,6 +437,8 @@ def receive_channel(
         return "obstacle"
     if berth_topic and topic == berth_topic:
         return "berth"
+    if full_route_topic and topic == full_route_topic:
+        return "full_route"
     if not stop_topic:
         return "route"
     if topic == stop_topic:

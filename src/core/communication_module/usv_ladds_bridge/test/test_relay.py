@@ -433,6 +433,62 @@ def test_older_relay_hello_without_topics_is_unknown(relay_pair):
     assert client.send_topics is None
 
 
+# 逐包日志：高频主题不记；其余每包一行（主题、长度、是否入队、压掉空白的报文开头），窗口和文件各一份。
+def test_packet_log_skips_quiet_topics_and_records_drops(tmp_path):
+    import io
+    from usv_ladds_bridge.relay import PacketLog
+
+    stream = io.StringIO()
+    path = tmp_path / "relay_packets.log"
+    log = PacketLog(("0411", "0141"), str(path), stream=stream, preview=40)
+    log.observe(ReceivedPacket(1, "0411", b'{"latitude": 1}', 0, 0), True)
+    log.observe(ReceivedPacket(1, "0254", b'{\n    "content": {\n        "travelId": 5\n    }\n}', 3, 4),
+                True)
+    log.observe(ReceivedPacket(1, "0211", b"\xff\xfe", 0, 0), False)
+    log.close()
+
+    lines = stream.getvalue().splitlines()
+    assert len(lines) == 2
+    assert "rx topic=0254 domain=1 len=48 src=3 dst=4 queued: " in lines[0]
+    assert lines[0].endswith('{ "content": { "travelId": 5 } }')
+    assert "rx topic=0211" in lines[1] and "DROPPED (relay receive queue full)" in lines[1]
+    assert path.read_text(encoding="utf-8").splitlines() == lines
+
+
+# 桥连上、断开各记一行，方便对照收包时中继有没有连着桥。
+def test_relay_logs_bridge_connect_and_disconnect():
+    import io
+    from usv_ladds_bridge.relay import PacketLog
+
+    stream = io.StringIO()
+    server = RelayServer(FakeDDS(), listen_host="127.0.0.1", port=0, io_timeout=0.02,
+                         log=PacketLog(stream=stream))
+    server.start()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    client = TcpRelayClient("127.0.0.1", server.address[1], timeout=0.5)
+    try:
+        client.start()
+        client.close()
+        deadline = time.monotonic() + 1.0
+        while "ROS bridge disconnected" not in stream.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        server.close()
+        thread.join(timeout=1)
+
+    text = stream.getvalue()
+    assert "ROS bridge connected from 127.0.0.1:" in text
+    assert "ROS bridge disconnected" in text
+
+
+def test_relay_packet_log_arguments_default_to_console_and_quiet_high_rate_topics():
+    from usv_ladds_bridge.relay import _parser
+
+    parsed = _parser().parse_args(["--library", "LaDDS.dll"])
+    assert parsed.packet_log == "" and parsed.quiet_topics == "0411,0141"
+
+
 def test_relay_thrust_topic_argument_is_optional():
     from usv_ladds_bridge.relay import _parser
 

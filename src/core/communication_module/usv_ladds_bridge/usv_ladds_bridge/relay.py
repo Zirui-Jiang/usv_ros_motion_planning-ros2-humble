@@ -3,13 +3,57 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import select
 import socket
+import sys
 import threading
-from typing import Optional
+from typing import Iterable, Optional
 
 from .ladds_client import LaDDSClient
 from .wire import FrameReader, WireProtocolError, encode_frame, max_frame_bytes
+
+
+# 中继逐包日志：高频主题（默认 0411/0141）不记，其余收到的每包记一行时间、主题、长度、是否入队和报文开头，
+# 同时写到窗口和可选的日志文件，用来判断报文有没有到中继；桥连上、断开也各记一行。
+class PacketLog:
+    """Thread-safe per-packet relay log; called from the SDK callback thread."""
+
+    def __init__(self, quiet_topics: Iterable[str] = ("0411", "0141"), path: str = "",
+                 stream=None, preview: int = 160) -> None:
+        self._quiet = frozenset(quiet_topics)
+        self._stream = sys.stdout if stream is None else stream
+        self._file = open(path, "a", encoding="utf-8") if path else None
+        self._preview = preview
+        self._lock = threading.Lock()
+
+    def observe(self, packet, queued: bool) -> None:
+        if packet.topic in self._quiet:
+            return
+        text = packet.payload[: self._preview * 4].decode("utf-8", errors="replace")
+        text = " ".join(text.split())[: self._preview]
+        state = "queued" if queued else "DROPPED (relay receive queue full)"
+        self.note(f"rx topic={packet.topic} domain={packet.domain_id} len={len(packet.payload)} "
+                  f"src={packet.src} dst={packet.dst} {state}: {text}")
+
+    def note(self, text: str) -> None:
+        moment = datetime.now()
+        line = f"[relay {moment:%Y-%m-%d %H:%M:%S}.{moment.microsecond // 1000:03d}] {text}\n"
+        with self._lock:
+            for target in (self._stream, self._file):
+                if target is None:
+                    continue
+                try:
+                    target.write(line)
+                    target.flush()
+                except (OSError, ValueError):
+                    pass
+
+    def close(self) -> None:
+        with self._lock:
+            if self._file is not None:
+                self._file.close()
+                self._file = None
 
 
 class RelayServer:
@@ -23,6 +67,7 @@ class RelayServer:
         max_payload_bytes: int = 1_048_576,
         queue_depth: int = 100,
         io_timeout: float = 0.1,
+        log: Optional[PacketLog] = None,
     ) -> None:
         if not isinstance(listen_host, str) or not listen_host:
             raise ValueError("listen_host must be a non-empty string")
@@ -36,6 +81,7 @@ class RelayServer:
         self._max_payload_bytes = max_payload_bytes
         self._queue_depth = queue_depth
         self._io_timeout = io_timeout
+        self._log = log
         self._listener: Optional[socket.socket] = None
         self._connection: Optional[socket.socket] = None
         self._stop = threading.Event()
@@ -78,20 +124,23 @@ class RelayServer:
         try:
             while not self._stop.is_set():
                 try:
-                    connection, _peer = self._listener.accept()
+                    connection, peer = self._listener.accept()
                 except socket.timeout:
                     continue
                 except OSError:
                     break
                 self._connection = connection
+                self._note(f"ROS bridge connected from {peer[0]}:{peer[1]}")
                 try:
                     self._serve_client(connection)
-                except (OSError, ConnectionError, WireProtocolError):
+                except (OSError, ConnectionError, WireProtocolError) as exc:
+                    self._note(f"ROS bridge connection ended: {exc}")
                     if self._stop.is_set():
                         break
                 finally:
                     self._connection = None
                     connection.close()
+                    self._note("ROS bridge disconnected")
         finally:
             self.close()
 
@@ -202,6 +251,10 @@ class RelayServer:
             self._send_frame(connection, {"type": "sent", "id": request_id})
         return True
 
+    def _note(self, text: str) -> None:
+        if self._log is not None:
+            self._log.note(text)
+
     def _send_error(self, connection, request_id, message: str) -> None:
         frame = {"type": "error", "message": message}
         if isinstance(request_id, int):
@@ -239,6 +292,16 @@ def _parser() -> argparse.ArgumentParser:
         help='optional extra berth subscription, e.g. 0212',
     )
     parser.add_argument(
+        "--full-route-receive-topic",
+        default="",
+        help="optional full-route query subscription, e.g. 0254",
+    )
+    parser.add_argument(
+        "--segment-send-topic",
+        default="",
+        help="optional current-segment reply publication, e.g. 0255",
+    )
+    parser.add_argument(
         "--ownship-receive-topic",
         default="0411",
         help="LaDDS subscription for ownship 0411 JSON",
@@ -247,6 +310,16 @@ def _parser() -> argparse.ArgumentParser:
         "--obstacle-receive-topic",
         default="0141",
         help="LaDDS subscription for obstacle 0141 JSON",
+    )
+    parser.add_argument(
+        "--packet-log",
+        default="",
+        help="also append the per-packet receive log to this file",
+    )
+    parser.add_argument(
+        "--quiet-topics",
+        default="0411,0141",
+        help="comma-separated high-rate topics left out of the per-packet log",
     )
     parser.add_argument("--src", type=int, default=0)
     parser.add_argument("--dst", type=int, default=0)
@@ -258,6 +331,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = _parser().parse_args()
+    quiet = [topic.strip() for topic in args.quiet_topics.split(",") if topic.strip()]
+    packet_log = PacketLog(quiet, args.packet_log)
     dds = LaDDSClient(
         args.library,
         domain_id=args.domain_id,
@@ -275,11 +350,14 @@ def main() -> None:
         berth_receive_topic=args.berth_receive_topic,
         ownship_receive_topic=args.ownship_receive_topic,
         obstacle_receive_topic=args.obstacle_receive_topic,
+        full_route_receive_topic=args.full_route_receive_topic,
+        segment_send_topic=args.segment_send_topic,
         src=args.src,
         dst=args.dst,
         max_payload_bytes=args.max_payload_bytes,
         queue_depth=args.queue_depth,
         encryption=args.encryption,
+        packet_observer=packet_log.observe,
     )
     server = RelayServer(
         dds,
@@ -287,17 +365,22 @@ def main() -> None:
         port=args.port,
         max_payload_bytes=args.max_payload_bytes,
         queue_depth=args.queue_depth,
-    )
-    server.start()
-    print(
-        f"LaDDS relay listening on {server.address[0]}:{server.address[1]} "
-        f"(SDK {dds.version or 'unknown'}; send topics {', '.join(dds.send_topics)})",
-        flush=True,
+        log=packet_log,
     )
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        server.close()
+        server.start()
+        print(
+            f"LaDDS relay listening on {server.address[0]}:{server.address[1]} "
+            f"(SDK {dds.version or 'unknown'}; send topics {', '.join(dds.send_topics)}; "
+            f"packet log {args.packet_log or 'console only'}, quiet {', '.join(quiet) or '-'})",
+            flush=True,
+        )
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            server.close()
+    finally:
+        packet_log.close()
 
 
 if __name__ == "__main__":

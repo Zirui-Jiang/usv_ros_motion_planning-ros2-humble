@@ -50,6 +50,9 @@ class LaDDSClient:
         obstacle_receive_topic: str = "",
         progress_send_topic: str = "",
         thrust_send_topic: str = "",
+        full_route_receive_topic: str = "",
+        segment_send_topic: str = "",
+        packet_observer: Optional[Callable[[ReceivedPacket, bool], None]] = None,
     ) -> None:
         _require_c_string("library_path", library_path, allow_empty=False)
         _require_integer("domain_id", domain_id, 0, 2**31 - 1)
@@ -68,6 +71,8 @@ class LaDDSClient:
         _require_c_string("thrust_send_topic", thrust_send_topic, allow_empty=True)
         _require_c_string("ownship_receive_topic", ownship_receive_topic, allow_empty=True)
         _require_c_string("obstacle_receive_topic", obstacle_receive_topic, allow_empty=True)
+        _require_c_string("full_route_receive_topic", full_route_receive_topic, allow_empty=True)
+        _require_c_string("segment_send_topic", segment_send_topic, allow_empty=True)
         if stop_receive_topic == receive_topic:
             raise ValueError('stop_receive_topic must be different from receive_topic')
         if berth_receive_topic == receive_topic:
@@ -93,6 +98,13 @@ class LaDDSClient:
             raise ValueError(
                 "ownship_receive_topic must be different from obstacle_receive_topic"
             )
+        if full_route_receive_topic and full_route_receive_topic in reserved_receive | {
+            ownship_receive_topic,
+            obstacle_receive_topic,
+        }:
+            raise ValueError(
+                "full_route_receive_topic must be different from the other receive topics"
+            )
         _require_integer("src", src, 0, 2**32 - 1)
         _require_integer("dst", dst, 0, 2**32 - 1)
         _require_integer("max_payload_bytes", max_payload_bytes, 1, 2**31 - 1)
@@ -101,9 +113,12 @@ class LaDDSClient:
             raise TypeError("encryption must be a bool")
         if library_loader is not None and not callable(library_loader):
             raise TypeError("library_loader must be callable")
+        if packet_observer is not None and not callable(packet_observer):
+            raise TypeError("packet_observer must be callable")
 
         self._library_path = library_path
         self._library_loader = library_loader or ctypes.CDLL
+        self._packet_observer = packet_observer
         self._domain_id = domain_id
         self._bind_ip = bind_ip.encode("utf-8") if bind_ip else None
         self._ttl = ttl
@@ -120,11 +135,14 @@ class LaDDSClient:
             self._send_topics.append(progress_send_topic)
         if thrust_send_topic and thrust_send_topic not in self._send_topics:
             self._send_topics.append(thrust_send_topic)
+        if segment_send_topic and segment_send_topic not in self._send_topics:
+            self._send_topics.append(segment_send_topic)
         self._receive_topic = receive_topic.encode("utf-8")
         self._receive_topics = [self._receive_topic]
         if stop_receive_topic:
             self._receive_topics.append(stop_receive_topic.encode("utf-8"))
-        for extra in (berth_receive_topic, ownship_receive_topic, obstacle_receive_topic):
+        for extra in (berth_receive_topic, ownship_receive_topic, obstacle_receive_topic,
+                      full_route_receive_topic):
             encoded = extra.encode("utf-8") if extra else b""
             if extra and encoded not in self._receive_topics:
                 self._receive_topics.append(encoded)
@@ -340,12 +358,25 @@ class LaDDSClient:
                     return
                 try:
                     self._packets.put_nowait(packet)
+                    queued = True
                 except queue.Full:
                     self._dropped_messages += 1
+                    queued = False
+            self._observe(packet, queued)
         except BaseException:
             # ctypes reports callback exceptions to stderr and otherwise loses them.
             # The callback boundary therefore absorbs malformed native input.
             self._record_drop()
+
+    # 收包观察者（中继逐包日志用）：在 SDK 回调线程里调用；观察者出错一律忽略，不影响收包和丢包计数。
+    def _observe(self, packet: ReceivedPacket, queued: bool) -> None:
+        observer = self._packet_observer
+        if observer is None:
+            return
+        try:
+            observer(packet, queued)
+        except Exception:
+            pass
 
     def _record_drop(self) -> None:
         with self._callback_lock:
