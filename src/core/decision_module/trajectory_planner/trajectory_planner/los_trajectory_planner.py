@@ -216,10 +216,16 @@ class LosTrajectoryPlanner:
                     # guidance from the current segment first, then advance at
                     # most once at t=0, output_dt, 2*output_dt, ... . Jumping
                     # over every point within switch_dist changes cornering.
-                    if (not self.follow_dense_path and allow_switch and index < len(waypoints) - 2
-                            and np.linalg.norm(target - xy) < cfg["switch_dist"]):
-                        index += 1
-                # 每个输出周期最多切换一次路点，保留原导引在密集转弯点处的推进顺序。
+                    if not self.follow_dense_path and allow_switch:
+                        # 先跨过沿所在航段投影已经越过的路点。0.5 米重采样的路径上每周期只推进一点，航速超过约 1 米/秒
+                        # 就跟不上；船越过当前路点 switch_dist 后再也切不过去，预测沿旧航段的延长线直冲过拐弯。
+                        while index < len(waypoints) - 2 and np.dot(
+                                xy - waypoints[index + 1, :2], waypoints[index + 1, :2] - waypoints[index, :2]) >= 0:
+                            index += 1
+                        if (index < len(waypoints) - 2
+                                and np.linalg.norm(waypoints[index + 1, :2] - xy) < cfg["switch_dist"]):
+                            index += 1
+                # 每个输出周期最多按 switch_dist 切换一次路点，保留原导引在密集转弯点处的推进顺序。
                 allow_switch = False
                 heading_error = wrap_angle(desired_yaw - yaw)
                 yaw_rate = float(np.clip(cfg["kp_yaw"] * heading_error, -cfg["yaw_rate_max"], cfg["yaw_rate_max"]))

@@ -110,3 +110,23 @@ def test_nearby_waypoints_advance_once_per_output_after_current_segment_guidance
     # At the next output boundary the current horizontal heading is computed
     # before advancing, leaving exactly four 0.1 s bounded yaw steps.
     assert result.trajectory[2].theta == pytest.approx(.12, abs=1e-12)
+
+
+# 0.5 米重采样的密集路径上，航速高于约 1 米/秒时路点推进仍要跟上船：先跨过已越过的点，
+# 预测在拐弯处转上下一段，不沿旧航段的延长线直冲过去。
+@pytest.mark.parametrize("speed", [4., 9.])
+def test_fast_rollout_on_dense_path_keeps_up_and_turns_at_the_bend(speed):
+    turn = np.radians(30.)
+    bend = np.array([20., 0.])
+    heading = np.array([np.cos(turn), np.sin(turn)])
+    path = [[x, 0., 0.] for x in np.arange(0., 20., .5)] + [
+        [*(bend + s * heading), turn] for s in np.arange(0., 60.01, .5)]
+    model = USVModel(velocity_max=10.29, cruising_speed=speed)
+    rows = LosTrajectoryPlanner(model, {"trajectory_time": 10.}).plan(
+        path, VesselState(u=speed)).trajectory.points
+    offset = rows[:, 2:4] - bend
+    past = offset[:, 0] > 0
+    # 越过拐点后离第二段航线的横向距离，只剩转艏角速度上限决定的转弯外甩。
+    lateral = np.abs(offset[past] @ np.array([-heading[1], heading[0]]))
+    assert lateral.max() < 4.
+    assert rows[-1, 3] > 4.
