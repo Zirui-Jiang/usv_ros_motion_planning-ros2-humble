@@ -163,3 +163,25 @@ def test_sydney_north_lake_routes_stay_on_water(start, goal):
     assert phase2.status == AlgorithmStatus.SUCCESS, phase2.message
     np.testing.assert_array_equal(phase2.route[-1], goal)
     assert not chart_crosses_land(chart, phase2.route)
+
+
+# 验证：航路模式下窗外航点连续多拍都能规划。2026-10-19 Sydney 0211 仿真里过第一个航点后，复用的引导线丢了旧路线离开窗口的点，
+# 船位直连窗外顶点在窗口边滑开出口点、再连过去在粗格上穿陆地，于是一拍 NO_PATH 一拍成功地交替，全局路径闪、船爬行。
+def test_route_mode_keeps_planning_across_ticks_toward_a_far_waypoint():
+    chart = load_map_yaml(SYDNEY)
+    grid = build_guide_grid(chart.data, chart.resolution, chart.origin_x, chart.origin_y, guide_resolution=5.0,
+                            clearance=6.0, threshold=THRESHOLD)
+    previous, goal = (-706.0, 314.0), (-985.0, 140.0)
+    waypoint = (*goal, math.atan2(goal[1] - previous[1], goal[0] - previous[0]), 2.0)
+    state, route = VesselState(-703.2, 313.0, 2.6, stamp=1.), np.empty((0, 3))
+    for tick in range(6):
+        result = plan_navigation(PlanningRequest(
+            version=tick + 1, goal=waypoint[:3], state=state,
+            grid=fine_window(chart.data, chart.origin_x, chart.origin_y, state.x, state.y, size=400),
+            route=route, parameters=parameters(), waypoints=(waypoint,), waypoint_radius=3.0, guide_grid=grid))
+        assert result.status == AlgorithmStatus.SUCCESS, (tick, result.message)
+        assert not chart_crosses_land(chart, result.route)
+        route = result.route
+        heading = math.atan2(route[1, 1] - route[0, 1], route[1, 0] - route[0, 0])
+        state = VesselState(state.x + 3 * math.cos(heading), state.y + 3 * math.sin(heading), heading,
+                            stamp=tick + 2.)

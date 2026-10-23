@@ -100,6 +100,12 @@ def test_guide_is_reused_from_the_previous_route_only_when_still_valid():
     assert reused is not None
     np.testing.assert_allclose(reused[0], (52, 100))
     np.testing.assert_allclose(reused[-1], goal[:2])
+    # 第二点是旧路线离开窗口的点：在窗口边上、在旧路线 (60, 102) → 第一个窗外顶点那一段上，
+    # 出口点因此落在旧路线上，而不是船位直连窗外顶点的那条直线上。
+    cut, a, b = reused[1], route[1, :2], route[2, :2]
+    assert min(abs(cut[0] - 10), abs(cut[0] - 90), abs(cut[1] - 60), abs(cut[1] - 140)) < 1e-9
+    assert abs(np.cross(b - a, cut - a)) < 1e-9 and 0 < np.dot(cut - a, b - a) < np.dot(b - a, b - a)
+    np.testing.assert_allclose(reused[2], b)
     assert reusable_guide(route, (52.0, 100.0, 0.0), (340.0, 100.0, 0.0), fine, grid, margin=10.0,
                           threshold=THRESHOLD, prune=prune) is None
     blocked = data.copy()

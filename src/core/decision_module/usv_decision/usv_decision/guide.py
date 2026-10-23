@@ -173,13 +173,18 @@ def coarse_guide(start, goal, guide_grid, *, threshold, timeout, max_expansions,
 
 
 # 从上一拍的路线里取回窗口外那段作为引导线：终点必须是同一目标，且在当前粗格上仍畅通。
+# 保留旧路线离开当前窗口的那一点，出口点就落在旧路线上；若船位直连第一个窗外顶点，
+# 这条直线可能在窗口边上压陆地，滑开的出口点再连过去会在粗格上穿陆地。
 def reusable_guide(route, start, goal, grid, guide_grid, *, margin, threshold, prune, deadline=None):
-    """Return ``[start, ...beyond-window vertices..., goal]`` (N, 2) or ``None``.
+    """Return ``[start, cut, ...beyond-window vertices..., goal]`` (N, 2) or ``None``.
 
     ``prune(route, start)`` removes the part behind ``start`` (the planner's
     nearest-waypoint rule). Reuse requires the old route to end exactly at
     ``goal``, to start its remainder inside the window, and the remainder
-    beyond the window to stay clear on the coarse grid.
+    beyond the window to stay clear on the coarse grid. ``cut`` is where the
+    old route leaves the current window, so ``planning_gate`` finds the gate
+    on the old route instead of on the chord from ``start`` to the first
+    vertex beyond the window, which can cross land.
     """
     points = np.asarray(route, dtype=float)
     if points.ndim != 2 or len(points) < 2 or points.shape[1] != 3 or not np.isfinite(points).all():
@@ -195,7 +200,7 @@ def reusable_guide(route, start, goal, grid, guide_grid, *, margin, threshold, p
     rest = split[1][:, :2]
     if not guide_is_clear(guide_grid, rest, threshold, deadline):
         return None
-    return np.vstack((np.asarray(start, float)[:2], rest[1:]))
+    return _dedupe(np.vstack((np.asarray(start, float)[:2], rest)))
 
 
 # 把引导线顶点变成 N×3 路点：中间点艏向指向下一点，最后一点用调用方给的精确目标位姿。
