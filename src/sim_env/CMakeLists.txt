@@ -22,7 +22,7 @@ find_package(tf2_geometry_msgs REQUIRED)
 # Simulation truth adapter and compatibility Python entry.
 ament_python_install_package(${PROJECT_NAME})
 # 将构建产物或资源放入 ROS 包安装目录，源码修改后需重新安装才能被 launch 读取。
-install(PROGRAMS scripts/sim_env_node DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS scripts/sim_env_node scripts/target_vessels DESTINATION lib/${PROJECT_NAME})
 
 add_executable(fake_localization_node src/fake_localization_node.cpp)
 ament_target_dependencies(fake_localization_node
