@@ -161,6 +161,13 @@ bash scripts/build_ladds_route.bash --packages common controller path_planner pa
 
 只改了适配节点时 `--packages usv_ccs_bridge` 即可；改了避碰算法要加 `collision_avoidance`（和用到它的 `usv_decision`）。
 
+上面依赖本机的基线安装区（感知 `usv_perception`、`perception` 取自基线）。没有基线的电脑用 `bash scripts/build_ccs.bash`：只在
+`/opt/ros/humble` 上构建 `usv_ccs_bridge` 及其依赖的 13 个包；工作区路径不能含中文（rosidl 生成接口会失败）。
+
+交付包：`bash scripts/export_ccs_package.bash <目标目录> [提交]`（在 Windows 的 Git Bash 里运行）从提交里取出这 13 个包、
+构建与启动脚本、LaDDS 中继和本文档、`docs/dynamic-collision-avoidance.md`，再把 `packaging/ccs/` 的说明（README.md）和
+测试入口（pytest.ini、conftest.py）放到包根目录。拿到包的人按包里的 README.md 构建、自测和联调。
+
 接真实平台：Windows 上先起 LaDDS 中继 `start_ladds_route_relay.ps1`（已登记 0411、0141、0211 的接收），再在 WSL：
 
 ```bash
@@ -217,6 +224,11 @@ ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 15 --sda 0.
   转角限速为 0.45 × 半径 / 转向时间。半径越小越贴原航线、转角前减速越多（实测数字见下）。
 
 ## 验证情况（WSL，未接真实平台和后端）
+
+- 2026-10-26，交付包（`export_ccs_package.bash` 导出、复制到 WSL 主目录）在干净环境里只加载 `/opt/ros/humble`：
+  `build_ccs.bash` 全新构建 13 个包 41 秒；包内源码测试 1601 项通过、14 项跳过（缺包外的仿真世界、海图、验证脚本，或仅 Windows）；
+  仿冒平台 1 倍速跑场景 A 12 分钟，`$OSCA,0,55.0,667` + `$OSBHV,CA`（t=3 秒），与两条目标最近 1397 米、1189 米，与下面 A 的结果相同，
+  运行的节点只加载了包自己的安装区。包放在含中文的路径下时 rosidl 生成接口失败，`build_ccs.bash` 会先拦下。
 
 - 2026-10-26，动态避碰端到端（dds 接法、仿冒平台 1 倍速、16 节、`controller: ccs`、安全会遇距离 0.5 海里 = 926 米；
   最近距离是两船中心距离，由仿冒平台统计）：

@@ -6,6 +6,10 @@ import pytest
 
 from common.geodesy import GeoReference, WGS84_A, WGS84_F, heading_to_yaw
 
+# 仿真世界在 sim_env 包里；不带仿真的交付包（如 CCS）没有它，相关用例跳过。
+OCEAN_WORLD = Path(__file__).resolve().parents[4] / "sim_env/worlds/ocean.world"
+needs_world = pytest.mark.skipif(not OCEAN_WORLD.is_file(), reason="sim_env ocean.world is not in this tree")
+
 
 # 赤道格林尼治原点与已知 ECEF 轴关系一致。
 def test_wgs84_equatorial_axis_has_known_absolute_ecef():
@@ -26,9 +30,9 @@ def test_enu_roundtrip_at_different_hemispheres_and_poles(origin, point):
 
 
 # 实际世界地理参考与已知示例点转换一致。
+@needs_world
 def test_world_reference_matches_current_world_and_example_point():
-    world = Path(__file__).resolve().parents[4] / "sim_env/worlds/ocean.world"
-    reference = GeoReference.from_world(world)
+    reference = GeoReference.from_world(OCEAN_WORLD)
     assert reference == GeoReference(-33.7242, 150.68, 0.0)
     assert reference.to_local(-33.72429015691839, 150.6802481598667)[:2] == pytest.approx((23.0, -10.0), abs=1e-6)
 
@@ -49,10 +53,10 @@ def test_invalid_reference_rejected(coordinates):
 
 
 # 世界缺参考、错误坐标系/表面/航向或缺字段时明确报错。
+@needs_world
 @pytest.mark.parametrize("change", ["absent", "NED", "heading", "surface", "latitude", "elevation"])
 def test_unsupported_or_incomplete_world_rejected(tmp_path, change):
-    world = Path(__file__).resolve().parents[4] / "sim_env/worlds/ocean.world"
-    text = world.read_text(encoding="utf-8")
+    text = OCEAN_WORLD.read_text(encoding="utf-8")
     if change == "absent":
         text = "<sdf><world name='missing'/></sdf>"
     elif change == "NED":

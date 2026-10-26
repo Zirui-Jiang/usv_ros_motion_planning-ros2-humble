@@ -126,6 +126,8 @@ def test_route_mode_follows_the_guide_and_shortcuts_respect_the_chart():
 
 # Sydney Regatta 北湖：细格窗口里画入地图（相当于第 2 步），粗格图来自同一份地图。
 SYDNEY = REPO / 'src/sim_env/config/charts/sydney_regatta.yaml'
+# 海图在 sim_env 包里；不带仿真的交付包（如 CCS）没有它，相关用例跳过。
+needs_sydney = pytest.mark.skipif(not SYDNEY.is_file(), reason='sim_env Sydney chart is not in this tree')
 
 
 def chart_crosses_land(chart, route, skip_last=30.0):
@@ -145,6 +147,7 @@ def chart_crosses_land(chart, route, skip_last=30.0):
     return False
 
 
+@needs_sydney
 @pytest.mark.parametrize('start, goal', [((-520.0, 190.0), (-985.0, 140.0, 0.0)),
                                          ((520.0, 230.0), (-760.0, 600.0, 0.0))])
 def test_sydney_north_lake_routes_stay_on_water(start, goal):
@@ -167,6 +170,7 @@ def test_sydney_north_lake_routes_stay_on_water(start, goal):
 
 # 验证：航路模式下窗外航点连续多拍都能规划。2026-10-19 Sydney 0211 仿真里过第一个航点后，复用的引导线丢了旧路线离开窗口的点，
 # 船位直连窗外顶点在窗口边滑开出口点、再连过去在粗格上穿陆地，于是一拍 NO_PATH 一拍成功地交替，全局路径闪、船爬行。
+@needs_sydney
 def test_route_mode_keeps_planning_across_ticks_toward_a_far_waypoint():
     chart = load_map_yaml(SYDNEY)
     grid = build_guide_grid(chart.data, chart.resolution, chart.origin_x, chart.origin_y, guide_resolution=5.0,

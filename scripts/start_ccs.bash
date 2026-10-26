@@ -89,7 +89,8 @@ done
 [[ -z "$origin" || "$state_source" == dds ]] || fail '--origin only applies to --state-source dds'
 [[ -z "$sda_nm" || "$sda_nm" =~ ^[0-9]*[.]?[0-9]+$ ]] || fail '--sda-nm must be a positive number of nautical miles'
 [[ -r /opt/ros/humble/setup.bash ]] || fail 'ROS Humble setup is unavailable'
-[[ -r "$profile_install/setup.bash" ]] || fail "workspace install has no setup.bash: $profile_install"
+[[ -r "$profile_install/setup.bash" ]] \
+    || fail "workspace install has no setup.bash: $profile_install (build it first: bash scripts/build_ccs.bash)"
 if [[ -z "$base_install" ]]; then
     if [[ -r "$default_base/setup.bash" ]]; then
         base_install="$default_base"
@@ -115,7 +116,7 @@ navigation_share="$(ros2 pkg prefix --share usv_navigation)" || fail 'usv_naviga
 perception_share="$(ros2 pkg prefix --share usv_perception)" || fail 'usv_perception is not installed'
 ladds_share="$(ros2 pkg prefix --share usv_ladds_bridge)" || fail 'usv_ladds_bridge is not installed'
 ccs_share="$(ros2 pkg prefix --share usv_ccs_bridge)" \
-    || fail 'usv_ccs_bridge is not installed: bash scripts/build_ladds_route.bash --packages usv_ccs_bridge'
+    || fail 'usv_ccs_bridge is not installed: bash scripts/build_ccs.bash'
 [[ -n "$bridge_params" ]] || bridge_params="$ccs_share/config/ccs_bridge.yaml"
 [[ -r "$bridge_params" ]] || fail "adapter parameters are unreadable: $bridge_params"
 if [[ "$state_source" == dds && -z "$relay_host" ]]; then

@@ -122,6 +122,8 @@ def test_hybrid_curve_is_unchanged_even_with_shortcuts_enabled():
 ])
 def test_source_entrypoints_resolve_processor_dependency_without_an_overlay(relative, tmp_path):
     root = Path(__file__).resolve().parents[5]
+    if not (root/relative).is_file():
+        pytest.skip(f'{relative} is not in this tree (e.g. the CCS package)')
     env = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
     result = subprocess.run([sys.executable, '-I', '-B', str(root/relative), '--help'], cwd=tmp_path,
                             env=env, capture_output=True, text=True, timeout=20)

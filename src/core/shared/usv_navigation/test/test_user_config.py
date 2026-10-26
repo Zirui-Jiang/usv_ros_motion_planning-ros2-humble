@@ -84,6 +84,9 @@ def test_robot_type_parsing_and_validation(isolated, monkeypatch, tmp_path):
 
 
 # 仓库自带的 user_config.yaml 必须可读，船型是已登记的取值；本包从源码目录导入时能在工作区里找到它。
+# 不带仿真场景配置的交付包（如 CCS）没有这份文件，跳过。
+@pytest.mark.skipif(not (REPOSITORY / "src" / "user_config" / "user_config.yaml").is_file(),
+                    reason="src/user_config is not in this tree")
 def test_repository_user_config_is_found_from_the_source_tree_and_valid(monkeypatch):
     monkeypatch.delenv(USER_CONFIG_ENVIRONMENT, raising=False)
     expected = REPOSITORY / "src" / "user_config" / "user_config.yaml"
