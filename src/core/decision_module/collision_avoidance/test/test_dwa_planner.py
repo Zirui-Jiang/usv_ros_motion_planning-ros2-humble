@@ -89,6 +89,16 @@ def test_stand_on_keeps_course_and_speed():
     assert decision.memory.maneuver is None and decision.execution is None
 
 
+# 局面按两船位置和本船此刻的艏向定，不按航线方向：船停在起点、艏向正北，航线却向东北，正前方来船对驶是对遇
+# （按航线方向它在左舷 45°，会被判成交叉直航）。
+def test_encounter_uses_the_heading_not_the_route():
+    path = np.array([[0.0, 0.0], [0.0, 0.0], [300.0, 300.0]])
+    decision = decide((0.0, 0.0), math.pi / 2, 0.0, 0.0, path, 2.0, [target(0, 100, 0, -2)], Memory(), CONFIG,
+                      own_radius=RADIUS, kinematics=Kinematics())
+    encounter = decision.diagnostics["encounters"][0]
+    assert encounter["situation"] == "HEAD_ON" and encounter["bearing_deg"] == 0.0
+
+
 # 远远通过的目标不进入会遇，也不机动；没有目标时偏离航线就平滑回去。
 def test_clear_and_smooth_return():
     far = run([target(200, -150, -2, 0)])

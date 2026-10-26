@@ -749,12 +749,12 @@ def decide(position, heading, start_speed, now, nominal_path, speed, targets, me
     # 原航线上最近距离进入 期望净距×trigger_factor 的目标判为有碰撞风险。
     trigger = clearance["safe"][np.arange(len(selected)), clearance["closest"][0]] * config.trigger_factor
     risky = {target.id for target, value, limit in zip(selected, clearance["minimum"][0], trigger) if value < limit}
-    # 新局面按本船打算的运动来定：没有机动时取原航线方向与计划航速（起步加速时实际航速很小，按它会把追越判成交叉）；
-    # 机动中取实际艏向与航速。
+    # 本船打算的运动：没有机动时取原航线方向与计划航速，机动中取实际艏向与航速（规则评价用）。新局面按两船位置和此刻的
+    # 艏向定，航速取打算的航速（起步加速时实际航速很小，按它会把追越判成交叉）。
     intended = ((_route_course(path, position, speed, heading), max(start_speed, speed)) if maneuver is None
                 else (heading, start_speed))
     encounters = update_encounters(memory.encounters, selected, risky, position, heading, start_speed, now,
-                                   config, safe_radius, intended=intended)
+                                   config, safe_radius, planned_speed=intended[1])
     risks = update_risks(memory.risks, _risk_levels(selected, clearance, relative, config), now, config)
     nominal_clearance = _hull_clearance(clearance["minimum"][0], selected, own_radius)
     new = np.array([kind == NEW for kind in candidates.kind])

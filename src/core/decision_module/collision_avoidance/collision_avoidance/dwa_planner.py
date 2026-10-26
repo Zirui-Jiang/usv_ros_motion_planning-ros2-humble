@@ -660,7 +660,7 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
     nominal_progress = base_progress[0]
 
     # 会遇进入：按打算的运动（没有机动或在回航线时取原航线方向与计划航速，机动中取此刻艏向与航速）直线外推的 CPA 门槛，
-    # 或原航线推演的最近距离进入期望距离。
+    # 或原航线推演的最近距离进入期望距离。局面按两船位置和本船此刻的艏向定，航速取打算的航速。
     intended = ((course, max(start_speed, speed)) if plan is None or plan.mode == RETURN else (heading, start_speed))
     velocity = (intended[1] * math.cos(intended[0]), intended[1] * math.sin(intended[0]))
     risky, cpa_detail = _cpa_risky(selected, position, velocity, now, cfg, own_radius)
@@ -668,7 +668,7 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
     trigger = base_clearance["safe"][np.arange(len(selected)), base_clearance["closest"][0]] * cfg.trigger_factor
     risky |= {t.id for t, value, bound in zip(selected, base_clearance["minimum"][0], trigger) if value < bound}
     encounters = update_encounters(memory.encounters, selected, risky, position, heading, start_speed, now, cfg,
-                                   safe_radius, intended=intended)
+                                   safe_radius, planned_speed=intended[1])
     full = _clearances(base[:1, :, 0], base[:1, :, 1], prediction, relative, cfg, own_radius,
                        None if active is None else active[:1])
     risks = update_risks(memory.risks, _risk_levels(selected, full, relative, cfg), now, cfg)
