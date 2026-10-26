@@ -124,6 +124,17 @@ if [[ "$state_source" == dds && -z "$relay_host" ]]; then
     [[ -n "$relay_host" ]] || fail 'no default gateway for the Windows relay; pass --relay-host'
 fi
 
+# 中文启动摘要：先列连接关系，下面处理 YAML 时补地图原点、避碰和适配节点设置，最后列运行环境和接下来会看到什么。
+printf '==== CCS 联调启动 ====\n'
+printf '  平台：%s:%s（本系统作为平台的用户程序，经 TCP 连过去）\n' "$host" "$port"
+if [[ "$state_source" == dds ]]; then
+    printf '  状态来源：dds（本船、目标、航线来自后端转来的 LaDDS 0411、0141、0211）\n'
+    printf '  LaDDS 中继：%s:%s（Windows 上的 start_ladds_route_relay.ps1）\n' "$relay_host" "$relay_port"
+    printf '    0411 → /%s/odom；0141 → 障碍栅格和避碰目标列表；0211 → 决策航路服务\n' "$robot"
+else
+    printf '  状态来源：platform（本船、目标、航线直接取平台报文，只配仿冒平台自测；没有动态避碰的目标列表）\n'
+fi
+
 runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/ccs-navigation.XXXXXX")"
 cleanup() { rm -rf -- "$runtime_dir"; }
 trap cleanup EXIT INT TERM
@@ -136,7 +147,7 @@ sed -e "s#/otter/#/$robot/#g" -e "s#\"otter/#\"$robot/#g" \
 # 导航、代价地图和 LaDDS 桥的 YAML 按覆盖表逐键改写；覆盖表里出现底稿没有的键就报错，避免拼错的键悄悄不起作用
 # （collision_avoidance 段例外：底稿只写了常用键，其余键由决策启动时按避碰参数表校验）。
 # 代价地图另外去掉激光障碍层（平台不给激光），目标船经 0141 障碍层进地图（运动目标规划时抹掉，交给动态避碰）。
-python3 - "$ccs_share/config" "$runtime_dir" "$origin" "$sda_nm" \
+python3 - "$ccs_share/config" "$runtime_dir" "$origin" "$sda_nm" "$bridge_params" "$state_source" \
     "$navigation_share/config/robots/$robot/dynamics_$robot.yaml" \
     "$navigation_share/config/robots/$robot/controller_params_$robot.yaml" \
     "$navigation_share/config/trajectory_planner/trajectory_planner_params.yaml" \
@@ -149,7 +160,7 @@ import sys
 
 import yaml
 
-config, runtime, origin, sda_nm, *sources = sys.argv[1:]
+config, runtime, origin, sda_nm, bridge_params, state_source, *sources = sys.argv[1:]
 
 
 def load(path):
@@ -191,7 +202,7 @@ if sda_nm:
                     "stand_on_action_time"):
             if key in avoidance:
                 avoidance[key] = round(float(avoidance[key]) * scale, 3)
-        print(f"  collision avoidance time and length scales x{scale:.2f} for the larger safe distance")
+        print(f"  避碰尺度：安全会遇距离大于 0.5 海里，时间、长度尺度放大 {scale:.2f} 倍")
 for section, source in zip(("dynamics", "controller", "trajectory", "planner"), sources[:4]):
     document = load(source)
     merge(document, navigation.get(section) or {}, f"navigation_overrides {section}: ")
@@ -200,8 +211,8 @@ for section, source in zip(("dynamics", "controller", "trajectory", "planner"), 
         avoidance = document.get("collision_avoidance") or {}
         distance = float(avoidance.get("safety_distance", 0.0))
         safe_distance_nm = distance / 1852.0
-        print(f"  collision avoidance: {avoidance.get('local_planner', 'dwa')}, safe distance {distance:g} m "
-              f"({distance / 1852.0:.2f} nm)" + ("" if avoidance.get("enabled", True) else ", disabled"))
+        print(f"  避碰：{avoidance.get('local_planner', 'dwa')}，安全会遇距离 {distance:g} 米（{distance / 1852.0:.2f} 海里）"
+              + ("" if avoidance.get("enabled", True) else "，已关闭"))
 costmap = load(sources[4])
 merge(costmap, navigation.get("costmap") or {}, "navigation_overrides costmap: ")
 costmap["costmap"]["plugins"] = [name for name in costmap["costmap"]["plugins"] if name != "obstacle_layer"]
@@ -220,7 +231,18 @@ if origin:
               "--origin ")
 dump(ladds, "ladds.yaml")
 rx = ladds["usv_ladds_rx"]["ros__parameters"]
-print(f"  LaDDS map origin: {rx['origin_latitude']}, {rx['origin_longitude']}")
+if state_source == "dds":
+    print(f"  地图原点：{rx['origin_latitude']}, {rx['origin_longitude']}（0411、0141、0211 都按它换成平面坐标）")
+# 适配节点参数里与现场流程有关的几项，写进摘要；bash 再读回控制台摘要周期和是否等任务。
+document = load(bridge_params) or {}
+bridge = next((value["ros__parameters"] for value in document.values()
+               if isinstance(value, dict) and isinstance(value.get("ros__parameters"), dict)), {})
+start = "等平台 @BGNSC 开始场景" if bridge.get("require_scenario_start", True) else "收到 @SCOS 即开始场景（不等 @BGNSC）"
+wait = bool(bridge.get("wait_for_task", True))
+print(f"  适配节点：控制器 {bridge.get('controller', 'ccs')}；{start}；"
+      + ("收到航线任务前不发舵令车钟" if wait else "场景一开始就按初始航速开船"))
+with open(os.path.join(runtime, "bridge.settings"), "w", encoding="utf-8") as stream:
+    stream.write(f"{float(bridge.get('console_status_period', 5.0)):g} {int(wait)}\n")
 # 0141 → 避碰目标列表的节点用同一个原点和同一个缺省半径（作为 launch 参数传给 ccs.launch.py）。
 with open(os.path.join(runtime, "targets.args"), "w", encoding="utf-8") as stream:
     stream.write(f"targets_origin_latitude:={rx['origin_latitude']}\n"
@@ -234,20 +256,37 @@ PY
 : "${ROS_LOCALHOST_ONLY:=1}"
 export ROS_DOMAIN_ID ROS_LOCALHOST_ONLY
 
-printf 'CCS platform adapter:\n'
-printf '  platform: %s:%s\n  state source: %s\n  ROS domain: %s\n  base install: %s\n  overlay: %s\n' \
-    "$host" "$port" "$state_source" "$ROS_DOMAIN_ID" "$base_install" "$profile_install"
-printf '  navigation: %s YAML + %s\n' "$robot" "$ccs_share/config/navigation_overrides.yaml"
-printf '  adapter parameters: %s\n' "$bridge_params"
+read -r console_period wait_for_task < "$runtime_dir/bridge.settings"
+printf '  适配节点参数：%s\n' "$bridge_params"
+printf '  导航参数：%s 底稿 + %s\n' "$robot" "$ccs_share/config/navigation_overrides.yaml"
+printf '  ROS 域：%s；ROS_LOCALHOST_ONLY=%s\n' "$ROS_DOMAIN_ID" "$ROS_LOCALHOST_ONLY"
+printf '  安装区：基线 %s；工作区 %s\n' "$base_install" "$profile_install"
+printf '接下来：\n'
 if [[ "$state_source" == dds ]]; then
-    printf '  LaDDS: relay %s:%s; 0411 -> /%s/odom, 0141 -> /%s/ladds/obstacle_grid + /%s/perception/targets, ' \
-        "$relay_host" "$relay_port" "$robot" "$robot" "$robot"
-    printf '0211 -> navigate_route\n'
-    printf '  until the first 0411 the costmap logs "Timed out waiting for transform"; that is expected\n'
+    printf '  1. 各节点启动；收到第一包 0411 之前，代价地图反复打印 "Timed out waiting for transform" 是正常的\n'
+    printf '  2. 导航栈就绪、收到 0411 后适配节点发 $READY，与平台握手（@SCINFO、@SCOS、$COLTYP）\n'
+    task_source='前端下发的 0211 航线任务'
 else
-    printf '  until the first @SCOS the costmap logs "Timed out waiting for transform"; that is expected\n'
+    printf '  1. 各节点启动；收到平台 @SCOS 之前，代价地图反复打印 "Timed out waiting for transform" 是正常的\n'
+    printf '  2. 导航栈就绪后适配节点发 $READY，与平台握手（@SCINFO、@SCOS、$COLTYP）\n'
+    task_source='平台航线 @ROUTE 提交给决策'
     relay_host=127.0.0.1
 fi
+if [[ "$wait_for_task" == 1 ]]; then
+    printf '  3. 握手只说明连上了；收到%s后才开始发舵令和车钟，有会遇时避让并上报 $OSCA、$OSBHV\n' "$task_source"
+else
+    printf '  3. 场景一开始就发舵令和车钟（wait_for_task 为 false），有会遇时避让并上报 $OSCA、$OSBHV\n'
+fi
+if [[ "$console_period" != 0 ]]; then
+    printf '观察：适配节点每 %s 秒打印一行"状态 | ..."中文摘要；完整状态另开终端看：\n' "$console_period"
+else
+    printf '观察：另开终端看完整状态：\n'
+fi
+printf '  source /opt/ros/humble/setup.bash && source %s/setup.bash\n' "$profile_install"
+printf '  export ROS_DOMAIN_ID=%s ROS_LOCALHOST_ONLY=%s\n' "$ROS_DOMAIN_ID" "$ROS_LOCALHOST_ONLY"
+printf '  ros2 topic echo /%s/ccs/status\n' "$robot"
+printf '停止：Ctrl+C\n'
+printf '======================\n'
 
 ros2 launch usv_ccs_bridge ccs.launch.py \
     "robot_type:=$robot" "use_sim_time:=false" "ladds_obstacles:=true" \

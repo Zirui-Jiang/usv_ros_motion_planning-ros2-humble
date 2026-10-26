@@ -28,6 +28,8 @@
     # 动态避碰：按决策的避让机动上报 $OSCA 和 $OSBHV（CA/RV）；离回归起点不到这么多米即报复航。
     report_avoidance: true
     avoidance_arrive_distance: 60.0
+    # 终端里每隔这么多秒打印一行中文状态摘要（平台、场景、本船、任务、舵令车钟、避碰）；0 为不打印。
+    console_status_period: 5.0
     # 舵令车钟由谁算：ccs 为交付的救援艇控制器（纵向 PI + 改进 ADRC + 喷水推进分配）；ladrc 为艏向环换成带 ESO 的线性 ADRC；
     # simple 为早先的简化版，留作对照。
     controller: "ccs"

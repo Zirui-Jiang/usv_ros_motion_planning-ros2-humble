@@ -73,7 +73,9 @@ cd ~/usv_ccs_sim_20261026
 bash scripts/start_ccs.bash --relay-host 127.0.0.1 --origin 30.5,114.4 --sda-nm 0.5
 ```
 
-终端 2 依次出现 `navigation stack is up; sending $READY`、`sent $COLTYP 1:cross, 2:headon`、`scenario 1 started`。
+终端 2 先打印中文启动摘要（连接关系、地图原点、避碰设置、接下来会看到什么），之后适配节点（日志前缀
+`[wamv.ccs_bridge]`）依次提示 `导航栈已就绪，发送 $READY`、`已回会遇态势 $COLTYP 1:cross, 2:headon（1 号交叉、2 号对遇）`、
+`场景 1 开始`、`收到航线任务，开始跟踪`、`已上报 $OSCA,0,55.0,666：避让：0 秒后开始，改向右 55°……`，并每 5 秒一行状态摘要（见"观察"）。
 终端 1 打印收到的避让上报（`t=` 是场景秒），场景结束时打印与每条目标船的最近距离。本机实测：
 
 ```text
@@ -131,7 +133,24 @@ bash scripts/start_ccs.bash --host <平台 IP> --origin <纬度,经度> --sda-nm
 
 ## 观察
 
-另开一个终端（`start_ccs.bash` 默认用 ROS 域 45、只走本机回环，终端里已经设了 `ROS_DOMAIN_ID`、`ROS_LOCALHOST_ONLY`
+启动终端里，适配节点在关键节点各打印一条中文提示（连上平台、发 `$READY`、场景信息、场景开始、等任务、开始跟踪、停船、
+上报避让、平台拒收），会遇局面有变化时播报一次，例如：
+
+```text
+会遇局面：目标 b1：交叉相遇（规则 17），本船为直航船（保向保速，对方不让路时可独自行动）；进入会遇时目标在左舷 112°（左正横区）
+会遇解除：b1 交叉（本船直航）（目标已驶过让清或不再跟踪）
+避碰紧急处置：与目标净距 85 米，小于碰撞净距 100 米，请求人工接管
+```
+
+并每 5 秒一行状态摘要，例如：
+
+```text
+状态 | 平台：已连接 | 场景 1：进行中 | 本船：艏向 99.9° 航速 15.9 节（0411 0.9 秒前） | 任务：跟踪航线，期望艏向 115.7° 航速 15.9 节 | 指令：舵令 右 13°，车钟 57% | 避碰：目标 2 条，存在碰撞危险，会遇：b1 交叉（本船让路）、b2 对遇（双方右转），避让中：向右偏出航线 1190 米（改向 55°）
+```
+
+间隔由适配节点参数 `console_status_period` 定（0 为不打印）。终端里其他节点的英文日志很多，可以只看这些行。
+
+完整状态另开一个终端（`start_ccs.bash` 默认用 ROS 域 45、只走本机回环，终端里已经设了 `ROS_DOMAIN_ID`、`ROS_LOCALHOST_ONLY`
 时沿用已设的值；观察终端必须与它一致，否则什么都看不到）：
 
 ```bash
@@ -150,7 +169,7 @@ ros2 topic echo /wamv/ccs/status
 |---|---|
 | `build_ccs.bash` 报路径有非 ASCII 字符 | 包放在了中文路径下，按第一步复制到 `~/` 再构建 |
 | 连不上平台（connection refused） | 平台没在 13145 监听，或平台机器防火墙没放行 |
-| 一直打印 `waiting for ... before $READY` | 还没收到 0411：检查 Windows 中继窗口有没有收包、后端有没有发；或决策还没起来 |
+| 一直打印 `等待……就绪后再发 $READY` | 缺 LaDDS 桥的本船数据：还没收到 0411，检查 Windows 中继窗口有没有收包、后端有没有发；缺决策的航路服务：决策还没起来 |
 | 握手完了船不动、不发舵令 | 正常：还没收到航线任务（0211）。status 里 `orders.waiting_for_task` 为 true |
 | 代价地图打印 `Timed out waiting for transform` | 收到第一包 0411 之前都会这样，正常 |
 | 平台回 `$SCCNF` 的 `ERR_NA` | 默认已不发 `$SCCNF`；用的是旧参数文件时把 `declare_safe_distance` 设为 false |
@@ -162,7 +181,7 @@ ros2 topic echo /wamv/ccs/status
 - 适配节点：`src/core/communication_module/usv_ccs_bridge/config/ccs_bridge.yaml`，每个键都有注释，含义见
   `usv_ccs_bridge/bridge_node.py` 的 `PARAMETERS`。常改的：`controller`（`ccs` 交付的救援艇控制器，默认；`ladrc` 艏向环
   换成带扩张状态观测器的线性 ADRC；`simple` 简化版）、`wait_for_task`、`require_scenario_start`、`waypoint_radius`
-  （航点到达半径，决定转角）、`default_speed_knots`。
+  （航点到达半径，决定转角）、`default_speed_knots`、`console_status_period`（终端中文状态摘要的间隔，秒；0 为不打印）。
 - 导航与避碰：`usv_ccs_bridge/config/navigation_overrides.yaml`（船体尺寸、最大航速、转艏率、代价地图，以及
   `planner.collision_avoidance` 段的避碰参数）。
 - 改包里的 YAML 后重新 `bash scripts/build_ccs.bash`；只改适配节点参数时也可以复制一份改好后用 `--bridge-params` 指定，不用重建。

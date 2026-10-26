@@ -195,8 +195,12 @@ ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 15 --sda 0.
 它打印收到的 `$OSCA`、`$OSBHV`（场景秒）和场景结束时与各目标的最近距离（是否低于 `--sda`）。有运动目标时不要加 `--speedup`：
 导航栈按墙钟预测目标，加速后目标实际走得比预测快。
 
-观察：`ros2 topic echo /wamv/ccs/status`（连接、场景、本船状态新鲜度、最近一次舵令和车钟令）、
-`ros2 topic echo /wamv/navigation/reference --field state`。默认 ROS 域 45、`ROS_LOCALHOST_ONLY=1`，与平台、中继的 TCP 连接无关。
+观察：`start_ccs.bash` 先打印中文启动摘要（连接关系、地图原点、避碰、适配节点设置、接下来会看到什么）；适配节点的日志是中文，
+关键节点各提示一次（连上平台、发 `$READY`、场景信息、`$COLTYP`、场景开始、等任务、开始跟踪、停船、上报 `$OSCA`/`$OSBHV`、平台拒收，
+以及决策的会遇局面进入、变化、解除——局面与规则条款、本船让路还是直航、进入会遇时目标方位和国标扇区——和避碰紧急处置），
+另每 `console_status_period` 秒（默认 5，0 为不打印）一行 `状态 | 平台 | 场景 | 本船 | 任务 | 指令 | 避碰` 摘要，内容与
+`ros2 topic echo /wamv/ccs/status` 同一份（连接、场景、本船状态新鲜度、最近一次舵令和车钟令、避碰阶段）；
+还可看 `ros2 topic echo /wamv/navigation/reference --field state`。默认 ROS 域 45、`ROS_LOCALHOST_ONLY=1`，与平台、中继的 TCP 连接无关。
 
 `fake_ccs_server` 只是按协议文档写的替身，用来在拿到 CCS 本地验证程序 `ccs_client_2024` 之前自测，
 它的本船是一阶 Nomoto 模型，参数按操纵手册粗估，不是平台的船模；转艏时间常数与航速成反比（转动惯量不变）。
