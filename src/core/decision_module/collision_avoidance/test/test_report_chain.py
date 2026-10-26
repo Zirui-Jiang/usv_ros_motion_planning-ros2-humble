@@ -1,5 +1,5 @@
-# 转艏角速度采样的两段式动态窗口（local_planner: dwa）与多模式预测 + 西格玛点概率风险、船首扩张的动态安全域
-# 在典型会遇下的决定，以及按航速放大的参数、规则评价的细节。默认的速度障碍局部规划见 test_vo_planner.py。
+# 10-22 版转艏角速度采样的两段式动态窗口（local_planner: dwa_v1，只作对照）与多模式预测 + 西格玛点概率风险、船首扩张的动态安全域
+# 在典型会遇下的决定，以及按航速放大的参数、规则评价的细节。默认局部规划见 test_dwa_planner.py。
 """Decisions of the DWA two-leg planner and shared rule details in canonical encounters."""
 import math
 
@@ -13,7 +13,7 @@ from collision_avoidance.geometry import Polyline
 from collision_avoidance.rules import REVERSAL, STAND_ON_MANEUVER, STARBOARD_PASSING, evaluate_rules
 from collision_avoidance.tactical import NEW, _clearances, _dwa_candidates, _extensions, _terminal_risk
 
-CONFIG = AvoidanceConfig.from_mapping({"local_planner": "dwa"})
+CONFIG = AvoidanceConfig.from_mapping({"local_planner": "dwa_v1"})
 PATH = np.array([[0.0, 0.0], [300.0, 0.0]])
 RADIUS = 1.25
 
@@ -34,18 +34,18 @@ def test_probabilistic_defaults():
     assert CONFIG.prediction_turn_probability > 0 and CONFIG.position_sigma > 0 and CONFIG.bow_domain_factor > 1
 
 
-# 动态窗口样本：终了艏向取自 dwa_heading_offsets_deg（相对原航线），转过的角度与之一致，两舷都有，
+# 动态窗口样本：终了艏向取自 dwa_v1_heading_offsets_deg（相对原航线），转过的角度与之一致，两舷都有，
 # 航速系数齐全；终了艏向就是此刻艏向时为直航（转艏角速度 0）。
 def test_dwa_samples_turn_to_route_relative_headings():
     candidates = _dwa_candidates(Polyline(PATH), (0.0, 0.0), 0.0, 2.0, 2.0, 0.0, None, CONFIG, Kinematics(), math.inf)
     arc = ~np.isnan(candidates.arc_rate)
     turning = arc & (np.abs(np.nan_to_num(candidates.arc_rate)) > 1e-9)
-    assert set(np.round(candidates.offset[arc], 6)) == set(CONFIG.dwa_heading_offsets_deg)
+    assert set(np.round(candidates.offset[arc], 6)) == set(CONFIG.dwa_v1_heading_offsets_deg)
     turned = -np.degrees(candidates.arc_rate[turning] * candidates.turn_time[turning])
     np.testing.assert_allclose(turned, candidates.offset[turning], atol=1e-6)
     assert (candidates.arc_rate[arc] > 0).any() and (candidates.arc_rate[arc] < 0).any()
     assert (np.abs(candidates.offset[arc & ~turning]) < 1e-9).all() and (arc & ~turning).any()
-    assert set(np.round(candidates.factor[arc], 6)) == set(CONFIG.dwa_speed_factors)
+    assert set(np.round(candidates.factor[arc], 6)) == set(CONFIG.dwa_v1_speed_factors)
 
 
 # 船已偏离航线方向时，样本集合仍按原航线定（有与航线平行的终了艏向），另有保持此刻艏向直航的样本。

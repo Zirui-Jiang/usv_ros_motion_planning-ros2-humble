@@ -1,13 +1,13 @@
-# 默认局部规划（local_planner: vo）：会遇状态机（DCPA/TCPA 门槛）+ 速度障碍选避让速度 + 预测型动态窗口推演评价。
+# 10-22 晚的速度障碍局部规划（local_planner: vo_v1，现只作对照）：会遇状态机（DCPA/TCPA 门槛）+ 速度障碍选避让速度 + 预测型动态窗口推演评价。
 # 典型会遇下的首次决定，以及“转出 → 平行 → 回航线”的完整过程。
-"""Default velocity-obstacle planner: first decisions and a full encounter."""
+"""Velocity-obstacle planner vo_v1 (comparison only): first decisions and a full encounter."""
 import math
 
 import numpy as np
 
 from collision_avoidance import AvoidanceConfig, Kinematics, Memory, Target, decide
 
-CONFIG = AvoidanceConfig.from_mapping({})
+CONFIG = AvoidanceConfig.from_mapping({"local_planner": "vo_v1"})
 PATH = np.array([[0.0, 0.0], [400.0, 0.0]])
 RADIUS = 1.25
 
@@ -22,9 +22,9 @@ def run(targets, memory=Memory(), config=CONFIG, now=0.0, position=(0.0, 0.0), h
                   kinematics=Kinematics())
 
 
-# 默认就是这套方法，且概率特性、速度障碍、三自由度校核都开。
+# 选这套方法时概率特性、速度障碍、三自由度校核都开。
 def test_defaults():
-    assert CONFIG.local_planner == "vo" and CONFIG.velocity_obstacle_enabled and CONFIG.reachability_enabled
+    assert CONFIG.local_planner == "vo_v1" and CONFIG.velocity_obstacle_enabled and CONFIG.reachability_enabled
     assert CONFIG.encounter_dcpa_factor >= 1.0 and CONFIG.encounter_tcpa > 0
 
 

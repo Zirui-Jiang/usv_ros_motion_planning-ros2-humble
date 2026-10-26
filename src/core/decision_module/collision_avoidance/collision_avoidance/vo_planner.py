@@ -1,4 +1,4 @@
-# 速度障碍 + 会遇状态机的局部规划（local_planner: vo，报告 4.5“VO 与 Predictive DWA”）。做法参照两篇文献：
+# 速度障碍 + 会遇状态机的局部规划（local_planner: vo_v1，10-22 晚的版本，现只作对照；默认见 dwa_planner.py）。做法参照两篇文献：
 # Kuwata 等（IEEE JOE 2014）在速度空间里用碰撞锥加 COLREGs 约束选避让速度；Eriksen 等（Front. Robot. AI 2020）
 # 用 DCPA/TCPA 门槛决定会遇何时开始、何时结束，直航船在紧迫危险前保向保速，机动一次做明显。
 """Velocity-obstacle local planner with a CPA-gated encounter state machine.
@@ -12,8 +12,8 @@ Per planning cycle:
    rollout enters the desired distance. Entry fixes the COLREGs situation;
    the encounter is released once the target is past and opening.
 2. Candidates are constant velocities held over the horizon: course
-   ``route course - vo_course_offsets_deg`` (0 = parallel to the route) at
-   ``vo_speed_factors`` of the planned speed, slowing down along the route,
+   ``route course - vo_v1_course_offsets_deg`` (0 = parallel to the route) at
+   ``vo_v1_speed_factors`` of the planned speed, slowing down along the route,
    the nominal route, the current manoeuvre, and a return leg to the route.
 3. Velocity obstacle: a candidate whose velocity brings it within the
    required distance of a target (stand-on targets: the collision distance)
@@ -93,9 +93,9 @@ def _build(path, position, heading, speed, course, maneuver, now, config, limit)
             point = route.point_at(min(ahead, route.length))
             sb = min(path.project(point)[0], limit)
             add(_RETURN, NEW, 0.0, 1.0, True, position, tuple(path.point_at(sb)), sb, 1, 0.0)
-    for offset in config.vo_course_offsets_deg:
+    for offset in config.vo_v1_course_offsets_deg:
         direction = course - math.radians(offset)
-        for factor in config.vo_speed_factors:
+        for factor in config.vo_v1_speed_factors:
             if held == (round(offset, 6), round(factor, 6)):
                 continue
             a, b = hold_points(direction, factor)
@@ -139,7 +139,7 @@ def _cpa_risky(selected, position, velocity, now, config, own_radius):
     return risky, detail
 
 
-# 一拍避碰决定（local_planner: vo），参数与返回值同 tactical.decide。
+# 一拍避碰决定（local_planner: vo_v1），参数与返回值同 tactical.decide。
 def decide_vo(position, heading, start_speed, now, nominal_path, speed, targets, memory, config, *, own_radius,
               kinematics, static_ok=None, rejoin_limit=math.inf, gate=None, dynamics=None, body_velocity=None,
               terminal=False):

@@ -76,8 +76,9 @@ collision_avoidance:
   # 直航船：原航线在这么多秒内会进入 硬净距 + stand_on_action_margin（米）时才自行避让（规则 17(b)）。
   stand_on_action_time: 30.0
   stand_on_action_margin: 10.0
-  # 局部规划方法（报告 4.5）：vo 为会遇状态机 + 速度障碍选避让速度 + 预测型动态窗口推演评价（默认）；dwa、sbmpc 为早先的两种。
-  local_planner: vo
+  # 局部规划方法（报告 4.5“VO 与 Predictive DWA”）：dwa 为 VO 预筛 + 预测型动态窗口，在可达航速—转艏角速度窗口里采样
+  # “转出 → 平行航线 → 驶过让清后转回”的整段机动，按机会约束与规则筛选、经济代价最小（默认）；vo_v1、dwa_v1、sbmpc 只作对照。
+  local_planner: dwa
   # 目标预测（报告 4.7.2）：左右转弯模式的合计概率（0 为只按匀速），目标位置/航速/航向的一倍标准差（0 为按确定值）。
   # 现在是没有感知侧跟踪器时的先验，感知给出模式概率和协方差后应换成实测值。
   prediction_turn_probability: 0.2

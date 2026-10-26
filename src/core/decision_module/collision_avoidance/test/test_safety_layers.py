@@ -256,7 +256,7 @@ def test_reachability_layer():
 # 预测型动态窗口：对遇右转、交叉让路不左转，净距不小于要求净距；机动标签标明 dwa。
 @pytest.mark.parametrize("item, situation", [((200, 0, -2, 0), "HEAD_ON"), ((120, -120, 0, 2), "CROSSING_GIVE_WAY")])
 def test_dwa_planner(item, situation):
-    dwa = AvoidanceConfig.from_mapping({**SBMPC, "local_planner": "dwa"})
+    dwa = AvoidanceConfig.from_mapping({**SBMPC, "local_planner": "dwa_v1"})
     decision = run([target(*item)], config=dwa)
     assert decision.diagnostics["encounters"][0]["situation"] == situation
     maneuver = decision.memory.maneuver
@@ -274,7 +274,7 @@ def test_dwa_planner(item, situation):
 def test_new_parameter_validation():
     for bad in ({"prediction_turn_probability": 1.0}, {"bow_domain_factor": 0.5}, {"local_planner": "mpc"},
                 {"risk_caution_probability": 0.6, "risk_warning_probability": 0.5}, {"review_mode_weight": 0.0},
-                {"dwa_yaw_rate_samples": 2}, {"reachability_thrust_limit": 1.5}):
+                {"dwa_v1_yaw_rate_samples": 2}, {"reachability_thrust_limit": 1.5}):
         with pytest.raises(ValueError):
             AvoidanceConfig.from_mapping({**SBMPC, **bad})
 

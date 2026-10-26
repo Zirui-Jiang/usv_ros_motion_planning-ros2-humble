@@ -96,7 +96,8 @@ def test_recorder_tracks_coverage_and_episodes():
     result = recorder.metrics(True)
     assert result["targets"]["a"]["covered_by"] is None
     assert result["targets"]["b"]["covered_by"] == 0.0
-    assert result["targets"]["b"]["situations"] == [[5.0, "CROSSING_STAND_ON", None], [30.0, "CROSSING_GIVE_WAY", None]]
+    assert result["targets"]["b"]["situations"] == [[5.0, "CROSSING_STAND_ON", None, None],
+                                                [30.0, "CROSSING_GIVE_WAY", None, None]]
     assert METRICS.situation_at(result["targets"]["b"]["situations"], 10.0) == "CROSSING_STAND_ON"
     assert METRICS.situation_at(result["targets"]["b"]["situations"], 40.0) == "CROSSING_GIVE_WAY"
 

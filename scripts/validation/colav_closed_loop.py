@@ -117,7 +117,8 @@ def run_scenario(plans, *, cfg, speed=2.0, start=START, goal=GOAL, horizon=500.0
                     recorder.maneuver(t, own, maneuver.offset_deg, maneuver.speed_factor, maneuver.label(), truth,
                                       visible, result.avoidance.diagnostics.get("risky"),
                                       result.avoidance.diagnostics.get("rule_departure"),
-                                      result.avoidance.diagnostics.get("emergency"))
+                                      result.avoidance.diagnostics.get("emergency"),
+                                      result.avoidance.diagnostics.get("gb"))
             if result.status in (AlgorithmStatus.SUCCESS, AlgorithmStatus.GOAL_REACHED):
                 route, trajectory = result.route, restart_trajectory_clock(result.trajectory, t)
                 # 与决策节点一样随轨迹附上艇附近的一段航线（机动期间是机动折线），供横向环使用。
@@ -154,7 +155,7 @@ def run_scenario(plans, *, cfg, speed=2.0, start=START, goal=GOAL, horizon=500.0
 # 场景判定（见 colav_metrics.verdict），阈值取当前避碰参数；要求净距按本船航速放大（与决策层一致）。
 def verdict(name, metrics, cfg, speed=2.0):
     config = avoidance_config(cfg)
-    return shared_verdict(name, metrics, safety_distance=config.scaled(speed).safety_distance,
+    return shared_verdict(name, metrics, config=config.scaled(speed), safety_distance=config.scaled(speed).safety_distance,
                           hard_distance=config.hard_distance, stand_on_action_time=config.stand_on_action_time,
                           apparent_course=config.apparent_course_deg)
 

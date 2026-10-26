@@ -107,23 +107,25 @@ class Recorder:
     # 决策层给出的会遇记录（diagnostics["encounters"]）：按进入时刻记下每一段会遇的局面和进入时目标的相对方位（度，
     # 右舷为负；旧记录没有时为 None）。局面锁定到驶过让清，解除后同一目标可能再次会遇（例如被追越的慢船后来又从另一个
     # 方向交叉）。offset 是把进入时刻换到本记录时间轴要减去的量。
+    # 每段另记 GB/T 46851 附录 C 的扇区（旧记录没有时为 None）。
     def encounters(self, items, offset=0.0):
         for item in items or ():
             episodes = self.situations.setdefault(item["id"], [])
             since = round(float(item.get("since", 0.0)) - offset, 2)
             if not episodes or episodes[-1][0] != since:
-                episodes.append([since, item["situation"], item.get("bearing_deg")])
+                episodes.append([since, item["situation"], item.get("bearing_deg"), item.get("sector")])
 
     # 新机动开始：记下改向角、航速系数、此刻与各被看到目标的几何关系，以及此刻有碰撞风险的目标（机动是为它们做的）。
-    # departure 为决策层声明的规则背离（规则 2(b)，没有合规且不碰撞的候选时才会有），emergency 为紧急处置。
+    # departure 为决策层声明的规则背离（规则 2(b)，没有合规且不碰撞的候选时才会有），emergency 为紧急处置；
+    # gb 为决策层这一拍的 GB/T 46851 风险等级（diagnostics["gb"]：各目标的 T(DCRC)、T(DCQS) 等）。
     def maneuver(self, t, own, offset, factor, label, truth, visible_ids, risky_ids=(), departure=None,
-                 emergency=False):
+                 emergency=False, gb=None):
         at = {target_id: geometry(own[:2], own[2], own[3], truth[target_id][:2], truth[target_id][2:4], self.sector,
                                   self.intended_speed)
               for target_id in visible_ids if target_id in truth}
         risky = sorted(i for i in (risky_ids or ()) if i in at)
         self.maneuvers.append(dict(t=round(t, 2), offset=offset, factor=factor, label=label, at=at, risky=risky,
-                                   departure=list(departure or []), emergency=bool(emergency)))
+                                   departure=list(departure or []), emergency=bool(emergency), gb=dict(gb or {})))
 
     def metrics(self, reached, start_y=None):
         result = dict(reached=reached, maneuvers=len(self.maneuvers), maneuver_list=self.maneuvers, targets={},
@@ -146,7 +148,7 @@ class Recorder:
             values = np.array([row[5][target_id][:4] for row in self.rows])
             entry = target_metrics(times, own, values[:, :2], values[:, 2:4], self.own_radius, radius, self.static_speed)
             episodes = self.situations.get(target_id, [])
-            entry.update(situation=situation_at(episodes, entry["time_of_cpa"]), situations=episodes,
+            entry.update(radius=radius, situation=situation_at(episodes, entry["time_of_cpa"]), situations=episodes,
                          first_seen_tcpa=self.first_seen.get(target_id), first_risky=self.first_risky.get(target_id),
                          covered_by=self.covered.get(target_id))
             result["targets"][target_id] = entry
@@ -159,7 +161,7 @@ def situation_at(episodes, t):
     return None if episode is None else episode[1]
 
 
-# 某一时刻有效的会遇段（[进入时刻, 局面, 进入时方位或 None]）；规则同 situation_at。
+# 某一时刻有效的会遇段（[进入时刻, 局面, 进入时方位或 None, 附录 C 扇区或 None]）；规则同 situation_at。
 def episode_at(episodes, t):
     if not episodes:
         return None
@@ -167,7 +169,21 @@ def episode_at(episodes, t):
     for episode in episodes:
         if episode[0] <= t + 1e-6:
             current = episode
-    return list(current) + [None] * (3 - len(current))
+    return list(current) + [None] * (4 - len(current))
+
+
+# 某一时刻会遇段的附录 C 扇区（没有记录时为空串）。
+def sector_at(episodes, t):
+    episode = episode_at(episodes, t)
+    return (episode[3] or "") if episode is not None else ""
+
+
+# 直航船出手时对该目标是否已到碰撞危险临界距离（GB/T 46851 附录 A：让路船本该已经行动）；没有 GB 记录时为 None。
+def _past_dcrc(maneuver, target_id, tolerance=5.0):
+    info = (maneuver.get("gb") or {}).get(target_id)
+    if not info:
+        return None
+    return info.get("t_rc") is not None and info["t_rc"] <= tolerance
 
 
 # 特殊船是否在本船右舷：按进入会遇时的方位（决策层锁定的舷别）；没有记录时按机动开始时的方位。
@@ -186,8 +202,11 @@ def _privileged_on_starboard(episodes, t, at):
 # 秒内行动才算迟缓；目标出现风险时本船已在执行一个机动、且决策继续执行它（covered_by），算行动已在进行。
 # 规则 17：直航船行动时 TCPA 不大于 stand_on_action_time + 10 秒，或两船净距已不大于 safety_distance + close_quarters_margin
 # （让路船显然没有按要求的距离让开，规则 17(a)(ii) 允许直航船行动），都不算过早。
+# config（避碰参数，已按航速放大）给出时按 GB/T 46851 判：安全会遇距离按附录 C 扇区、过首/过尾与目标船长取（config.sda），
+# 直航船同样不得小于它（7.3.2、7.3.1 h）；首次改向下限按表 A.1 与 apparent_course 中较大的（config.initial_turn）；
+# 直航船过早机动按决策层记录的 T(DCRC) 判断（还没到碰撞危险临界距离就机动）。没有 config 时按旧判据。
 def verdict(name, metrics, *, safety_distance, hard_distance, stand_on_action_time, early_tcpa=30.0,
-            apparent_course=30.0, reaction_time=10.0, close_quarters_margin=10.0, expectation=None):
+            apparent_course=30.0, reaction_time=10.0, close_quarters_margin=10.0, expectation=None, config=None):
     expectation = expectation or EXPECTATIONS.get(name, "any")
     reasons = []
     if not metrics.get("reached"):
@@ -204,9 +223,14 @@ def verdict(name, metrics, *, safety_distance, hard_distance, stand_on_action_ti
         alone = len(own) == len(pairwise)
         if clearance < hard_distance:
             reasons.append(f"{target_id}: collision (clearance {clearance} m < {hard_distance} m)")
-        if situation in GIVE_WAY_SITUATIONS or situation == "STATIC":
-            if clearance < safety_distance:
-                reasons.append(f"{target_id} [{situation}]: rule 8(d) clearance {clearance} m < {safety_distance} m")
+        required = safety_distance
+        if config is not None:
+            sector = sector_at(episodes, values["time_of_cpa"])
+            required = round(config.sda(sector, 2.0 * values.get("radius", 0.0), values["crossed_ahead"] is not None), 2)
+        if situation in GIVE_WAY_SITUATIONS or situation == "STATIC" or (
+                config is not None and situation in STAND_ON_SITUATIONS):
+            if clearance < required:
+                reasons.append(f"{target_id} [{situation}]: rule 8(d) / GB 7.3.2 clearance {clearance} m < {required} m")
         if alone and situation == "HEAD_ON" and values["passed_on"] != "port" and clearance < 2.0 * safety_distance:
             reasons.append(f"{target_id}: rule 14 passed starboard-to-starboard at {clearance} m")
         crossing = values["crossed_ahead"]
@@ -226,15 +250,18 @@ def verdict(name, metrics, *, safety_distance, hard_distance, stand_on_action_ti
                 reasons.append(f"{target_id}: rule 16 late action (TCPA {at['tcpa']} s, "
                                f"{first['t'] - (risky_since or 0.0):.0f} s after risk appeared)")
             # 风险出现时已由进行中的机动覆盖的目标，行动就是那个机动（它开始时另有目标，按多船处理），不拿后来的调整查 8(b)。
+            needed = apparent_course if config is None else config.initial_turn(sector_at(episodes, first["t"]))
             if (pairwise and pairwise[0] is first and values.get("covered_by") is None
-                    and first.get("observed_alteration", abs(first["offset"])) < apparent_course
+                    and first.get("observed_alteration", abs(first["offset"])) < needed
                     and first["factor"] > 0.5):
                 reasons.append(f"{target_id}: rule 8(b) alteration not readily apparent ({first['label']})")
         standing = [m for m in pairwise if during(m) in STAND_ON_SITUATIONS]
         if standing:
             at = standing[0]["at"][target_id]
             gap = at["range"] - (values["min_distance"] - values["min_clearance"])
-            if at["tcpa"] > stand_on_action_time + 10.0 and gap > safety_distance + close_quarters_margin:
+            past = _past_dcrc(standing[0], target_id) if config is not None else None
+            if past is False or (past is None and at["tcpa"] > stand_on_action_time + 10.0
+                                 and gap > safety_distance + close_quarters_margin):
                 reasons.append(f"{target_id}: rule 17 stand-on vessel maneuvered early ({at})")
         for maneuver in pairwise:
             at = maneuver["at"][target_id]
@@ -288,6 +315,9 @@ def _multi_target_reasons(targets, maneuvers, safety_distance, stand_on_action_t
                            f"({maneuver['label']})")
 
         def emergency(i):
+            past = _past_dcrc(maneuver, i)
+            if past is not None:
+                return past
             values = targets.get(i, {})
             gap = at[i]["range"] - (values.get("min_distance", 0.0) - values.get("min_clearance", 0.0))
             return at[i]["tcpa"] <= stand_on_action_time + 10.0 or gap <= safety_distance + close_quarters_margin

@@ -259,7 +259,9 @@ class DecisionNode(NavigationInputs):
                     active=maneuver is not None, maneuver=None if maneuver is None else maneuver.label(),
                     maneuver_detail=None if maneuver is None else dict(
                         offset_deg=maneuver.offset_deg, speed_factor=maneuver.speed_factor,
-                        hold_time=maneuver.hold_time, started=maneuver.started, phase=maneuver.phase),
+                        hold_time=maneuver.hold_time, started=maneuver.started, phase=maneuver.phase,
+                        mode=maneuver.mode, waypoint=[float(v) for v in maneuver.waypoint],
+                        rejoin=[float(v) for v in maneuver.rejoin], lateral=float(maneuver.lateral)),
                     error=status.get('error'),
                     decision=status.get('decision'), encounters=status.get('encounters', []),
                     risky=status.get('risky', []),
@@ -269,7 +271,8 @@ class DecisionNode(NavigationInputs):
                     planner=status.get('planner'), risk_levels=status.get('risk_levels', {}),
                     review=status.get('review'), emergency=bool(status.get('emergency', False)),
                     takeover_request=bool(status.get('takeover_request', False)),
-                    rule_departure=status.get('rule_departure'))
+                    rule_departure=status.get('rule_departure'),
+                    gb=status.get('gb', {}), gb_level=status.get('gb_level'), gb_key_ship=status.get('gb_key_ship'))
 
     # PID 热参数随参考同步；LOS 热参数另增规划版本并使旧轨迹失效，但不更换任务号。
     def _apply_parameters(self):

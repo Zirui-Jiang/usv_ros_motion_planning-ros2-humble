@@ -85,8 +85,10 @@ def test_classification(item, situation, role):
 def test_classification_without_rules_and_near_head_on():
     off = AvoidanceConfig.from_mapping({"colregs_enabled": False})
     assert classify((0, 0), 0.0, 2.0, target(200, 0, -2, 0), 0.0, off)[0] == STATIC
+    # 航向相反：左舷 22.5° 以内按对遇；右舷 6° 以内按对遇（GB/T 46851 附录 C），再偏就是右舷交叉（本船同样让路）。
     assert classify((0, 0), 0.0, 2.0, target(200, 30, -2, 0), 0.0, CONFIG)[0] == HEAD_ON
-    assert classify((0, 0), 0.0, 2.0, target(200, -30, -2, 0), 0.0, CONFIG)[0] == HEAD_ON
+    assert classify((0, 0), 0.0, 2.0, target(200, -15, -2, 0), 0.0, CONFIG)[0] == HEAD_ON
+    assert classify((0, 0), 0.0, 2.0, target(200, -30, -2, 0), 0.0, CONFIG) == ("CROSSING_GIVE_WAY", GIVE_WAY)
 
 
 # 规则 18：从左舷来的帆船/捕鱼船等，本船（机动船）也要让路；但本船追越它时仍按追越（规则 13 优先）；锚泊船按静止物。
@@ -97,6 +99,9 @@ def test_privileged_vessels_and_restricted_visibility():
     assert classify((0, 0), 0.0, 2.0, special(150, 150, 0, -2, "sailing"), 0.0, CONFIG) == ("PRIVILEGED_VESSEL", GIVE_WAY)
     assert classify((0, 0), 0.0, 2.0, special(50, 0, 0.8, 0, "fishing"), 0.0, CONFIG) == (OVERTAKING, GIVE_WAY)
     assert classify((0, 0), 0.0, 2.0, special(100, 0, 1.0, 0, "anchored"), 0.0, CONFIG)[0] == STATIC
+    # GB/T 46851 3.11：特殊船需被主动避让，被它追越时本船也让。
+    assert classify((0, 0), 0.0, 2.0, special(-60, 0, 4.0, 0, "not_under_command"), 0.0, CONFIG) == (
+        "PRIVILEGED_VESSEL", GIVE_WAY)
     fog = AvoidanceConfig.from_mapping({"restricted_visibility": True})
     assert classify((0, 0), 0.0, 2.0, target(150, 150, 0, -2), 0.0, fog) == ("RESTRICTED_VISIBILITY", GIVE_WAY)
 

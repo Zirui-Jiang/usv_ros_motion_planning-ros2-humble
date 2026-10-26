@@ -72,6 +72,12 @@ def _clearance(points, times, targets, config, own_radius):
     return float(gap.min()) if gap.size else None
 
 
+# 目标在 time 时刻是否位于轨迹点 row（8 列）的船首方向（相对位置在艏向上的投影为正）。
+def _ahead_of(row, target, time):
+    x, y = target.position_at(time)
+    return (x - row[2]) * math.cos(row[4]) + (y - row[3]) * math.sin(row[4]) > 0.0
+
+
 # 复核一条参考轨迹。points 为 8 列轨迹 (t, s, x, y, 艏向, 曲率, 航速, 加速度)，stamp 为其起点时刻（与目标同一时钟）；
 # limits 为 (velocity_max 米/秒, yaw_rate_max 弧度/秒)。
 def review_trajectory(points, stamp, targets, config, own_radius, limits):
@@ -100,8 +106,11 @@ def review_trajectory(points, stamp, targets, config, own_radius, limits):
             failures.append(f"target clearance {clearance:.2f} m < {config.hard_distance:g} m")
         last = points[-1]
         tail_t, tail = braking_tail(last[2], last[3], last[4], max(float(last[6]), 0.0), config.deceleration)
-        if len(tail):
-            terminal = _clearance(tail, stamp + last[0] + tail_t, targets, config, own_radius)
+        # 刹停段只对末端时刻在本船船首方向的目标复核：从船尾追上来的目标，停船本身就不安全，对它的安全由整条轨迹的
+        # 逐时刻净距负责（否则被快船追越时任何方案都过不了这一项）。
+        ahead = [t for t in targets if _ahead_of(last, t, stamp + last[0])]
+        if len(tail) and ahead:
+            terminal = _clearance(tail, stamp + last[0] + tail_t, ahead, config, own_radius)
             if terminal is not None and terminal < config.hard_distance:
                 failures.append(f"terminal braking clearance {terminal:.2f} m < {config.hard_distance:g} m")
     return Review(not failures, tuple(failures), clearance, terminal)

@@ -62,7 +62,7 @@ def test_head_on_produces_starboard_maneuver_trajectory():
     assert result.trajectory.points[-1, 3] < -5.0
     assert result.trajectory.goal == pytest.approx(GOAL[:2])
     np.testing.assert_allclose(result.route, plain.route)
-    assert outcome.polyline is not None and outcome.polyline[1, 1] < 0
+    assert outcome.polyline is not None and outcome.polyline[:, 1].min() < 0 <= outcome.polyline[:, 1].max() + 1.0
     assert outcome.diagnostics['decision'] == 'new'
 
 

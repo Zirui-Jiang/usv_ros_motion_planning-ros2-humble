@@ -12,16 +12,17 @@ class Polyline:
         if values.ndim != 2 or values.shape[1] < 2 or not len(values) or not np.isfinite(values[:, :2]).all():
             raise ValueError("polyline needs a finite (N, 2) array with N >= 1")
         values = values[:, :2]
-        keep = np.r_[True, np.linalg.norm(np.diff(values, axis=0), axis=1) > 1e-6]
+        delta = np.diff(values, axis=0)
+        keep = np.concatenate(([True], np.hypot(delta[:, 0], delta[:, 1]) > 1e-6))
         self.points = values[keep].copy()
         self.points.setflags(write=False)
-        steps = np.linalg.norm(np.diff(self.points, axis=0), axis=1)
-        self.cumulative = np.r_[0.0, np.cumsum(steps)]
+        delta = np.diff(self.points, axis=0)
+        self.cumulative = np.concatenate(([0.0], np.cumsum(np.hypot(delta[:, 0], delta[:, 1]))))
         self.length = float(self.cumulative[-1])
 
     # 弧长 s（可为数组）处的点；超出两端时取端点。
     def point_at(self, s):
-        s = np.clip(np.asarray(s, dtype=float), 0.0, self.length)
+        s = np.minimum(np.maximum(np.asarray(s, dtype=float), 0.0), self.length)
         if len(self.points) == 1:
             return np.broadcast_to(self.points[0], s.shape + (2,)).copy()
         x = np.interp(s, self.cumulative, self.points[:, 0])

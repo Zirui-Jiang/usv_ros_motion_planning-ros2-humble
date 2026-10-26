@@ -6,7 +6,7 @@
 Each candidate is either the nominal route (possibly at reduced speed for a
 while), a two-leg detour (hold a course offset from the route direction to an
 avoidance point A, then return to a rejoin point B on the route), or, with
-``local_planner: dwa``, a predictive dynamic-window sample (hold a yaw rate
+``local_planner: dwa_v1``, a predictive dynamic-window sample (hold a yaw rate
 for a while at a reachable speed, then return to the route). Candidates whose
 first leg is inside a target's velocity obstacle are dropped. The rest are
 rolled out with the own vessel's yaw-rate and acceleration limits, compared
@@ -72,10 +72,14 @@ class Maneuver:
     turn_time: float = 0.0
     # 这次机动已经在为哪些目标避让（开始时有风险的目标，继续执行期间新出现风险的也算）。
     targets: tuple = ()
-    # 速度障碍局部规划（local_planner: vo）的机动方式：hold 保持航向 course（绝对，弧度）与航速，slow 沿原航线降速，
+    # 速度障碍局部规划（local_planner: vo_v1）的机动方式：hold 保持航向 course（绝对，弧度）与航速，slow 沿原航线降速，
     # return 从船位驶向回归点 rejoin 回到原航线；其余规划方法为空。
+    # 默认局部规划（local_planner: dwa）的机动方式：offset 偏置平行航线（path 为整条执行折线，lateral 为平行段离原航线的
+    # 横距，米，左正；waypoint 为开始回归处，rejoin 为回到航线处），dwa_return 为平滑回到原航线（path 同上）。
     mode: str = ""
     course: float | None = None
+    path: tuple = ()
+    lateral: float = 0.0
 
     # 沿原航线降速（没有避让点和回归点，三点都是开始时的船位）；0 度的两段式（平行航线方向）不算。
     @property
@@ -85,6 +89,15 @@ class Maneuver:
     # 便于日志和状态显示的简短描述。
     def label(self):
         speed = "" if self.speed_factor >= 1.0 else f" speed x{self.speed_factor:g}"
+        if self.mode == "offset":
+            if abs(self.lateral) < 0.5:
+                return f"keep to route{speed}"
+            side = "starboard" if self.lateral < 0 else "port"
+            if self.offset_deg == 0.0:
+                return f"parallel {side} {abs(self.lateral):.0f} m{speed}"
+            return f"offset {side} {abs(self.lateral):.0f} m{speed} (out {abs(self.offset_deg):.0f} deg)"
+        if self.mode == "dwa_return":
+            return "smooth return to route"
         if self.mode == "hold":
             if self.offset_deg == 0.0:
                 return f"parallel to route{speed} (hold course)"
@@ -289,10 +302,10 @@ def _candidates(path, position, heading, speed, now, maneuver, config, rejoin_li
     return _assemble(rows, path, grid, ax, ay, sb, np.full(len(grid), np.nan))
 
 
-# 预测型动态窗口的候选（报告 4.5）：在可达的“航速—转艏角速度”窗口中采样并滚动展开。每个样本为（目标航速 = 原航速 ×
-# dwa_speed_factors，转艏角速度取 ±yaw_rate_max 上 dwa_yaw_rate_samples 档中与转向同号的非零值），保持到艏向转到终了
-# 艏向为止，再沿终了艏向直航 dwa_keep_times 秒，之后回到原航线，推演满 horizon 秒。终了艏向 = 原航线方向 −
-# dwa_heading_offsets_deg（右舷为正，0 为与航线平行），转向取从此刻艏向转过去较近的一侧；与此刻艏向相差不到 2° 时
+# 10-22 版预测型动态窗口（dwa_v1，只作对照）的候选：在可达的“航速—转艏角速度”窗口中采样并滚动展开。每个样本为（目标航速 = 原航速 ×
+# dwa_v1_speed_factors，转艏角速度取 ±yaw_rate_max 上 dwa_v1_yaw_rate_samples 档中与转向同号的非零值），保持到艏向转到终了
+# 艏向为止，再沿终了艏向直航 dwa_v1_keep_times 秒，之后回到原航线，推演满 horizon 秒。终了艏向 = 原航线方向 −
+# dwa_v1_heading_offsets_deg（右舷为正，0 为与航线平行），转向取从此刻艏向转过去较近的一侧；与此刻艏向相差不到 2° 时
 # 就是保持此刻艏向直航（转艏角速度 0），此刻艏向不在任何终了艏向附近时另有一组保持此刻艏向直航的样本。
 # 终了艏向按原航线定，相邻两拍的样本集合不随艏向漂移，同一终了艏向、同一航速的样本就是当前机动的延续。
 # 动态窗口的可达性在推演里体现：航速按加减速上限趋向样本航速，转艏角速度不超过上限。
@@ -301,20 +314,20 @@ def _dwa_candidates(path, position, heading, speed, start_speed, now, maneuver, 
     limit = min(path.length, rejoin_limit)
     rows = _base_rows(path, position, now, maneuver, config, limit)
     course = _route_course(path, position, speed, heading)
-    levels = np.linspace(-kinematics.yaw_rate_max, kinematics.yaw_rate_max, config.dwa_yaw_rate_samples)
+    levels = np.linspace(-kinematics.yaw_rate_max, kinematics.yaw_rate_max, config.dwa_v1_yaw_rate_samples)
     # 两侧对称的档位取绝对值后去重（linspace 两侧的值差一个舍入误差，先取整再去重）。
     levels = np.unique(np.round(np.abs(levels[np.abs(levels) > 1e-9]), 9))
     samples = []
     current = -math.degrees((heading - course + math.pi) % (2.0 * math.pi) - math.pi)
-    offsets = list(config.dwa_heading_offsets_deg)
+    offsets = list(config.dwa_v1_heading_offsets_deg)
     if min(abs(current - o) for o in offsets) >= 2.0:
         offsets.append(current)
     for offset in offsets:
         turn = (course - math.radians(offset) - heading + math.pi) % (2.0 * math.pi) - math.pi
         rates = [0.0] if abs(turn) < math.radians(2.0) else [math.copysign(level, turn) for level in levels]
         for rate in rates:
-            for factor in config.dwa_speed_factors:
-                for keep in config.dwa_keep_times:
+            for factor in config.dwa_v1_speed_factors:
+                for keep in config.dwa_v1_keep_times:
                     if rate == 0.0 and keep <= 0.0:
                         continue
                     samples.append((offset, rate, factor, 0.0 if rate == 0.0 else turn / rate, keep))
@@ -600,7 +613,7 @@ def _alterations(candidates, position, heading):
 def _maneuver_costs(candidates, encounters, config, alteration=None, fresh=None):
     offset = np.abs(candidates.offset) / 90.0
     slowdown = 1.0 - candidates.factor
-    longest = max(max(config.hold_times), max(config.dwa_keep_times))
+    longest = max(max(config.hold_times), max(config.dwa_v1_keep_times))
     cost = (config.weight_course * offset ** 2 + config.weight_speed * slowdown
             + config.weight_duration * (candidates.hold / longest) * (offset + slowdown))
     roles = {e.role for e in encounters}
@@ -648,7 +661,12 @@ def decide(position, heading, start_speed, now, nominal_path, speed, targets, me
            own_radius, kinematics=Kinematics(), static_ok=None, rejoin_limit=math.inf, gate=None, dynamics=None,
            body_velocity=None, terminal=False):
     """Return a :class:`Decision` for this planning cycle."""
-    if config.local_planner == "vo":
+    if config.local_planner == "dwa":
+        from .dwa_planner import decide_dwa
+        return decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets, memory, config,
+                          own_radius=own_radius, kinematics=kinematics, static_ok=static_ok, rejoin_limit=rejoin_limit,
+                          gate=gate, dynamics=dynamics, body_velocity=body_velocity, terminal=terminal)
+    if config.local_planner == "vo_v1":
         from .vo_planner import decide_vo
         return decide_vo(position, heading, start_speed, now, nominal_path, speed, targets, memory, config,
                          own_radius=own_radius, kinematics=kinematics, static_ok=static_ok, rejoin_limit=rejoin_limit,
@@ -718,7 +736,7 @@ def decide(position, heading, start_speed, now, nominal_path, speed, targets, me
         risks = update_risks(memory.risks, {t.id: SAFE for t in selected}, now, config)
         return finish("resume" if maneuver is not None else "clear", encounters, risks)
     # 推演全部候选（第 0 个是原航线）。推演耗时主要随步数、而非候选数增长，所以不再单独先推演原航线。
-    if config.local_planner == "dwa":
+    if config.local_planner == "dwa_v1":
         candidates = _dwa_candidates(path, position, heading, speed, start_speed, now, maneuver, config, kinematics,
                                      rejoin_limit)
     else:

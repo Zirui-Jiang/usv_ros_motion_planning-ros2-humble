@@ -142,7 +142,8 @@ def run(plans, config, *, speed=2.0, detection=300.0, horizon=None, decision_per
             if maneuver is not None and not kept:
                 recorder.maneuver(t, state, maneuver.offset_deg, maneuver.speed_factor, maneuver.label(), truth,
                                   [p.id for p in visible], decision.diagnostics.get("risky"),
-                                  decision.diagnostics.get("rule_departure"), decision.diagnostics.get("emergency"))
+                                  decision.diagnostics.get("rule_departure"), decision.diagnostics.get("emergency"),
+                                  decision.diagnostics.get("gb"))
             execution = decision.execution
             points = path if execution is None or execution.points is None else execution.points
             follow, factor = Polyline(points), (1.0 if execution is None else execution.speed_factor)
@@ -187,7 +188,8 @@ def _job(job):
                            dropout=options["dropout"], noise=options["noise"], seed=seed, own_radius=hull_radius(robot),
                            dynamics=planar_model(robot if dynamics == "auto" else dynamics, config))
     # 判据的要求净距与决策层一致：按本船计划航速放大。
-    passed, reasons = verdict(f"seed{seed}", metrics, safety_distance=config.scaled(options["speed"]).safety_distance,
+    passed, reasons = verdict(f"seed{seed}", metrics, config=config.scaled(options["speed"]),
+                              safety_distance=config.scaled(options["speed"]).safety_distance,
                               hard_distance=config.hard_distance, stand_on_action_time=config.stand_on_action_time,
                               apparent_course=config.apparent_course_deg)
     return dict(seed=seed, passed=passed, reasons=reasons, metrics=metrics,

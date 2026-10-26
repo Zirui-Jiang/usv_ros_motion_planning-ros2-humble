@@ -61,8 +61,10 @@ class RuleEvaluation:
 # alteration 为各候选第一段相对此刻艏向的实际改向角（度），用于判断改向是否明显（规则 8(b)）；缺省按改向角 offset。
 # apparent 为假时不查改向是否明显（新机动只是对已在避让的目标的调整，不是首次行动）。
 # side_targets 为上一次改向（舷别 side）所针对的目标编号。
+# stand_on_emergencies（{目标编号: 是否紧迫}）给出时直接用它作直航船的出手条件（dwa 按 GB/T 46851 的口径算），
+# 否则按 stand_on_action_time / stand_on_action_margin 判断。
 def evaluate_rules(offset, factor, new, encounters, targets, xs, ys, ps, clearance, relative, config, side=0.0,
-                   intended=None, default=0, alteration=None, apparent=True, side_targets=()):
+                   intended=None, default=0, alteration=None, apparent=True, side_targets=(), stand_on_emergencies=None):
     count = len(offset)
     cost = np.zeros(count)
     flags = np.zeros(count, dtype=np.int64)
@@ -80,7 +82,9 @@ def evaluate_rules(offset, factor, new, encounters, targets, xs, ys, ps, clearan
         if encounter is None:
             continue
         closest = clearance["closest"][0, i]
-        if encounter.role == STAND_ON:
+        if encounter.role == STAND_ON and stand_on_emergencies is not None:
+            emergencies[target.id] = bool(stand_on_emergencies.get(target.id, False))
+        elif encounter.role == STAND_ON:
             # 紧迫危险（规则 17(b)）：保向保速（default）会进入 硬净距 + 余量，且在 stand_on_action_time 秒内到达；
             # 或者已经处在近距离（此刻中心距离小于期望距离）而保向保速还会更近——相对速度很小的缓慢逼近按时间判断会太晚。
             danger = clearance["hard"][i] + config.stand_on_action_margin
@@ -170,12 +174,15 @@ def evaluate_rules(offset, factor, new, encounters, targets, xs, ys, ps, clearan
                 cost += config.weight_rule * port
                 flags |= np.where(new & port, STAND_ON_PORT, 0)
     if any_give_way and apparent:
-        # 规则 8(b)：让路船的改向要大到对方容易察觉；降速到一半及以下也算明显的行动。
+        # 规则 8(b)：让路船的改向要大到对方容易察觉；降速到一半及以下也算明显的行动。改向下限按局面取 GB/T 46851 表 A.1
+        # 的常用改向角与 apparent_course_deg 中较大的（多条让路对象取最大）。
+        needed = max((config.initial_turn(e.sector) for e in encounters if e.role == GIVE_WAY),
+                     default=config.apparent_course_deg)
         if alteration is None:
-            small = new & (np.abs(offset) > 0) & (np.abs(offset) < config.apparent_course_deg) & (factor > 0.5)
+            small = new & (np.abs(offset) > 0) & (np.abs(offset) < needed) & (factor > 0.5)
         else:
             # 沿原航线的降速候选系数都不超过 0.5，不会落进来；航速不变的新机动按实际改向角判断。
-            small = new & (alteration < config.apparent_course_deg + config.apparent_margin_deg) & (factor > 0.5)
+            small = new & (alteration < needed + config.apparent_margin_deg) & (factor > 0.5)
         flags |= np.where(small, NOT_APPARENT, 0)
     if side != 0.0 and not (side < 0 and starboard_required):
         # 规则 8：已为仍在会遇中的目标向一舷改向，又向另一舷改向。例外：先前向左（为别的船或规则背离），现在另一条船

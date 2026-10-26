@@ -29,6 +29,7 @@ ROLES = {HEAD_ON: GIVE_WAY, CROSSING_GIVE_WAY: GIVE_WAY, OVERTAKING: GIVE_WAY, P
 
 # 对一个目标的会遇记录：局面、责任、进入时刻与最近一次看到的时刻（秒），以及进入时目标相对本船艏向的方位
 # （弧度，右舷为负）。方位随局面一起锁定：规则 18 的特殊船在哪一舷决定能否向左让路，不能因本船转向后方位变了就改判。
+# sector 为 GB/T 46851 附录 C 的扇区（sector_of），安全会遇距离与首次改向角按它查表。
 @dataclass(frozen=True)
 class Encounter:
     target_id: str
@@ -37,14 +38,33 @@ class Encounter:
     since: float
     last_seen: float
     bearing: float = 0.0
+    sector: str = ""
 
     def as_dict(self):
         return dict(id=self.target_id, situation=self.situation, role=self.role, since=self.since,
-                    bearing_deg=round(math.degrees(self.bearing), 1))
+                    bearing_deg=round(math.degrees(self.bearing), 1), sector=self.sector)
+
+
+# GB/T 46851 附录 C 的扇区：对遇、追越、被追越、静止物按局面；其余按进入会遇时目标相对本船艏向的方位（顺时针，度）：
+# 6～67.5 右舷交叉、67.5～180 右正横（含正横后）、180～292.5 左正横、292.5～350 左舷交叉，350～6 按对遇查表。
+def sector_of(situation, bearing):
+    if situation in (HEAD_ON, OVERTAKING, OVERTAKEN, STATIC):
+        return {HEAD_ON: "head_on", OVERTAKING: "overtaking", OVERTAKEN: "overtaken", STATIC: "static"}[situation]
+    clockwise = (-math.degrees(bearing)) % 360.0
+    if clockwise < 6.0 or clockwise >= 350.0:
+        return "head_on"
+    if clockwise < 67.5:
+        return "right_crossing"
+    if clockwise < 180.0:
+        return "right_abeam"
+    if clockwise < 292.5:
+        return "left_abeam"
+    return "left_crossing"
 
 
 # 按当前几何关系分类：own_course 为本船对地航向（弧度），速度米/秒。返回 (局面, 责任)。
-# 优先级：静止物 → 能见度不良（规则 19，第二节各条不适用）→ 追越（规则 13 优先于 18）→ 让路给特殊船（规则 18）→ 对遇 → 交叉。
+# 优先级：静止物 → 能见度不良（规则 19，第二节各条不适用）→ 本船追越（规则 13）→ 让路给特殊船（规则 18；GB/T 46851 3.11
+# 特殊船“需被主动避让”，被它追越时本船也让）→ 被追越 → 对遇 → 交叉。
 def classify(own_position, own_course, own_speed, target, time, config):
     """Classify the encounter with ``target`` at ``time``."""
     if (not config.colregs_enabled or target.speed < config.static_speed
@@ -64,14 +84,15 @@ def classify(own_position, own_course, own_speed, target, time, config):
     # 规则 13：从对方正横后 22.5 度以外赶上即为追越，一直到驶过让清。
     if abs(aspect) > sector and closing:
         return OVERTAKING, GIVE_WAY
-    if abs(bearing) > sector and closing:
-        return OVERTAKEN, STAND_ON
-    # 规则 18：机动船给失控、操纵受限、限于吃水、捕鱼和帆船让路（被它追越时仍按规则 13，上面已处理）。
+    # 规则 18：机动船给失控、操纵受限、限于吃水、捕鱼和帆船让路；GB/T 46851 3.11 要求主动避让特殊船，被它追越时也让。
     if target.category in PRIVILEGED_CATEGORIES:
         return PRIVILEGED_VESSEL, GIVE_WAY
-    # 规则 14：航向相反或接近相反、对方在正前方附近。
+    if abs(bearing) > sector and closing:
+        return OVERTAKEN, STAND_ON
+    # 规则 14：航向相反或接近相反、对方在正前方附近（左舷 head_on_bearing_deg、右舷 head_on_starboard_deg 以内；
+    # 方位左正右负）。右舷再偏一点是右舷交叉，本船同样让路、向右转。
     if (abs(course_difference) > math.pi - math.radians(config.head_on_course_deg)
-            and abs(bearing) < math.radians(config.head_on_bearing_deg)):
+            and -math.radians(config.head_on_starboard_deg) <= bearing < math.radians(config.head_on_bearing_deg)):
         return HEAD_ON, GIVE_WAY
     # 规则 15/17：交叉相遇，看见对方在本船右舷的让路。
     if bearing < 0:
@@ -110,11 +131,12 @@ def update_encounters(previous, targets, risky, own_position, own_course, own_sp
         if encounter.situation == STATIC and target.speed >= config.static_speed:
             # 先前静止的目标开始运动：按此刻几何重新定局面（只有船舶会遇才锁定局面）。
             situation, role = classify(own_position, course, speed, target, now, config)
-            encounter = Encounter(target.id, situation, role, now, now, _bearing(own_position, course, target, now))
+            bearing = _bearing(own_position, course, target, now)
+            encounter = Encounter(target.id, situation, role, now, now, bearing, sector_of(situation, bearing))
         result[encounter.target_id] = replace(encounter, last_seen=now)
     for target in targets:
         if target.id in risky and target.id not in result:
             situation, role = classify(own_position, course, speed, target, now, config)
-            result[target.id] = Encounter(target.id, situation, role, now, now,
-                                          _bearing(own_position, course, target, now))
+            bearing = _bearing(own_position, course, target, now)
+            result[target.id] = Encounter(target.id, situation, role, now, now, bearing, sector_of(situation, bearing))
     return tuple(result[key] for key in sorted(result))

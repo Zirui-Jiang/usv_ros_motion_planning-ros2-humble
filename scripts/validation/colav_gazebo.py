@@ -235,7 +235,7 @@ def run_trial(args, rclpy, probe, name, scenario_path, directory):
             if started_at is not None and started_at != previous:
                 recorder.maneuver(elapsed, own, detail["offset_deg"], detail["speed_factor"], avoidance.get("maneuver"),
                                   truth, probe.visible, avoidance.get("risky"), avoidance.get("rule_departure"),
-                                  avoidance.get("emergency"))
+                                  avoidance.get("emergency"), avoidance.get("gb"))
             previous = started_at
             if t >= next_sample:
                 next_sample = t + 0.1
@@ -257,7 +257,8 @@ def run_trial(args, rclpy, probe, name, scenario_path, directory):
                        final_counters=(probe.status or {}).get("counters", {}))
         result.update(rows=rows, final_status=probe.status, start_time=start_time, metrics=metrics)
         passed, reasons = verdict(name, metrics, safety_distance=args.safety_distance, hard_distance=args.hard_distance,
-                                  stand_on_action_time=args.stand_on_action_time)
+                                  stand_on_action_time=args.stand_on_action_time,
+                                  config=AvoidanceConfig.from_mapping({}).scaled(args.speed))
         if metrics["avoidance_errors"]:
             passed, reasons = False, reasons + [f"{metrics['avoidance_errors']} samples with avoidance errors"]
         result.update(passed=passed, reasons=reasons)
