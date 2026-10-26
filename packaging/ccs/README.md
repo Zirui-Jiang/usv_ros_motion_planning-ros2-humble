@@ -44,12 +44,12 @@ pytest.ini, conftest.py   源码测试入口
 包的路径不能有中文（ROS 的接口生成器不认），所以先复制到 WSL 主目录再构建：
 
 ```bash
-cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261026 ~/
-cd ~/usv_ccs_sim_20261026
+cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261026_v2 ~/
+cd ~/usv_ccs_sim_20261026_v2
 bash scripts/build_ccs.bash
 ```
 
-看到 `Summary: 13 packages finished` 就是成功了（本机全新构建约 40 秒）。构建结果在包里的 `build/`、`install/`、`log/`。
+看到 `Summary: 13 packages finished` 就是成功了（本机全新构建约 50 秒）。构建结果在包里的 `build/`、`install/`、`log/`。
 改了 `src/` 下任何 YAML 都要重新构建（启动时读的是安装区里的副本），或者见下文"改参数"用 `--bridge-params` 指定。
 
 ## 第二步：本机自测（不需要平台、后端和 LaDDS）
@@ -60,7 +60,7 @@ bash scripts/build_ccs.bash
 终端 1（仿冒平台）：
 
 ```bash
-cd ~/usv_ccs_sim_20261026
+cd ~/usv_ccs_sim_20261026_v2
 source /opt/ros/humble/setup.bash && source install/setup.bash
 ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.5 \
     --route "0,0;12000,0" --targets "1,2500,-1500,0,10;2,9000,0,270,12,100,18"
@@ -69,7 +69,7 @@ ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.
 终端 2（导航栈，另开一个新终端）：
 
 ```bash
-cd ~/usv_ccs_sim_20261026
+cd ~/usv_ccs_sim_20261026_v2
 bash scripts/start_ccs.bash --relay-host 127.0.0.1 --origin 30.5,114.4 --sda-nm 0.5
 ```
 
@@ -79,10 +79,10 @@ bash scripts/start_ccs.bash --relay-host 127.0.0.1 --origin 30.5,114.4 --sda-nm 
 终端 1 打印收到的避让上报（`t=` 是场景秒），场景结束时打印与每条目标船的最近距离。本机实测：
 
 ```text
-fake CCS: t=3 s $OSCA,0,55.0,667
-fake CCS: t=3 s $OSBHV,CA
-fake CCS: scene 1 target 1 closest 1397 m (0.75 nm) at t=291 s, SDA 0.5 nm: ok
-fake CCS: scene 1 target 2 closest 1189 m (0.64 nm) at t=670 s, SDA 0.5 nm: ok
+fake CCS: t=4 s $OSCA,0,55.0,668
+fake CCS: t=4 s $OSBHV,CA
+fake CCS: scene 1 target 1 closest 1397 m (0.75 nm) at t=290 s, SDA 0.5 nm: ok
+fake CCS: scene 1 target 2 closest 1190 m (0.64 nm) at t=670 s, SDA 0.5 nm: ok
 ```
 
 即开场向右改向 55°，一次机动让过两条船，两个最近距离都大于要求的 0.5 海里（926 米）。12 分钟后仿冒平台自行退出，
@@ -90,6 +90,20 @@ fake CCS: scene 1 target 2 closest 1189 m (0.64 nm) at t=670 s, SDA 0.5 nm: ok
 
 有运动目标时不要给仿冒平台加 `--speedup`：导航栈按墙钟预测目标，加速后目标实际走得比预测快。仿冒平台的其他用法见
 `docs/ccs-platform.md` 的"运行"一节。
+
+换场景只改终端 1 的 `--targets` 和 `--minutes`（终端 2 不用动）。`--targets` 每条目标写成"编号,东向米,北向米,航向度,航速节"，
+多条用分号隔开；本船从 (0, 0) 以 16 节向东（航向 090°）出发。下面是 2026-10-26 本机实测过的四个典型场景（航线都是
+`--route "0,0;12000,0"`，安全会遇距离 0.5 海里）：
+
+| 场景 | `--minutes` | `--targets` | 实测：动作，与各目标最近距离 |
+|---|---|---|---|
+| 对遇 | 15 | `"1,7000,0,270,12"` | 右转 55°，1150 米 |
+| 交叉相遇（右舷来船，本船让路） | 15 | `"1,4000,-3000,0,12"` | 右转 55°，1273 米 |
+| 追越（前方同向慢船） | 20 | `"1,2500,0,90,6"` | 左转 40° 从慢船左侧越过，1151 米 |
+| 多船（对遇 + 右舷交叉 + 左舷交叉） | 20 | `"1,9000,0,270,10;2,4500,-3500,0,12;3,6000,3000,180,8"` | 右转 55°，复航途中再为 3 号右转 40°；2282、2251、1148 米 |
+
+四个场景都没有低于 0.5 海里（926 米），都上报了避让和复航，没有紧急处置。同一电脑上多开几组同时跑时，每组要用不同的
+ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`，导航栈 `--port`、`--relay-port`，终端里 `export ROS_DOMAIN_ID=...`）。
 
 ## 第三步：接平台联调
 
@@ -99,7 +113,7 @@ fake CCS: scene 1 target 2 closest 1189 m (0.64 nm) at t=670 s, SDA 0.5 nm: ok
 1. Windows（PowerShell），在本包的 Windows 副本里起 LaDDS 中继（窗口保持打开）：
 
    ```powershell
-   cd E:\CCS仿真交付\usv_ccs_sim_20261026
+   cd E:\CCS仿真交付\usv_ccs_sim_20261026_v2
    powershell -ExecutionPolicy Bypass -File scripts\start_ladds_route_relay.ps1
    ```
 
@@ -108,7 +122,7 @@ fake CCS: scene 1 target 2 closest 1189 m (0.64 nm) at t=670 s, SDA 0.5 nm: ok
 2. WSL：
 
    ```bash
-   cd ~/usv_ccs_sim_20261026
+   cd ~/usv_ccs_sim_20261026_v2
    bash scripts/start_ccs.bash --host <平台 IP> --origin <场景附近的纬度,经度> --sda-nm <安全会遇距离，海里>
    ```
 
@@ -120,14 +134,21 @@ fake CCS: scene 1 target 2 closest 1189 m (0.64 nm) at t=670 s, SDA 0.5 nm: ok
    握手只说明连上了，**不会开船**：要等后端下发航线任务（用户在前端画线、下发 0211），决策给出参考轨迹后适配节点才开始发
    舵令和车钟，期间有会遇就避让并上报 `$OSCA`、`$OSBHV`。任务结束或取消后发停船指令（车钟 0）。
 
-对端若是没有"开始场景"（`@BGNSC`）这一步的简化测试工具，复制一份适配节点参数，把 `require_scenario_start` 改成 `false`
-（收到 `@SCOS` 就开始）：
+对端若是同事自写的简化测试工具（2026-10-26 现场那种：没有"开始场景" `@BGNSC` 这一步、不发速度表），用下面的命令生成
+一份改过两项的适配节点参数再启动：
 
 ```bash
-cp install/usv_ccs_bridge/share/usv_ccs_bridge/config/ccs_bridge.yaml ~/ccs_bridge_local.yaml
-# 编辑 ~/ccs_bridge_local.yaml：require_scenario_start: false
-bash scripts/start_ccs.bash --host <平台 IP> --origin <纬度,经度> --sda-nm <海里> --bridge-params ~/ccs_bridge_local.yaml
+cd ~/usv_ccs_sim_20261026_v2
+sed -e 's/require_scenario_start: true/require_scenario_start: false/' \
+    -e 's/jet_steering_basis: "thrust"/jet_steering_basis: "speed"/' \
+    install/usv_ccs_bridge/share/usv_ccs_bridge/config/ccs_bridge.yaml > ~/ccs_bridge_test_tool.yaml
+bash scripts/start_ccs.bash --host <测试工具 IP> --origin <纬度,经度> --sda-nm <海里> --bridge-params ~/ccs_bridge_test_tool.yaml
 ```
+
+- `require_scenario_start: false`：收到 `@SCOS` 就算场景开始，不等 `@BGNSC`。
+- `jet_steering_basis: "speed"`：舵效按实际航速估算。测试工具不发速度表、船也加不起速时，默认的 `"thrust"`（按车钟推力估算）
+  会以为 1° 舵就够，结果舵令只在 0、1 之间跳，船不转。
+- 测试工具对 `$OSCA`、`$OSBHV` 回 `ERR_NA` 是对方不支持避让上报，不影响舵令车钟。
 
 中继同一时间只接一个桥，不要同时跑别的 LaDDS 联调。停止：在 WSL 终端按 Ctrl+C。
 
@@ -154,7 +175,7 @@ bash scripts/start_ccs.bash --host <平台 IP> --origin <纬度,经度> --sda-nm
 时沿用已设的值；观察终端必须与它一致，否则什么都看不到）：
 
 ```bash
-source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261026/install/setup.bash
+source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261026_v2/install/setup.bash
 export ROS_DOMAIN_ID=45 ROS_LOCALHOST_ONLY=1
 ros2 topic echo /wamv/ccs/status
 ```
@@ -174,6 +195,10 @@ ros2 topic echo /wamv/ccs/status
 | 代价地图打印 `Timed out waiting for transform` | 收到第一包 0411 之前都会这样，正常 |
 | 平台回 `$SCCNF` 的 `ERR_NA` | 默认已不发 `$SCCNF`；用的是旧参数文件时把 `declare_safe_distance` 设为 false |
 | `ros2 topic echo` 什么都没有 | 观察终端的 `ROS_DOMAIN_ID`、`ROS_LOCALHOST_ONLY` 与导航栈不一致 |
+| 一开场就一直"紧急处置，请求人工接管"，船沿原航线直开 | 找不到能在安全会遇距离外通过的机动。最常见是航线太短：避让后要在**下一个航点之前**回到航线，0.2 海里时偏出加回归就要约 1 千米航线，0.5 海里时要两三千米；中间的航点即使在同一条直线上也算。测会遇场景时把航线画成一条够长的直线（越过预计会遇点两三千米以上）、中间不放航点，目标开在安全会遇距离几倍以外 |
+| 目标已经很近时状态显示"紧迫局面"并请求人工接管 | 目标已进入安全会遇距离，任何机动都保不住这个距离，按设计请求人工接管；目标驶过让清后自动解除 |
+| 本船航速、艏向突然跳变（例如航速一下变成几十节、艏向每秒变十几度） | 多半是平台或后端给的本船数据出了问题（本系统发的舵令车钟做不出这种变化）；先查平台那边，再重开场景 |
+| 平台对 `$OSCA`、`$OSBHV` 回 `ERR_NA` | 对端不支持避让上报（简化测试工具常见），不影响舵令车钟 |
 | 中继报"未找到 LaDDS.dll" | SDK 没放进 `local\ladds\`，见"运行环境" |
 
 ## 改参数
@@ -196,19 +221,19 @@ ros2 topic echo /wamv/ccs/status
 ## 运行源码测试（可选）
 
 ```bash
-cd ~/usv_ccs_sim_20261026
+cd ~/usv_ccs_sim_20261026_v2
 source /opt/ros/humble/setup.bash && source install/setup.bash
 export ROS_DOMAIN_ID=194 ROS_LOCALHOST_ONLY=1
 python3 -m pytest -q
 ```
 
-本机实测 1601 项通过、14 项跳过（跳过的要用完整仓库里的仿真世界、海图、验证脚本，或只在 Windows 上运行）。
+本机实测 1611 项通过、14 项跳过（跳过的要用完整仓库里的仿真世界、海图、验证脚本，或只在 Windows 上运行）。
 不 `source install/setup.bash` 也能跑，但 ROS 相关的测试会跳过，跳过不算通过。
 
 ## 验证情况与限制
 
 - 2026-10-26 在本机按"新电脑"的条件验证过本包：WSL Ubuntu 22.04，干净环境，只加载 `/opt/ros/humble`。
-  全新构建 13 个包约 40 秒；源码测试结果见上；仿冒平台 1 倍速跑第二步的场景，结果见上，运行的节点只加载了本包的安装区。
+  全新构建 13 个包约 50 秒；源码测试结果见上；仿冒平台 1 倍速跑第二步的场景，结果见上，运行的节点只加载了本包的安装区。
 - 没有接过真实 CCS 平台和后端。与现场测试工具联调时握手通过，但对方对舵令 `$OSRUD` 回过 `ERR_FIELD`，格式还要与对方核对
   （本包按协议 109 版发 `$OSRUD,FU,<左舵角>,<右舵角>`）。
 - 救助艇的总推力、喷口力臂是估算值，控制器增益是在仿冒平台的简化船模上调的；到平台上先看 `/wamv/ccs/status` 和平台回传的实际舵角再调。
