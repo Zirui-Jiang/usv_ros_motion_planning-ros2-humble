@@ -32,7 +32,7 @@ if [[ "$stage" == prepare || "$stage" == build || "$stage" == all ]]; then
     packages=(shared/usv_navigation_interfaces)
     if [[ "$stage" != prepare ]]; then
         packages+=(shared/common shared/usv_navigation control_module/controller
-            control_module/usv_control decision_module/path_processor
+            control_module/usv_control decision_module/path_processor decision_module/collision_avoidance
             decision_module/path_planner decision_module/trajectory_planner
             decision_module/usv_decision communication_module/usv_ladds_bridge)
     fi

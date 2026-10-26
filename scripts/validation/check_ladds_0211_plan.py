@@ -12,6 +12,7 @@ for relative in (
     "src/core/shared/common",
     "src/core/decision_module/path_planner",
     "src/core/decision_module/path_processor",
+    "src/core/decision_module/collision_avoidance",
     "src/core/decision_module/trajectory_planner",
     "src/core/control_module/controller",
     "src/core/shared/usv_navigation",

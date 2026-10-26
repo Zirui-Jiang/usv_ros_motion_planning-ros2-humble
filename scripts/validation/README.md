@@ -250,6 +250,15 @@ python3 -m pytest scripts/validation/test_metrics.py -q
 
 本目录中的 `run_source_tests.bash` 是主集成任务提供的全仓库 ROS/source 测试入口，与本验收 harness 独立。
 
+## 动态避碰
+
+- `colav_monte_carlo.py`：快速蒙特卡洛。只跑战术层决定、本船理想跟踪，随机生成适用范围内的会遇（不配合的匀速目标、速度不超过本船 1.5 倍、开始时离本船不少于 100 米）；可选能见度不良、漏检与位置噪声、长航程连续交通。输出目录里写失败种子的完整记录和汇总。
+- `colav_closed_loop.py`：离线闭环。真实 `plan_navigation`（含避碰）+ 真实航控算法 + 三自由度动力学，目标船按 `src/sim_env/config/targets/*.yaml` 运动，不需要 ROS；`--random N --seed S` 生成随机会遇。
+- `colav_gazebo.py`：Gazebo 验收。每个场景单独起无界面仿真（默认 ROS 域 63、随机 Gazebo 端口）和仿真目标船，下发导航后触发目标，按目标真值判定；只结束自己的进程组，并删掉自己端口的 `~/.gazebo/server-<端口>` 日志。
+- `colav_metrics.py`：三者共用的指标与逐条规则判定（碰撞、安全距离、规则 14/15/16/17/18/19、改向是否明显），判据有单元测试 `test_colav_metrics.py`。
+
+用法、判据和结果见[动态避碰](../../docs/dynamic-collision-avoidance.md)第 8 节。
+
 ## WSL 下周期性的秒级卡顿
 
 若关闭 Gazebo GUI 后 `/clock`、odom、scan 仍同时停顿，而控制报告和 RViz 鼠标交互继续，

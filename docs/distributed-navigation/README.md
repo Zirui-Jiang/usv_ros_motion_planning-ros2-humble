@@ -183,8 +183,10 @@ ros2 param set /otter/usv_simulation usv_simulation.controller.pid_controller.k_
 | `goal` | 外部任务工具 | 决策 | 原 PoseStamped |
 | `cancel_navigation` | 决策服务 | 外部任务工具 | 原 Trigger；成功前确认航控已发布零输出 |
 | `navigation/berth` | 决策服务 | 外部任务工具、LaDDS 航路适配器（0212） | `Berth`：矢量平移靠泊（先导航到泊前点，再保持艏向平移到泊位）或离泊（从泊位平移到离泊点）；只有能产生横向力的船模接受 |
-| `navigation_status` | 决策 | 监控 | 保留原 JSON 字段，汇总实际控制反馈 |
+| `perception/targets` | 仿真目标船节点（`sim_env/target_vessels`）、0141 转换节点（`usv_ladds_targets`） | 决策（`collision_avoidance.targets_topic`） | `TrackedTargetArray`：某一时刻的完整目标快照（地图系位置、对地速度、外接圆半径、稳定编号），用于动态避碰，见[动态避碰](../dynamic-collision-avoidance.md) |
+| `navigation_status` | 决策 | 监控 | 保留原 JSON 字段，汇总实际控制反馈；`avoidance` 字段是避碰摘要（当前机动、会遇局面、预测净距） |
 | `global_path`、`local_trajectory` | 决策 | RViz/监控 | 原 Path 显示接口 |
+| `avoidance_path` | 决策 | RViz/监控 | Path：正在执行的避让折线（船位 → 避让点 → 回归点 → 原航线），没有机动时为空 |
 | `navigation/reference` | 决策 | 航控 | 完整八列轨迹、源时戳、目标、任务编号、有效配置，以及艇附近的一段全局航线（`route_x`/`route_y`，供横向环求航线偏差）。`motion_mode: TRANSLATE` 时没有轨迹点，`goal.theta` 是保持的艏向，`route_x`/`route_y` 改为平移折线 |
 | `navigation/control_report` | 航控 | 决策 | 实际模式、推力、完成或参考撤销反馈 |
 | `navigation/costmap_profile` | 决策 | 感知（监控节点） | `std_msgs/String`，锁存：`route` 为航路用的原配置，`berth` 为靠离泊用的细格。感知的监控节点据此在线改代价地图的分辨率和窗口边长，见 [WAM-V 矢量平移靠离泊](../wamv-berthing.md) |

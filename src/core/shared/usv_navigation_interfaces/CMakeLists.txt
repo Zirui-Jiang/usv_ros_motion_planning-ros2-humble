@@ -1,4 +1,4 @@
-# 生成四类导航 ROS 消息的语言绑定，并导出运行时依赖供决策、控制及感知包使用。
+# 生成导航 ROS 消息（含避碰用的目标列表）的语言绑定，并导出运行时依赖供决策、控制及感知包使用。
 cmake_minimum_required(VERSION 3.8)
 project(usv_navigation_interfaces)
 find_package(ament_cmake REQUIRED)
@@ -13,6 +13,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ModuleHeartbeat.msg"
   "msg/ControlReport.msg"
   "msg/ThrusterCommand.msg"
+  "msg/TrackedTarget.msg"
+  "msg/TrackedTargetArray.msg"
   "srv/NavigateTo.srv"
   "srv/NavigateRoute.srv"
   "srv/StopNavigation.srv"

@@ -14,7 +14,8 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 for relative in (
         "src/core/shared/common", "src/core/control_module/controller",
-        "src/core/decision_module/trajectory_planner", "src/core/shared/usv_navigation"):
+        "src/core/decision_module/trajectory_planner", "src/core/decision_module/collision_avoidance",
+        "src/core/shared/usv_navigation"):
     sys.path.insert(0, str(ROOT / relative))
 
 from common.dynamics import step_dynamics
