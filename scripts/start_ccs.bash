@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# CCS 测试平台联调入口：起感知、决策和 CCS 适配节点（不起仿真、不起航控），适配节点按协议 109 版连平台的 13145 端口。
+# 默认本船、目标、航线走后端转来的 LaDDS 0411/0141/0211，同时起 LaDDS 桥和 0211 航路适配器（经 Windows 中继）。
+set -euo pipefail
+export PATH="/usr/bin:/bin:$PATH"
+unset PYTHONHOME
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+default_base="$HOME/.local/share/usv_ros_motion_planning/base/install"
+base_install="${CCS_BASE_INSTALL:-}"
+profile_install="${CCS_INSTALL:-$(cd -- "$script_dir/.." && pwd -P)/install}"
+host="${CCS_HOST:-127.0.0.1}"
+port="${CCS_PORT:-13145}"
+state_source="${CCS_STATE_SOURCE:-dds}"
+relay_host="${LADDS_RELAY_HOST:-}"
+relay_port="${LADDS_RELAY_PORT:-17880}"
+origin=""
+sda_nm=""
+bridge_params=""
+launch_arguments=()
+# 导航参数以 WAM-V 配置为底，叠加 usv_ccs_bridge/config/navigation_overrides.yaml 里的救助艇参数。
+robot=wamv
+
+usage() {
+    cat <<EOF
+Usage: bash ${0##*/} [options] [-- ROS_LAUNCH_ARGUMENTS...]
+
+Starts perception, decision and the CCS adapter (no Gazebo, no usv_control).
+The adapter is the platform's user program over TCP: it answers \$COLTYP and
+steers the platform's vessel with \$OSRUD (manual rudder) and \$OSVTEL
+(stepless telegraph) along the decision reference.
+
+With --state-source dds (default) the own ship, targets and route come from the
+back end as LaDDS 0411, 0141 and 0211; the LaDDS bridge and 0211 route adapter
+start too and connect to the Windows relay (start_ladds_route_relay.ps1). With
+--state-source platform they come from the platform's own messages instead
+(stand-in tests without LaDDS).
+
+Options:
+  --host ADDRESS          CCS platform address (default: $host)
+  --port PORT             CCS platform port (default: $port; the protocol fixes 13145)
+  --state-source SOURCE   dds or platform (default: $state_source)
+  --relay-host IPv4       Windows LaDDS relay address, dds only (default: WSL default gateway)
+  --relay-port PORT       LaDDS relay port, dds only (default: $relay_port)
+  --origin LAT,LON        Map origin for 0411/0141/0211, dds only; put it near the scenario area
+                          (default: the origin in usv_ladds_bridge route.yaml)
+  --sda-nm NM             Safe distance of approach for collision avoidance, nautical miles
+                          (default: collision_avoidance.safety_distance in navigation_overrides.yaml,
+                          0.5 nm); use the preset minimum safe distance of the platform's @SCINFO
+  --bridge-params FILE    Adapter parameter YAML (default: the installed ccs_bridge.yaml)
+  --base-install DIR      Underlay loaded before the workspace install
+                          (default: ${base_install:-$default_base when present,
+                          else the workspace install})
+  --install DIR           Workspace install (default: $profile_install)
+  -h, --help              Show this help
+
+For a local test without the platform, run the stand-in first:
+  ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880     # dds: it also stands in for back end and relay
+  bash ${0##*/} --relay-host 127.0.0.1
+Do not run a LaDDS joint test at the same time: the relay serves one bridge.
+Environment defaults: ROS_DOMAIN_ID=45, ROS_LOCALHOST_ONLY=1.
+EOF
+}
+
+fail() { printf 'ERROR: %s\n' "$*" >&2; exit 2; }
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --host) [[ $# -ge 2 ]] || fail '--host requires ADDRESS'; host="$2"; shift 2 ;;
+        --port) [[ $# -ge 2 ]] || fail '--port requires PORT'; port="$2"; shift 2 ;;
+        --state-source) [[ $# -ge 2 ]] || fail '--state-source requires dds or platform'; state_source="$2"; shift 2 ;;
+        --relay-host) [[ $# -ge 2 ]] || fail '--relay-host requires IPv4'; relay_host="$2"; shift 2 ;;
+        --relay-port) [[ $# -ge 2 ]] || fail '--relay-port requires PORT'; relay_port="$2"; shift 2 ;;
+        --origin) [[ $# -ge 2 ]] || fail '--origin requires LAT,LON'; origin="$2"; shift 2 ;;
+        --sda-nm) [[ $# -ge 2 ]] || fail '--sda-nm requires NM'; sda_nm="$2"; shift 2 ;;
+        --bridge-params) [[ $# -ge 2 ]] || fail '--bridge-params requires FILE'; bridge_params="$2"; shift 2 ;;
+        --base-install) [[ $# -ge 2 ]] || fail '--base-install requires DIR'; base_install="$2"; shift 2 ;;
+        --install) [[ $# -ge 2 ]] || fail '--install requires DIR'; profile_install="$2"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; launch_arguments=("$@"); break ;;
+        *) fail "unknown option: $1 (put ros2 launch arguments after --)" ;;
+    esac
+done
+
+[[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || fail '--port must be an integer in [1, 65535]'
+[[ "$relay_port" =~ ^[0-9]+$ ]] && (( relay_port >= 1 && relay_port <= 65535 )) \
+    || fail '--relay-port must be an integer in [1, 65535]'
+[[ "$state_source" == dds || "$state_source" == platform ]] || fail '--state-source must be dds or platform'
+[[ -z "$origin" || "$state_source" == dds ]] || fail '--origin only applies to --state-source dds'
+[[ -z "$sda_nm" || "$sda_nm" =~ ^[0-9]*[.]?[0-9]+$ ]] || fail '--sda-nm must be a positive number of nautical miles'
+[[ -r /opt/ros/humble/setup.bash ]] || fail 'ROS Humble setup is unavailable'
+[[ -r "$profile_install/setup.bash" ]] || fail "workspace install has no setup.bash: $profile_install"
+if [[ -z "$base_install" ]]; then
+    if [[ -r "$default_base/setup.bash" ]]; then
+        base_install="$default_base"
+    else
+        base_install="$profile_install"
+    fi
+fi
+[[ -r "$base_install/setup.bash" ]] || fail "base install has no setup.bash: $base_install"
+for argument in "${launch_arguments[@]}"; do
+    case "$argument" in
+        robot_type:=*|dynamics_config:=*|controller_config:=*|trajectory_config:=*|planner_config:=*|costmap_config:=*|use_sim_time:=*|ladds_obstacles:=*|host:=*|port:=*|bridge_params:=*|state_source:=*|ladds_params:=*|backend:=*|relay_host:=*|relay_port:=*|targets_origin_latitude:=*|targets_origin_longitude:=*|targets_default_radius:=*|safe_distance_nm:=*)
+            fail "launch argument is owned by this script: $argument" ;;
+    esac
+done
+
+set +u
+source /opt/ros/humble/setup.bash
+source "$base_install/setup.bash"
+source "$profile_install/setup.bash"
+set -u
+command -v ros2 >/dev/null || fail 'ros2 is unavailable after loading the selected installs'
+navigation_share="$(ros2 pkg prefix --share usv_navigation)" || fail 'usv_navigation is not installed'
+perception_share="$(ros2 pkg prefix --share usv_perception)" || fail 'usv_perception is not installed'
+ladds_share="$(ros2 pkg prefix --share usv_ladds_bridge)" || fail 'usv_ladds_bridge is not installed'
+ccs_share="$(ros2 pkg prefix --share usv_ccs_bridge)" \
+    || fail 'usv_ccs_bridge is not installed: bash scripts/build_ladds_route.bash --packages usv_ccs_bridge'
+[[ -n "$bridge_params" ]] || bridge_params="$ccs_share/config/ccs_bridge.yaml"
+[[ -r "$bridge_params" ]] || fail "adapter parameters are unreadable: $bridge_params"
+if [[ "$state_source" == dds && -z "$relay_host" ]]; then
+    relay_host="$(ip -4 route show default | awk 'NR==1 {print $3}')"
+    [[ -n "$relay_host" ]] || fail 'no default gateway for the Windows relay; pass --relay-host'
+fi
+
+runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/ccs-navigation.XXXXXX")"
+cleanup() { rm -rf -- "$runtime_dir"; }
+trap cleanup EXIT INT TERM
+
+# LaDDS 桥参数：安装区 route.yaml 的话题命名空间和坐标系由 otter 换成本船（同 start_ladds_route.bash），再叠覆盖表。
+sed -e "s#/otter/#/$robot/#g" -e "s#\"otter/#\"$robot/#g" \
+    -e "s#: otter/#: $robot/#g" -e "s#: /otter\\b#: /$robot#g" "$ladds_share/config/route.yaml" \
+    > "$runtime_dir/route_renamed.yaml"
+
+# 导航、代价地图和 LaDDS 桥的 YAML 按覆盖表逐键改写；覆盖表里出现底稿没有的键就报错，避免拼错的键悄悄不起作用
+# （collision_avoidance 段例外：底稿只写了常用键，其余键由决策启动时按避碰参数表校验）。
+# 代价地图另外去掉激光障碍层（平台不给激光），目标船经 0141 障碍层进地图（运动目标规划时抹掉，交给动态避碰）。
+python3 - "$ccs_share/config" "$runtime_dir" "$origin" "$sda_nm" \
+    "$navigation_share/config/robots/$robot/dynamics_$robot.yaml" \
+    "$navigation_share/config/robots/$robot/controller_params_$robot.yaml" \
+    "$navigation_share/config/trajectory_planner/trajectory_planner_params.yaml" \
+    "$navigation_share/config/path_planner/common_planner_params.yaml" \
+    "$perception_share/config/robots/$robot/global_costmap_params_$robot.yaml" <<'PY' \
+    || fail 'cannot prepare the CCS YAML files'
+import math
+import os
+import sys
+
+import yaml
+
+config, runtime, origin, sda_nm, *sources = sys.argv[1:]
+
+
+def load(path):
+    with open(path, encoding="utf-8") as stream:
+        return yaml.safe_load(stream)
+
+
+def dump(document, name):
+    with open(os.path.join(runtime, name), "w", encoding="utf-8") as stream:
+        yaml.safe_dump(document, stream, allow_unicode=True, sort_keys=False)
+
+
+def merge(base, patch, path):
+    for key, value in patch.items():
+        if key not in base:
+            if not path.endswith("collision_avoidance."):
+                raise SystemExit(f"{path}{key} is not in the base YAML")
+            base[key] = value
+            continue
+        if isinstance(value, dict):
+            merge(base[key], value, f"{path}{key}.")
+        else:
+            base[key] = value
+
+
+navigation = load(os.path.join(config, "navigation_overrides.yaml"))
+if sda_nm:
+    # 安全会遇距离（海里）换成米，写进避碰段。覆盖表按 0.5 海里调的时间、长度尺度按比例放大：探测范围、评价时域与步长、
+    # 折线点间距、会遇进入的 TCPA 门槛、首次行动判定窗口、直航船出手提前量等；跟踪余量、碰撞净距这类与船本身有关的不变。
+    avoidance = navigation.setdefault("planner", {}).setdefault("collision_avoidance", {})
+    reference = float(avoidance.get("safety_distance", 926.0))
+    avoidance["safety_distance"] = round(float(sda_nm) * 1852.0, 1)
+    scale = avoidance["safety_distance"] / reference
+    if scale > 1.0:
+        for key in ("consider_range", "horizon", "rollout_step", "dwa_eval_horizon", "dwa_step", "dwa_point_spacing",
+                    "encounter_tcpa",
+                    "velocity_obstacle_time", "dwa_uncertainty_time", "risk_emergency_time", "dwa_apparent_window",
+                    "dwa_pass_margin_time", "dwa_settle_hysteresis", "dwa_weight_turn", "stand_on_lead_time",
+                    "stand_on_action_time"):
+            if key in avoidance:
+                avoidance[key] = round(float(avoidance[key]) * scale, 3)
+        print(f"  collision avoidance time and length scales x{scale:.2f} for the larger safe distance")
+for section, source in zip(("dynamics", "controller", "trajectory", "planner"), sources[:4]):
+    document = load(source)
+    merge(document, navigation.get(section) or {}, f"navigation_overrides {section}: ")
+    dump(document, section + ".yaml")
+    if section == "planner":
+        avoidance = document.get("collision_avoidance") or {}
+        distance = float(avoidance.get("safety_distance", 0.0))
+        safe_distance_nm = distance / 1852.0
+        print(f"  collision avoidance: {avoidance.get('local_planner', 'dwa')}, safe distance {distance:g} m "
+              f"({distance / 1852.0:.2f} nm)" + ("" if avoidance.get("enabled", True) else ", disabled"))
+costmap = load(sources[4])
+merge(costmap, navigation.get("costmap") or {}, "navigation_overrides costmap: ")
+costmap["costmap"]["plugins"] = [name for name in costmap["costmap"]["plugins"] if name != "obstacle_layer"]
+dump(costmap, "costmap.yaml")
+
+ladds = load(os.path.join(runtime, "route_renamed.yaml"))
+merge(ladds, load(os.path.join(config, "ladds_overrides.yaml")) or {}, "ladds_overrides: ")
+if origin:
+    parts = [float(value) for value in origin.split(",")]
+    if len(parts) != 2 or not all(math.isfinite(v) for v in parts) or not -90 <= parts[0] <= 90 \
+            or not -180 <= parts[1] <= 180:
+        raise SystemExit("--origin needs LAT,LON in degrees")
+    # 0411、0141、0211 三类报文必须用同一个原点换成地图坐标。
+    for node in ("usv_ladds_rx", "usv_ladds_radar", "usv_ladds_route"):
+        merge(ladds, {node: {"ros__parameters": {"origin_latitude": parts[0], "origin_longitude": parts[1]}}},
+              "--origin ")
+dump(ladds, "ladds.yaml")
+rx = ladds["usv_ladds_rx"]["ros__parameters"]
+print(f"  LaDDS map origin: {rx['origin_latitude']}, {rx['origin_longitude']}")
+# 0141 → 避碰目标列表的节点用同一个原点和同一个缺省半径（作为 launch 参数传给 ccs.launch.py）。
+with open(os.path.join(runtime, "targets.args"), "w", encoding="utf-8") as stream:
+    stream.write(f"targets_origin_latitude:={rx['origin_latitude']}\n"
+                 f"targets_origin_longitude:={rx['origin_longitude']}\n"
+                 f"targets_default_radius:={float(rx.get('obstacle_default_radius', 30.0))}\n"
+                 # 适配节点用 $SCCNF 声明避碰实际用的安全会遇距离，并与平台 @SCINFO 的预设值比对。
+                 f"safe_distance_nm:={safe_distance_nm:.3f}\n")
+PY
+
+: "${ROS_DOMAIN_ID:=45}"
+: "${ROS_LOCALHOST_ONLY:=1}"
+export ROS_DOMAIN_ID ROS_LOCALHOST_ONLY
+
+printf 'CCS platform adapter:\n'
+printf '  platform: %s:%s\n  state source: %s\n  ROS domain: %s\n  base install: %s\n  overlay: %s\n' \
+    "$host" "$port" "$state_source" "$ROS_DOMAIN_ID" "$base_install" "$profile_install"
+printf '  navigation: %s YAML + %s\n' "$robot" "$ccs_share/config/navigation_overrides.yaml"
+printf '  adapter parameters: %s\n' "$bridge_params"
+if [[ "$state_source" == dds ]]; then
+    printf '  LaDDS: relay %s:%s; 0411 -> /%s/odom, 0141 -> /%s/ladds/obstacle_grid + /%s/perception/targets, ' \
+        "$relay_host" "$relay_port" "$robot" "$robot" "$robot"
+    printf '0211 -> navigate_route\n'
+    printf '  until the first 0411 the costmap logs "Timed out waiting for transform"; that is expected\n'
+else
+    printf '  until the first @SCOS the costmap logs "Timed out waiting for transform"; that is expected\n'
+    relay_host=127.0.0.1
+fi
+
+ros2 launch usv_ccs_bridge ccs.launch.py \
+    "robot_type:=$robot" "use_sim_time:=false" "ladds_obstacles:=true" \
+    "dynamics_config:=$runtime_dir/dynamics.yaml" \
+    "controller_config:=$runtime_dir/controller.yaml" \
+    "trajectory_config:=$runtime_dir/trajectory.yaml" \
+    "planner_config:=$runtime_dir/planner.yaml" \
+    "costmap_config:=$runtime_dir/costmap.yaml" \
+    "host:=$host" "port:=$port" "bridge_params:=$bridge_params" \
+    "state_source:=$state_source" "ladds_params:=$runtime_dir/ladds.yaml" \
+    "backend:=tcp" "relay_host:=$relay_host" "relay_port:=$relay_port" \
+    $(cat "$runtime_dir/targets.args") \
+    "${launch_arguments[@]}"

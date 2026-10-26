@@ -79,6 +79,7 @@ python3 scripts/validation/ros_acceptance.py --workspace "$(pwd)" --distributed 
 
 ### 其他子系统
 - `communication_module/usv_ladds_bridge`：LaDDS（主题 `0211` 下发航路、`0052` 回报完成）与 ROS 2 的桥接/适配器，调用决策的导航服务；用 `scripts/build_ladds_route.bash` 以基线安装区为 underlay、增量构建到仓库自己的 `install/`，启动见 `docs/ladds-multi-waypoint-quickstart.md`。
+- `communication_module/usv_ccs_bridge`（本分支 `feature/ccs-beijing` 专有）：北京 CCS 测试平台（TCP 文本协议 109 版）适配节点。本船、目标、航线默认由后端转成 LaDDS 0411/0141/0211 经 `usv_ladds_bridge` 进导航栈；适配节点作为平台的用户程序回 `$COLTYP`，按决策参考轨迹每秒发手动舵 `$OSRUD` 和无级车钟 `$OSVTEL`，不起仿真和航控；舵令车钟默认由交付的救援艇控制器算（`ccs_controller/` 原样保留，`jet_control.py` 补喷水推进分配、速度表前馈、航速增益调度和 1 Hz 参数），`controller: ladrc` 把艏向环换成带 ESO 的模型辅助线性 ADRC（`ladrc.py`）；动态避碰已合入（0141 经 `usv_ladds_targets` 进 `perception/targets`，海里量级参数在 `navigation_overrides.yaml` 的 `planner.collision_avoidance` 段，`--sda-nm` 设安全会遇距离），按决策的避让机动报 `$OSCA`、`$OSBHV`（`avoidance_report.py`），`$COLTYP` 用避碰层的会遇分类。含仿冒平台 `fake_ccs_server`（`--relay-port` 时兼作后端和中继），启动用 `scripts/start_ccs.bash`，见 `docs/ccs-platform.md`。
 - `mission_module/usv_mission`：保留的定点值守/圆形巡航/阵位保持，普通导航主入口不启动。
 - `src/plugins/dynamic_xml_config` 按 `src/user_config/user_config.yaml` 生成场景障碍（`scripts/main.sh` 会执行）；`user_config.yaml` 里只有 `world`、`robot1_type` 和出生位姿 `robot1_x_pos`/`robot1_y_pos`/`robot1_z_pos`/`robot1_yaw`（地图米、弧度，作 `robot_x` 等启动参数的默认值）在启动时生效，旧的算法字段**不**决定当前行为。
 - `src/sim_env/test/legacy_reference.py` 是拆分前单节点实现，仅作回归参照，不是生产入口。

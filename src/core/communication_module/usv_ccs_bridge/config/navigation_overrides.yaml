@@ -1,0 +1,96 @@
+# CCS 救助艇（Transas Rescue vessel：12 吨、总长 12.15 米、宽 3.48 米、双喷水、最高 38 节）叠在 WAM-V 导航配置上的改动。
+# scripts/start_ccs.bash 读安装区的四份 WAM-V/共享导航 YAML 和 WAM-V 代价地图 YAML，按下面五段逐键覆盖后写成运行时副本；
+# 这里没列的键保持原值，列了底稿里没有的键会报错。
+dynamics:              # 叠到 robots/wamv/dynamics_wamv.yaml
+  dynamics:
+    # 38 节约 19.55 米/秒；航线航速超过它会被决策拒绝。
+    velocity_max: 19.6
+    # 航路轨迹的减速、加速包络（米/秒²）：手册逐级减车 0.25–0.45、停车平均约 0.26。
+    acceleration_min: -0.25
+    acceleration_max: 0.5
+  navigation:
+    # 船体占用矩形，决策的扫掠检查用它。
+    footprint_length: 12.2
+    footprint_width: 3.5
+controller:            # 叠到 robots/wamv/controller_params_wamv.yaml；不起航控，只有终点容差会被决策读到
+  controller:
+    adrc_controller:
+      goal_distance_tolerance: 20.0
+trajectory:            # 叠到 trajectory_planner/trajectory_planner_params.yaml
+  trajectory_planner:
+    los:
+      # 参考轨迹假设的最大转艏角速度（弧度/秒）：手册 10° 舵在 37.5 节约 0.09，适配节点 1 Hz 下的舵令跟得上。
+      yaw_rate_max: 0.08
+      lookahead_distance: 60.0
+      switch_dist: 80.0
+      goal_tolerance: 20.0
+      # 平台每秒才回一次船位，参考轨迹 20 秒、1 秒一个点；38 节时约 390 米，须留在下面代价地图窗口的一半以内，
+      # 出图的轨迹点按未知格处理，整条参考会被判为不可通行（NO_PATH）。
+      trajectory_time: 20.0
+      trajectory_time_interval: 1.0
+planner:               # 叠到 path_planner/common_planner_params.yaml
+  navigation:
+    # @DATA100 每秒一包，状态超时须大于 1 秒并留出抖动。
+    state_timeout: 2.5
+  # 动态避碰（collision_avoidance 包，默认局部规划 dwa）按 CCS 场景的海里、分钟量级整体放大；这一段允许写底稿里没有的键
+  # （键名由决策启动时按 collision_avoidance 的参数表校验）。安全会遇距离默认 0.5 海里，start_ccs.bash --sda-nm 可改。
+  collision_avoidance:
+    # 两船外接圆之间要求的净距（米）；碰撞净距；规划另加的跟踪余量（救助艇 1 Hz 控制下跟线误差约 10–30 米）。
+    safety_distance: 926.0
+    hard_distance: 100.0
+    tracking_margin: 50.0
+    # 0141 约每秒一包；探测范围按十余海里取，最多 8 条目标。
+    target_timeout: 5.0
+    consider_range: 20000.0
+    # 目标是船：转弯模式按 1 度/秒；位置、航速、航向一倍标准差（后端转来的真值，留一点余量）。
+    prediction_turn_rate_deg: 1.0
+    position_sigma: 10.0
+    speed_sigma: 0.2
+    # 平台给的安全会遇距离就是要求，不再按目标船长放大（附录 B 的局面系数保留）：列表参数会去重排序，
+    # 所以写成万米一个分界、两档系数几乎相同。
+    sda_length_breaks_m: [10000.0]
+    sda_length_factors: [1.0, 1.001]
+    # 时间尺度：评价 15 分钟、5 秒一步，折线 10 米一点；会遇进入的 TCPA 门槛 15 分钟。
+    horizon: 600.0
+    rollout_step: 5.0
+    dwa_eval_horizon: 900.0
+    dwa_step: 5.0
+    dwa_point_spacing: 10.0
+    dwa_uncertainty_time: 120.0
+    encounter_tcpa: 900.0
+    velocity_obstacle_time: 300.0
+    # 长度尺度：偏离航线 30 米以上才平滑回去、离折线终点 30 米算机动结束、让清处再往前 30 秒航程才回归、首次改向按
+    # 5 分钟内的艏向变化判、换回航线须省 100 米。
+    dwa_return_offset: 30.0
+    dwa_done_distance: 30.0
+    dwa_pass_margin_time: 30.0
+    dwa_apparent_window: 300.0
+    dwa_settle_hysteresis: 100.0
+    # 协议 $OSCA 只能报改向角，报不了降速：改向机动只用原航速；沿原航线降速（dwa_slow_factors）仍是候选，耽误的时间计入经济代价，一般只在改向放不下时选中
+    # （例如离下一个转向点太近），上报时改向角为 0。
+    dwa_speed_factors: [1.0]
+    # 经济代价里转艏 1 弧度折 200 米（距离量级放大后保持与航程相当的分量）；救助艇加减速慢。
+    dwa_weight_turn: 200.0
+    dwa_speed_time_constant: 10.0
+    deceleration: 0.25
+    # 机动保持、会遇遗忘、风险迟滞与直航船出手提前量随时间尺度放大。
+    commit_time: 30.0
+    forget_time: 30.0
+    risk_emergency_time: 120.0
+    risk_hold_time: 15.0
+    stand_on_lead_time: 15.0
+    stand_on_action_time: 180.0
+    # 代价地图里 0141 目标的圆按 威胁半径 + 20 米抹掉（usv_ladds_rx 与 usv_ladds_targets 用同一个半径）。
+    mask_margin: 20.0
+    # 第二层可达性校核用 WAM-V 三自由度船模，与救助艇不符，关掉。
+    reachability_enabled: false
+costmap:               # 叠到 usv_perception 的 robots/wamv/global_costmap_params_wamv.yaml（启动脚本另外去掉激光障碍层）
+  costmap:
+    # 滚动窗口 1000 米（以船为中心 ±500 米）、1 米一格；WAM-V 原为 400 米、0.5 米一格。
+    resolution: 1.0
+    width: 1000
+    height: 1000
+    footprint: "[[-6.1, -1.75], [6.1, -1.75], [6.1, 1.75], [-6.1, 1.75]]"
+    robot_radius: 6.4
+    inflation_layer:
+      inflation_radius: 8.0

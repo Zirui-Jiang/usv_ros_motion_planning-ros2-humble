@@ -1,0 +1,64 @@
+# CCS 适配节点参数（含义与单位见 usv_ccs_bridge/bridge_node.py 的 PARAMETERS）；浮点数要写小数点，否则 ROS 参数类型不匹配。
+/**:
+  ros__parameters:
+    state_source: "dds"
+    odom_timeout: 3.0
+    host: "127.0.0.1"
+    port: 13145
+    reconnect_period: 2.0
+    safe_distance_nm: 0.0
+    # 真实平台对 $SCCNF 回 ERR_NA（2026-10-26），默认不发；safe_distance_nm 只用来与 @SCINFO 比对。
+    declare_safe_distance: false
+    # 等平台 @BGNSC 才开始发舵令和车钟；对端是没有"开始场景"这一步的简化测试工具时改成 false（收到 @SCOS 就开始）。
+    require_scenario_start: true
+    # 收到航线任务（0211 等）之前不发舵令和车钟；任务结束后照常发停船指令。false 为原做法（场景一开始就按初始航速开船）。
+    wait_for_task: true
+    default_speed_knots: 10.0
+    max_route_speed_mps: 19.5
+    waypoint_radius: 60.0
+    skip_waypoint_distance: 50.0
+    obstacles_enabled: true
+    obstacle_grid_topic: "ladds/obstacle_grid"
+    obstacle_grid_resolution: 2.0
+    obstacle_grid_max_size: 1500.0
+    target_radius_margin: 10.0
+    lookahead_time: 6.0
+    lookahead_min: 30.0
+    reference_timeout: 5.0
+    # 动态避碰：按决策的避让机动上报 $OSCA 和 $OSBHV（CA/RV）；离回归起点不到这么多米即报复航。
+    report_avoidance: true
+    avoidance_arrive_distance: 60.0
+    # 舵令车钟由谁算：ccs 为交付的救援艇控制器（纵向 PI + 改进 ADRC + 喷水推进分配）；ladrc 为艏向环换成带 ESO 的线性 ADRC；
+    # simple 为早先的简化版，留作对照。
+    controller: "ccs"
+    rudder_limit: 35
+    telegraph_limit: 100
+    fallback_max_knots: 38.0
+    # ccs：救援艇物理参数与交付控制器增益（参考航速下的值，运行时按航速缩放）。
+    jet_total_thrust_max: 20000.0
+    jet_nozzle_lever: 5.5
+    jet_min_effective_speed: 2.0
+    jet_reference_speed_knots: 16.0
+    jet_steering_basis: "thrust"
+    pi_k_p_speed: 2000.0
+    pi_k_i_speed: 150.0
+    adrc_k_p_heading: 15000.0
+    adrc_k_d_heading: 30000.0
+    adrc_k_i_heading: 300.0
+    adrc_integral_limit: 3000.0
+    adrc_error_reset_deg: 20.0
+    adrc_filter_window_length: 3
+    # ladrc：带 ESO 的模型辅助线性 ADRC 参数。
+    ladrc_controller_bandwidth: 0.3
+    ladrc_observer_bandwidth: 0.5
+    ladrc_inertia: 130000.0
+    ladrc_damping_ref: 0.9
+    ladrc_bandwidth_min_scale: 0.5
+    # simple：简化舵令车钟的参数。
+    heading_time_constant: 5.0
+    rudder_gain_per_speed: 0.0275
+    min_gain_speed: 2.0
+    speed_kp: 2.0
+    speed_ki: 0.2
+    speed_integral_limit: 20.0
+    speed_integral_band: 2.0

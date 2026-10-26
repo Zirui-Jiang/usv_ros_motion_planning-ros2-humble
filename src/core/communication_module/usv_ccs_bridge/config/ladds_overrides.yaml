@@ -1,0 +1,12 @@
+# state_source 为 dds 时叠在 usv_ladds_bridge 的 route.yaml 上的改动（先把其中的 otter 换成 wamv）。
+# scripts/start_ccs.bash 逐键覆盖后写成运行时副本；这里没列的键保持原值，列了底稿里没有的键会报错。
+usv_ladds_rx:
+  ros__parameters:
+    # 不起航控：留空则不订阅推力、也不发 0054，否则看门狗会每 0.1 秒发一包零推力给后端。
+    thrust_send_topic: ""
+    # 0141 目标没有有效 threatingRadius 时画的圆半径（米）。原值 5 米是按小艇定的，CCS 场景里的目标是船。
+    obstacle_default_radius: 30.0
+usv_ladds_route:
+  ros__parameters:
+    # 0211 航点到达半径（米），与适配节点的 waypoint_radius 取同一个值：转角要减速、贴住航线。
+    waypoint_radius: 60.0

@@ -11,7 +11,8 @@ for relative in ('src/core/shared/common', 'src/core/decision_module/path_planne
                  'src/core/control_module/controller', 'src/core/perception_module/perception',
                  'src/core/shared/usv_navigation', 'src/core/decision_module/usv_decision',
                  'src/core/control_module/usv_control', 'src/core/perception_module/usv_perception',
-                 'src/core/mission_module/usv_mission', 'src/sim_env',
+                 'src/core/mission_module/usv_mission', 'src/core/communication_module/usv_ccs_bridge',
+                 'src/sim_env',
                  'src/sim_env/test'):
     sys.path.insert(0, str(ROOT / relative))
 
