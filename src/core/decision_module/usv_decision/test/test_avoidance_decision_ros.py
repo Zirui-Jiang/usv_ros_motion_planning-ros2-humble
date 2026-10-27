@@ -9,7 +9,8 @@ import pytest
 rclpy = pytest.importorskip('rclpy')
 from nav_msgs.msg import Path  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
-from std_msgs.msg import String  # noqa: E402
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
+from std_msgs.msg import Float64, String  # noqa: E402
 from usv_navigation_interfaces.msg import TrackedTarget, TrackedTargetArray  # noqa: E402
 
 from collision_avoidance import Maneuver, Memory  # noqa: E402
@@ -126,5 +127,30 @@ def test_disabled_avoidance_ignores_targets():
         publisher.publish(targets_message(node))
         spin_until(executor, lambda: False, timeout=1.0)
         assert node.counters['target_updates'] == 0 and node._avoidance_input(node.now_seconds()) is None
+    finally:
+        stop(node, helper)
+
+
+# 验证：运行中下发的安全会遇距离（锁存话题）替换避碰的要求净距，时间、长度尺度按启动配置同比放大，只进覆盖、不改启动配置；
+# 状态摘要带当前值；不合理的值（不大于碰撞净距）拒收，保持原配置。
+def test_safety_distance_is_replaced_at_runtime():
+    node, helper, publisher, executor, _, statuses = start()
+    try:
+        latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        sda = helper.create_publisher(Float64, 'collision_avoidance/safety_distance', latched)
+        base = dict(node.config)
+        sda.publish(Float64(data=3.0 * base['collision_avoidance.safety_distance']))
+        assert spin_until(executor, lambda: node.counters['safety_distance_updates'] == 1)
+        assert node.avoidance.safety_distance == pytest.approx(3.0 * base['collision_avoidance.safety_distance'])
+        assert node.avoidance.horizon == pytest.approx(3.0 * base['collision_avoidance.horizon'])
+        assert node.avoidance.tracking_margin == base['collision_avoidance.tracking_margin']
+        assert node.config == base and node.avoidance_overrides['collision_avoidance.horizon'] == node.avoidance.horizon
+        node._publish_status()
+        assert spin_until(executor, lambda: statuses and json.loads(statuses[-1].data)['avoidance'].get(
+            'safety_distance') == pytest.approx(node.avoidance.safety_distance))
+        sda.publish(Float64(data=0.5 * base['collision_avoidance.hard_distance']))
+        assert spin_until(executor, lambda: node.counters['invalid_safety_distance'] == 1)
+        assert node.avoidance.safety_distance == pytest.approx(3.0 * base['collision_avoidance.safety_distance'])
     finally:
         stop(node, helper)

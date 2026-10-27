@@ -51,6 +51,27 @@ def avoidance_config(parameters):
     return AvoidanceConfig.from_mapping(section(parameters, PREFIX))
 
 
+# 运行中换安全会遇距离时随之放大的时间、长度尺度：探测范围、评价时域与步长、折线点间距、会遇进入的 TCPA 门槛、
+# 首次行动判定窗口、直航船出手提前量等。跟踪余量、碰撞净距这类与船本身有关的不变。
+SAFETY_SCALED_KEYS = ("consider_range", "horizon", "rollout_step", "dwa_eval_horizon", "dwa_step", "dwa_point_spacing",
+                      "encounter_tcpa", "velocity_obstacle_time", "dwa_uncertainty_time", "risk_emergency_time",
+                      "dwa_apparent_window", "dwa_pass_margin_time", "dwa_settle_hysteresis", "dwa_weight_turn",
+                      "stand_on_lead_time", "stand_on_action_time")
+
+
+# 运行中下发的安全会遇距离（米）对应的避碰参数覆盖（完整键名）。parameters 是启动配置，上面这些尺度是按它的
+# safety_distance 调的：新距离更大时按同一比例放大，更小时保持原值。CCS 适配节点按平台每个场景的要求下发这个距离。
+def safety_distance_overrides(parameters, distance):
+    distance = float(distance)
+    if not math.isfinite(distance) or distance <= 0.0:
+        raise ValueError(f"safety distance must be a positive finite number of metres: {distance!r}")
+    scale = max(distance / parameters[PREFIX + "safety_distance"], 1.0)
+    overrides = {PREFIX + "safety_distance": round(distance, 1)}
+    if scale > 1.0:
+        overrides.update({PREFIX + key: round(parameters[PREFIX + key] * scale, 3) for key in SAFETY_SCALED_KEYS})
+    return overrides
+
+
 # 船体外接圆半径（米）：船体矩形半对角线。
 def own_radius(parameters):
     return 0.5 * math.hypot(parameters["navigation.footprint_length"], parameters["navigation.footprint_width"])

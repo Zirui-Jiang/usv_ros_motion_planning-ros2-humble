@@ -12,7 +12,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.task import Future
 from geometry_msgs.msg import Pose, PoseStamped
 from nav_msgs.msg import OccupancyGrid, Path
-from std_msgs.msg import String
+from std_msgs.msg import Float64, String
 from std_srvs.srv import Trigger
 from tf2_ros import TransformException
 from collision_avoidance import Memory, Target, mask_moving_targets
@@ -24,7 +24,7 @@ from usv_navigation_interfaces.msg import NavigationReference, ControlReport, Tr
 from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth
 from usv_navigation.configuration import DEFAULTS, HOT_PARAMETERS, C, T, validate_update
 from trajectory_planner.trajectory import restart_trajectory_clock
-from .avoidance import AvoidanceInput, AvoidanceOutcome, avoidance_config
+from .avoidance import AvoidanceInput, AvoidanceOutcome, avoidance_config, safety_distance_overrides
 from .guide import build_guide_grid
 from .runtime import LatestPlanWorker, PlanningRequest
 from .route_progress import RouteProgress
@@ -130,6 +130,9 @@ class DecisionNode(NavigationInputs):
                            durability=DurabilityPolicy.TRANSIENT_LOCAL))
         # 动态目标避碰：最近一份目标快照、跨规划周期的避碰记忆（当前机动与会遇局面）和最近一次结果；关闭时不订阅目标。
         self.avoidance = avoidance_config(self.config)
+        # 运行中下发的安全会遇距离换算出的避碰参数覆盖：只进规划请求和本进程的避碰判断，不改 self.config，
+        # 参考里的参数快照仍是启动配置（航控只允许热参数与启动配置不同）。
+        self.avoidance_overrides = {}
         self.targets = ()
         self.avoidance_memory = Memory()
         self.avoidance_status = {}
@@ -138,6 +141,10 @@ class DecisionNode(NavigationInputs):
         if self.avoidance.enabled:
             self.create_subscription(TrackedTargetArray, self.avoidance.targets_topic, self._on_targets,
                                      QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT))
+            # 锁存订阅：下发方（如 CCS 适配节点按平台每个场景的要求）先发、决策后起也能拿到。
+            self.create_subscription(Float64, 'collision_avoidance/safety_distance', self._on_safety_distance,
+                                     QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                                durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.service_group = ReentrantCallbackGroup()
         self.create_service(NavigateTo, 'navigation/navigate_to', self._navigate,
                             callback_group=self.service_group)
@@ -192,6 +199,24 @@ class DecisionNode(NavigationInputs):
         except (ValueError, TypeError) as error:
             self.counters['invalid_targets'] += 1
             self.reason = str(error)
+
+    # 运行中下发的安全会遇距离（米，两船外接圆净距）：时间、长度尺度相对启动配置同比放大，从下一份规划请求起生效，
+    # 正在执行的机动按新界限复核。
+    def _on_safety_distance(self, message):
+        try:
+            overrides = safety_distance_overrides(self.config, message.data)
+            avoidance = avoidance_config(dict(self.config, **overrides))
+        except (ValueError, TypeError) as error:
+            self.counters['invalid_safety_distance'] += 1
+            self.get_logger().error(f'Rejected collision avoidance safety distance {message.data!r}: {error}')
+            return
+        if overrides == self.avoidance_overrides:
+            return
+        self.avoidance_overrides, self.avoidance = overrides, avoidance
+        self.counters['safety_distance_updates'] += 1
+        scale = max(avoidance.safety_distance / self.config['collision_avoidance.safety_distance'], 1.)
+        self.get_logger().info(f'Collision avoidance safety distance {avoidance.safety_distance:g} m '
+                               f'(time and length scales x{scale:.2f})')
 
     # 未过期的目标（相对当前时钟，超过 target_timeout 的整份快照作废）。
     def _fresh_targets(self, now):
@@ -255,7 +280,8 @@ class DecisionNode(NavigationInputs):
     def _avoidance_summary(self):
         status = self.avoidance_status
         maneuver = self.avoidance_memory.maneuver
-        return dict(enabled=self.avoidance.enabled, targets=len(self._fresh_targets(self.now_seconds())),
+        return dict(enabled=self.avoidance.enabled, safety_distance=self.avoidance.safety_distance,
+                    targets=len(self._fresh_targets(self.now_seconds())),
                     active=maneuver is not None, maneuver=None if maneuver is None else maneuver.label(),
                     maneuver_detail=None if maneuver is None else dict(
                         offset_deg=maneuver.offset_deg, speed_factor=maneuver.speed_factor,
@@ -810,7 +836,7 @@ class DecisionNode(NavigationInputs):
             return
         try:
             self.worker.offer(PlanningRequest(self.version, self.goal, self.state, self.grid,
-                                               self.route.copy(), dict(self.config),
+                                               self.route.copy(), dict(self.config, **self.avoidance_overrides),
                                                self.desired_speed_mps,
                                                self.route_progress.remaining if self.route_progress else (),
                                                self.route_progress.radius if self.route_progress else 1.5,
