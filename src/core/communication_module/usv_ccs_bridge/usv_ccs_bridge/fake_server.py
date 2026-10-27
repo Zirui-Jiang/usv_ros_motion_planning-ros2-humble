@@ -2,18 +2,24 @@
 # 给出中继端口时还顶替后端和 Windows 中继：把平台的本船、目标、航线转成 LaDDS 0411、0141、0211 发给 usv_ladds_rx。
 """A stand-in for the CCS test platform server.
 
-It speaks the user-program protocol over TCP, waits for ``$READY``, then runs
-its scenarios: scenario, own-ship, control, speed-table, route and target
-messages, ``@WTREQ,COLTYP`` (waiting for ``$COLTYP``), ``@BGNSC``, one
-DATA100/DATA101/DATA200 batch per simulated second and ``@ENDSC``. The own
-ship is the simplified NomotoVessel driven by ``$OSRUD`` and ``$OSVTEL``;
+It answers every user line with the ``@`` reply of the same kind. By default
+(``handshake`` false) another system is assumed to run the handshake, so the
+user program only gets replies: the scenario's route goes out at once, own
+ship and targets wait at their initial state and the scenario clock starts
+with the first ``$OSJET``. With ``handshake`` it plays the whole 109 flow:
+waits for ``$READY``, sends scenario, own-ship, control, speed-table, route
+and target messages, ``@WTREQ,COLTYP`` (waiting for ``$COLTYP``), ``@BGNSC``,
+one DATA100/DATA101/DATA200 batch per simulated second and ``@ENDSC``. The own
+ship is the simplified NomotoVessel driven by ``$OSJET`` (power as the
+telegraph, nozzle azimuth as the rudder, both averaged over the two jets);
 targets keep course and speed. Message order and replies follow the 109
 document; the real platform may differ in details the document leaves open.
 
 With ``relay_port`` it also stands in for the back end and the Windows LaDDS
 relay: the same state goes out as LaDDS 0411 (own ship, every second), 0141
-(targets, every second) and 0211 (route, at @BGNSC) through the relay's TCP
-framing, so usv_ladds_rx connects to it exactly as to the real relay.
+(targets, every second) and 0211 (route, at @BGNSC, or at once without the
+handshake) through the relay's TCP framing, so usv_ladds_rx connects to it
+exactly as to the real relay.
 """
 import argparse
 import csv
@@ -27,7 +33,7 @@ import time
 
 from common.geodesy import GeoReference
 
-from .protocol import KNOT, NAUTICAL_MILE, RUDDER_LIMIT, TELEGRAPH_LIMIT, parse_line
+from .protocol import AZIMUTH_LIMIT, KNOT, NAUTICAL_MILE, POWER_LIMIT, parse_line
 from .vessel_model import STEERING_MODES, NomotoVessel, VesselParams
 
 DEFAULT_ORIGIN = (30.50, 114.40)
@@ -145,15 +151,16 @@ class FakeBackend:
         self.packets.put(FakePacket(self.domain_id, topic, json.dumps(body).encode("utf-8")))
 
 
-# 单客户端的假平台：一个线程收用户报文并即时回执，主循环按场景推进并每个仿真秒发一批动态数据。
+# 单客户端的假平台：一个线程收用户报文并即时回执，主循环按场景推进（握手时每个仿真秒还发一批动态数据）。
 class FakeCcsServer:
     """Serve scenarios to one user program, then close the connection."""
 
     def __init__(self, scenarios=(Scenario(),), host="127.0.0.1", port=13145, speedup=1.0, log_path=None,
                  origin=DEFAULT_ORIGIN, coltyp_timeout=30.0, speed_table=SPEED_TABLE, relay_port=None,
-                 vessel_params=VesselParams()):
+                 vessel_params=VesselParams(), handshake=False):
         self.scenarios = tuple(scenarios)
         self.vessel_params = vessel_params
+        self.handshake = bool(handshake)
         self.host, self.port, self.speedup = host, port, float(speedup)
         self.log_path = log_path
         self.geo = GeoReference(origin[0], origin[1], 0.0)
@@ -168,6 +175,8 @@ class FakeCcsServer:
         self.second = 0
         self.ready = threading.Event()
         self.coltyp = threading.Event()
+        # 收到过合格的 $OSJET（不握手时场景从这时开始计时）。
+        self.controlled = threading.Event()
         self.closed = threading.Event()
         self._lock = threading.Lock()
         self._client = None
@@ -244,14 +253,15 @@ class FakeCcsServer:
             self._send("@READY,1,109,")
             self.ready.set()
             return
-        if kind == "OSRUD":
-            ok = len(fields) == 3 and fields[0] == "FU" and all(_bounded(v, RUDDER_LIMIT) for v in fields[1:])
+        if kind == "OSJET":
+            # 左动力、左方位角、左翻斗（-1、0、1）、右动力、右方位角、右翻斗；船模只有一套推进，取两侧平均，翻斗不模拟。
+            ok = (len(fields) == 6 and all(_bounded(fields[i], POWER_LIMIT) for i in (0, 3))
+                  and all(_angle(fields[i], AZIMUTH_LIMIT) for i in (1, 4))
+                  and all(_bounded(fields[i], 1) for i in (2, 5)))
             if ok:
-                self.rudder_order = (int(fields[1]) + int(fields[2])) / 2.0
-        elif kind == "OSVTEL":
-            ok = len(fields) == 2 and all(_bounded(v, TELEGRAPH_LIMIT) for v in fields)
-            if ok:
-                self.telegraph = (int(fields[0]) + int(fields[1])) / 2.0
+                self.telegraph = (int(fields[0]) + int(fields[3])) / 2.0
+                self.rudder_order = (float(fields[1]) + float(fields[4])) / 2.0
+                self.controlled.set()
         elif kind == "COLTYP":
             ok = len(fields) >= 1 and fields[0].isdigit() and len(fields) == 1 + 2 * int(fields[0])
             if ok:
@@ -284,9 +294,9 @@ class FakeCcsServer:
         self._send(f"@SCINFO,{s.scene},{len(s.targets)},{s.minutes:g},{s.safe_distance_nm:.1f},1000")
         self._send(f"@SCOS,{lat},{lon},{s.heading:.1f},{s.heading:.1f},{s.speed_knots:.1f},0.00,"
                    f"{s.length:.1f},{s.beam:.1f}")
-        self._send("@OSCHAR,rescue_vessel_fake,OSVTEL|OSRUD,2,2")
+        self._send("@OSCHAR,rescue_vessel_fake,OSJET,2,2")
         table = ",".join(f"{p}={k:.1f}" for p, k in self.speed_table)
-        self._send(f"@SPDTB,OSVTEL,{len(self.speed_table)},{table}")
+        self._send(f"@SPDTB,OSJET,{len(self.speed_table)},{table}")
         points = []
         for number, (x, y) in enumerate(s.route, start=1):
             if number < len(s.route):
@@ -314,21 +324,33 @@ class FakeCcsServer:
     def _run(self, scenario, writer):
         s = scenario
         self.coltyp.clear()
+        self.controlled.clear()
         start_speed = s.speed_knots * KNOT
         vessel = NomotoVessel(s.start[0], s.start[1], s.heading, start_speed, self.speed_table, self.vessel_params)
         targets = {t.number: [t.x, t.y] for t in s.targets}
         # 后端在场景开始前就把本船和目标发过来，导航栈有船位才能受理航线。
         self._push_state(vessel, [(t, targets[t.number]) for t in s.targets])
-        self._announce(s)
-        if not self.coltyp.wait(self.coltyp_timeout):
-            print(f"fake CCS: no $COLTYP within {self.coltyp_timeout:g} s; starting scenario {s.scene} anyway")
-        self._send(f"@BGNSC,{s.scene}")
-        if self.backend is not None:
-            route = [self.geo.to_geographic(x, y)[:2] for x, y in s.route]
+        route = [self.geo.to_geographic(x, y)[:2] for x, y in s.route]
+        if self.handshake:
+            self._announce(s)
+            if not self.coltyp.wait(self.coltyp_timeout):
+                print(f"fake CCS: no $COLTYP within {self.coltyp_timeout:g} s; starting scenario {s.scene} anyway")
+            self._send(f"@BGNSC,{s.scene}")
             self._push("0211", route_payload(s.scene, route, s.speed_knots))
-        # 场景开始时车钟按初始航速摆好，与平台给出的初始对地航速一致。
-        self.telegraph = _percent_for(self.speed_table, s.speed_knots)
-        self.rudder_order = 0.0
+            # 场景开始时车钟按初始航速摆好，与平台给出的初始对地航速一致。
+            self.telegraph = _percent_for(self.speed_table, s.speed_knots)
+            self.rudder_order = 0.0
+        else:
+            # 握手由其他系统负责：不给用户程序发场景报文；航线（0211）直接下发，本船和目标停在初始状态，
+            # 等第一条 $OSJET（导航栈有了航线任务）再开始计时，车钟、方位角就用它。
+            self._push("0211", route_payload(s.scene, route, s.speed_knots))
+            print(f"fake CCS: scenario {s.scene} waits for the first $OSJET", flush=True)
+            while not self.controlled.wait(1.0 / self.speedup):
+                if self.closed.is_set():
+                    self._summary(s)
+                    return
+                self._push_state(vessel, [(t, targets[t.number]) for t in s.targets])
+            print(f"fake CCS: scenario {s.scene} started by $OSJET", flush=True)
         self.closest = {}
         steps = int(round(s.minutes * 60.0))
         for second in range(1, steps + 1):
@@ -341,11 +363,13 @@ class FakeCcsServer:
             stamp = second * 1000
             lat, lon = self._geo(vessel.x, vessel.y)
             rot = vessel.rot * 60.0
-            self._send(f"@DATA100,{stamp},{lat},{lon},{vessel.heading:.1f},{vessel.heading:.1f},"
-                       f"{vessel.speed / KNOT:.1f},{rot:.2f}")
-            rudder, order, telegraph = vessel.rudder, int(round(self.rudder_order)), int(round(self.telegraph))
-            self._send(f"@DATA101,{stamp},FU,0.0,{order},{rudder:.1f},{order},{rudder:.1f},{telegraph},"
-                       f"{telegraph * 23.0:.1f},1.00,{telegraph},{telegraph * 23.0:.1f},1.00,0,0")
+            rudder, order, telegraph = vessel.rudder, round(self.rudder_order, 1), int(round(self.telegraph))
+            # 动态数据只在握手时发给用户程序（不握手时归其他系统）。
+            if self.handshake:
+                self._send(f"@DATA100,{stamp},{lat},{lon},{vessel.heading:.1f},{vessel.heading:.1f},"
+                           f"{vessel.speed / KNOT:.1f},{rot:.2f}")
+                self._send(f"@DATA101,{stamp},FU,0.0,{order:.1f},{rudder:.1f},{order:.1f},{rudder:.1f},{telegraph},"
+                           f"{telegraph * 23.0:.1f},1.00,{telegraph},{telegraph * 23.0:.1f},1.00,0,0")
             own_velocity = _velocity(vessel.heading, vessel.speed)
             for target in s.targets:
                 position = targets[target.number]
@@ -357,15 +381,17 @@ class FakeCcsServer:
                 if target.number not in self.closest or distance < self.closest[target.number][0]:
                     self.closest[target.number] = (distance, second)
                 lat, lon = self._geo(*position)
-                self._send(f"@DATA200,{stamp},{target.number},{lat},{lon},{target.course:.1f},"
-                           f"{target.course:.1f},{target.speed_knots:.1f},{relative[0]:.1f},{relative[1]:.1f},"
-                           f"{relative[2]:.2f},{relative[3]:.2f},{relative[4]:.1f},{relative[5]:.1f}")
+                if self.handshake:
+                    self._send(f"@DATA200,{stamp},{target.number},{lat},{lon},{target.course:.1f},"
+                               f"{target.course:.1f},{target.speed_knots:.1f},{relative[0]:.1f},{relative[1]:.1f},"
+                               f"{relative[2]:.2f},{relative[3]:.2f},{relative[4]:.1f},{relative[5]:.1f}")
             self._push_state(vessel, [(t, targets[t.number]) for t in s.targets])
             if writer is not None:
                 writer.writerow([s.scene, second, f"{vessel.x:.2f}", f"{vessel.y:.2f}", f"{vessel.heading:.2f}",
-                                 f"{vessel.speed / KNOT:.2f}", order, f"{rudder:.2f}", telegraph,
+                                 f"{vessel.speed / KNOT:.2f}", f"{order:.1f}", f"{rudder:.2f}", telegraph,
                                  f"{vessel.rot:.3f}"])
-        self._send(f"@ENDSC,{s.scene}")
+        if self.handshake:
+            self._send(f"@ENDSC,{s.scene}")
         self._summary(s)
 
     # 场景结束时打印与各目标的最近距离（米、海里）和收到的避让报文条数。
@@ -379,7 +405,7 @@ class FakeCcsServer:
         print(f"fake CCS: scene {s.scene} reports {len(self.reports)}: "
               + "; ".join(f"t={second} {text}" for second, text in self.reports), flush=True)
 
-    # 等一个用户程序连上并发 $READY，依次跑完全部场景后断开。
+    # 等一个用户程序连上（握手时还要等它发 $READY），依次跑完全部场景后断开。
     def serve(self, ready_timeout=None):
         connection, _ = self.listener.accept()
         connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -393,7 +419,7 @@ class FakeCcsServer:
             if writer is not None:
                 writer.writerow(["scene", "second", "x", "y", "heading", "speed_knots", "rudder_order", "rudder",
                                  "telegraph", "rot_deg_s"])
-            if not self.ready.wait(ready_timeout):
+            if self.handshake and not self.ready.wait(ready_timeout):
                 return
             for scenario in self.scenarios:
                 self._run(scenario, writer)
@@ -433,6 +459,15 @@ def _bounded(text, limit):
     return abs(value) <= limit
 
 
+# 带小数的角度字段（如 $OSJET 方位角）：有限且不超过 limit。
+def _angle(text, limit):
+    try:
+        value = float(text)
+    except ValueError:
+        return False
+    return math.isfinite(value) and abs(value) <= limit
+
+
 # 速度表反查：达到 knots 的车钟百分比（只用前进段）。
 def _percent_for(entries, knots):
     ahead = sorted((p, k) for p, k in entries if p > 0)
@@ -454,7 +489,13 @@ def main(args=None):
     parser.add_argument("--no-targets", action="store_true", help="run the scenario without target vessels")
     parser.add_argument("--targets", default=None,
                         help="target vessels 'number,x,y,course,knots[,length,beam];...' in map metres, degrees, knots")
-    parser.add_argument("--sda", type=float, default=None, help="preset minimum safe distance in @SCINFO, nautical miles")
+    parser.add_argument("--sda", type=float, default=None,
+                        help="preset minimum safe distance (the pass line in the summary; sent in @SCINFO with "
+                             "--handshake), nautical miles")
+    parser.add_argument("--handshake", action="store_true",
+                        help="play the whole 109 handshake ($READY, @SCINFO ... @BGNSC/@ENDSC, DATA messages) for an "
+                             "adapter with handshake:=true or state_source:=platform; by default another system is "
+                             "assumed to do it and the user program only gets replies")
     parser.add_argument("--route", default=None,
                         help="waypoints in map metres from the origin, 'x,y;x,y;...'; the first is the start")
     parser.add_argument("--origin", default=None,
@@ -497,7 +538,8 @@ def main(args=None):
     scenario = Scenario(**values)
     server = FakeCcsServer((scenario,), options.host, options.port, options.speedup, options.log, origin=origin,
                            relay_port=options.relay_port,
-                           vessel_params=VesselParams(steering=options.steering, rudder_bias=options.yaw_bias))
+                           vessel_params=VesselParams(steering=options.steering, rudder_bias=options.yaw_bias),
+                           handshake=options.handshake)
     print(f"fake CCS platform listening on {options.host}:{server.port}", flush=True)
     if server.relay is not None:
         print(f"fake back end / LaDDS relay listening on {options.host}:{server.relay_port}", flush=True)

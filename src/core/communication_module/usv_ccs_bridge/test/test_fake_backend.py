@@ -45,7 +45,8 @@ def test_payloads_parse_with_the_bridge_parsers():
 
 # 端到端：平台客户端走完一个 3 秒的场景，同时从中继端口收帧；应收到 hello 和 0411、0141、0211 三类报文。
 def test_relay_delivers_ownship_targets_and_route():
-    server = FakeCcsServer((Scenario(minutes=0.05),), port=0, speedup=20.0, origin=(30.5, 114.4), relay_port=0)
+    server = FakeCcsServer((Scenario(minutes=0.05),), port=0, speedup=20.0, origin=(30.5, 114.4), relay_port=0,
+                           handshake=True)
     relay = socket.create_connection(("127.0.0.1", server.relay_port), timeout=5.0)
     serving = threading.Thread(target=server.serve, kwargs=dict(ready_timeout=5.0), daemon=True)
     serving.start()

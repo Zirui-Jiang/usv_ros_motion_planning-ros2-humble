@@ -22,10 +22,12 @@ HEAD_ON, CROSSING, OVERTAKING, OVERTAKEN = "headon", "cross", "overtaking", "ove
 ENCOUNTER_KINDS = (HEAD_ON, CROSSING, OVERTAKING, OVERTAKEN)
 
 # 服务器对每条 $ 消息回的同名 @ 处理结果（@READY 另带协议版本号）。
-REPLY_KINDS = frozenset({"READY", "SCCNF", "COLTYP", "OSRUD", "OSAP", "OSTEL", "OSVTEL", "OSSPD",
+REPLY_KINDS = frozenset({"READY", "SCCNF", "COLTYP", "OSJET", "OSRUD", "OSAP", "OSTEL", "OSVTEL", "OSSPD",
                          "OSAZM", "OSTHRU", "OSBHV", "OSCA"})
-RUDDER_LIMIT = 35
-TELEGRAPH_LIMIT = 100
+# $OSJET 的方位角（喷口偏角，度）、动力（%）上限与翻斗取值。
+AZIMUTH_LIMIT = 45
+POWER_LIMIT = 100
+BUCKET_VALUES = (-1, 0, 1)
 
 
 # 一行报文：发送方标记、消息类型和其余字段（保留空字段）。
@@ -59,7 +61,7 @@ class OwnShipInit:
     beam: Optional[float]
 
 
-# @OSCHAR 本船可用控制方式（如 OSVTEL、OSRUD）与主机、舵的数量。
+# @OSCHAR 本船可用控制方式（如 OSJET）与主机、舵的数量。
 @dataclass(frozen=True)
 class OwnShipChar:
     name: str
@@ -387,20 +389,23 @@ def encode_collision_types(items):
     return _line("COLTYP", len(items), *fields)
 
 
-# 手动舵：左、右舵令为 [-35, 35] 的整数度，左负右正；只有一个舵时右舵无效。
-def encode_rudder(left, right):
-    for value in (left, right):
-        if type(value) is not int or abs(value) > RUDDER_LIMIT:
-            raise ValueError(f"rudder order must be an integer within ±{RUDDER_LIMIT}: {value!r}")
-    return _line("OSRUD", "FU", left, right)
-
-
-# 无级车钟：左、右车钟为 [-100, 100] 的整数百分比，前进为正；只有一台主机时右车钟无效。
-def encode_telegraph(left, right):
-    for value in (left, right):
-        if type(value) is not int or abs(value) > TELEGRAPH_LIMIT:
-            raise ValueError(f"telegraph order must be an integer within ±{TELEGRAPH_LIMIT}: {value!r}")
-    return _line("OSVTEL", left, right)
+# waterjet 控制：左右各一组（动力、方位角、翻斗）一条报文同时下发。动力为 [-100, 100] 的整数百分比，前进为正
+# （内容同原无级车钟 $OSVTEL）；方位角为 [-45, 45] 度，左负右正，1 位小数（内容同原手动舵 $OSRUD）；翻斗取 -1、0、1，
+# 目前只占位、发 0。
+def encode_jet(left_power, left_azimuth, right_power, right_azimuth, left_bucket=0, right_bucket=0):
+    for value in (left_power, right_power):
+        if type(value) is not int or abs(value) > POWER_LIMIT:
+            raise ValueError(f"jet power must be an integer within ±{POWER_LIMIT}: {value!r}")
+    azimuths = []
+    for value in (left_azimuth, right_azimuth):
+        if type(value) not in (int, float) or not math.isfinite(value) or abs(round(value, 1)) > AZIMUTH_LIMIT:
+            raise ValueError(f"jet azimuth must be a finite angle within ±{AZIMUTH_LIMIT} degrees: {value!r}")
+        # 加 0.0 把 -0.0 写成 0.0。
+        azimuths.append(f"{round(float(value), 1) + 0.0:.1f}")
+    for value in (left_bucket, right_bucket):
+        if type(value) is not int or value not in BUCKET_VALUES:
+            raise ValueError(f"jet bucket must be one of {BUCKET_VALUES}: {value!r}")
+    return _line("OSJET", left_power, azimuths[0], left_bucket, right_power, azimuths[1], right_bucket)
 
 
 # 本船行为：CA 为开始避让，RV 为开始复航。

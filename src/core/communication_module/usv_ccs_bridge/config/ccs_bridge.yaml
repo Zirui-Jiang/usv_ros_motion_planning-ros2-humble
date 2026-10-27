@@ -6,10 +6,19 @@
     host: "127.0.0.1"
     port: 13145
     reconnect_period: 2.0
+    # 握手（$READY、@SCINFO、@SCOS、@WTREQ、@BGNSC 等）和平台动态数据由其他系统负责：本节点只发 $COLTYP、$OSBHV、$OSCA、$OSJET，
+    # 平台发来的其他报文不处理，$COLTYP 在决策判出新的会遇局面时发。true 为本节点自己走完整握手（老做法），
+    # 下面带"握手时"的参数只在 true 时起作用。
+    handshake: false
+    # 回执日志目录：每条 @ 回执一行（成功、失败都记），带收到时刻、对应的 $ 报文及其发送时刻；空为 ROS 日志目录（~/.ros/log）。
+    reply_log_dir: ""
+    # 避碰规划用的安全会遇距离（海里，--sda-nm）：大于 0 时下发给决策，不大于 0 时沿用启动配置的 0.5 海里。
+    # 握手时：不大于 0 则按每个场景 @SCINFO 预设值（验收线）× safe_distance_factor 自动下发。
     safe_distance_nm: 0.0
-    # 真实平台对 $SCCNF 回 ERR_NA（2026-10-26），默认不发；safe_distance_nm 只用来与 @SCINFO 比对。
+    safe_distance_factor: 1.5
+    # 握手时：真实平台对 $SCCNF 回 ERR_NA（2026-10-26），默认不发；safe_distance_nm 另用来与 @SCINFO 比对。
     declare_safe_distance: false
-    # 等平台 @BGNSC 才开始发舵令和车钟；对端是没有"开始场景"这一步的简化测试工具时改成 false（收到 @SCOS 就开始）。
+    # 握手时等平台 @BGNSC 才开始发舵令和车钟；对端是没有"开始场景"这一步的简化测试工具时改成 false（收到 @SCOS 就开始）。
     require_scenario_start: true
     # 收到航线任务（0211 等）之前不发舵令和车钟；任务结束后照常发停船指令。false 为原做法（场景一开始就按初始航速开船）。
     wait_for_task: true
@@ -33,6 +42,7 @@
     # 舵令车钟由谁算：ccs 为交付的救援艇控制器（纵向 PI + 改进 ADRC + 喷水推进分配）；ladrc 为艏向环换成带 ESO 的线性 ADRC；
     # simple 为早先的简化版，留作对照。
     controller: "ccs"
+    # 舵令即 $OSJET 方位角（度，协议允许到 45，控制器增益按 35 调过）；车钟即 $OSJET 动力（%）。
     rudder_limit: 35
     telegraph_limit: 100
     fallback_max_knots: 38.0

@@ -29,6 +29,7 @@ def test_document_examples_decode():
     assert p.decode("@BGNSC,9") == p.SceneEvent("BGNSC", 9)
     assert p.decode("@READY,1,101,") == p.Reply("READY", True, "", ("101",))
     assert p.decode("@OSRUD,0,ERR_xxx") == p.Reply("OSRUD", False, "ERR_xxx")
+    assert p.decode("@OSJET,1,") == p.Reply("OSJET", True, "")
     assert isinstance(p.decode("@DATA101,36,AP,350.1,0,0.0,0,0.0,FAH,105.0,1.3,STOP,0.0,1.3,0,0"), p.Line)
 
 
@@ -68,9 +69,17 @@ def test_encoders_follow_the_document():
     assert p.encode_collision_types([(1, "cross"), (2, "headon"), (3, "overtaken")]) == \
         b"$COLTYP,3,1,cross,2,headon,3,overtaken\r\n"
     assert p.encode_collision_types([]) == b"$COLTYP,0\r\n"
-    assert p.encode_rudder(20, -15) == b"$OSRUD,FU,20,-15\r\n"
-    assert p.encode_telegraph(100, 0) == b"$OSVTEL,100,0\r\n"
-    for bad in (lambda: p.encode_rudder(36, 0), lambda: p.encode_rudder(1.5, 0),
-                lambda: p.encode_telegraph(0, -101), lambda: p.encode_collision_types([(1, "crossing")])):
+    with pytest.raises(ValueError):
+        p.encode_collision_types([(1, "crossing")])
+
+
+# $OSJET：左动力、左方位角、左翻斗、右动力、右方位角、右翻斗；方位角 1 位小数，翻斗默认 0。
+def test_jet_order_encoding():
+    assert p.encode_jet(57, 12.34, -20, -45) == b"$OSJET,57,12.3,0,-20,-45.0,0\r\n"
+    assert p.encode_jet(0, -0.04, 0, 0.0, -1, 1) == b"$OSJET,0,0.0,-1,0,0.0,1\r\n"
+    assert p.encode_jet(100, 45.04, 100, -45.04) == b"$OSJET,100,45.0,0,100,-45.0,0\r\n"
+    for bad in (lambda: p.encode_jet(101, 0.0, 0, 0.0), lambda: p.encode_jet(50.0, 0.0, 0, 0.0),
+                lambda: p.encode_jet(0, 45.1, 0, 0.0), lambda: p.encode_jet(0, 0.0, 0, float("nan")),
+                lambda: p.encode_jet(0, True, 0, 0.0), lambda: p.encode_jet(0, 0.0, 0, 0.0, 2, 0)):
         with pytest.raises(ValueError):
             bad()

@@ -10,9 +10,10 @@ STAND_ON = dict(id="b1", situation="CROSSING_STAND_ON", role="STAND_ON", since=1
 
 # 舵令右正，零舵不写方向。
 def test_rudder_sides():
-    assert rudder_text(5) == "右 5°"
-    assert rudder_text(-12.4) == "左 12°"
+    assert rudder_text(5) == "右 5.0°"
+    assert rudder_text(-12.4) == "左 12.4°"
     assert rudder_text(0) == "0°"
+    assert rudder_text(-0.04) == "0°"
 
 
 # 会遇类型用平台编号译成中文，未知类型原样保留。
@@ -29,7 +30,7 @@ def test_report_lines():
     assert report_text("$OSCA,0,0,120") == "避让：0 秒后开始，保持航向，预计 120 秒后复航"
     assert report_text("$OSBHV,CA") == "开始避让"
     assert report_text("$OSBHV,RV") == "开始复航"
-    assert report_text("$OSRUD,FU,1,1") == ""
+    assert report_text("$OSJET,57,1.0,0,57,1.0,0") == ""
     assert report_text("$OSCA,x,y,z") == ""
 
 
@@ -54,11 +55,11 @@ def _status(**changes):
     return status
 
 
-# 跟踪航线时：连接、场景、本船、期望值、舵令车钟都在一行里。
+# 跟踪航线时：连接、场景、本船、期望值、动力和方位角都在一行里。
 def test_status_line_while_tracking():
     line = status_line(_status())
     assert line == ("状态 | 平台：已连接 | 场景 1：进行中 | 本船：艏向 87.0° 航速 15.9 节（0411 0.4 秒前） | "
-                    "任务：跟踪航线，期望艏向 90.0° 航速 16.0 节 | 指令：舵令 右 3°，车钟 62%")
+                    "任务：跟踪航线，期望艏向 90.0° 航速 16.0 节 | 指令：动力 62%，方位角 右 3.0°")
 
 
 # 还没连上、场景未开始、等任务、0411 过期、平台拒收，各自给出提示。
@@ -73,8 +74,18 @@ def test_status_line_other_states():
         _status(orders=dict(task="waiting", waiting_for_task=True)))
     assert "本船：未收到 0411" in status_line(_status(own=None, odom_age=None, orders=None))
     assert "已过期，停发指令" in status_line(_status(odom_age=5.2))
-    assert "平台拒收 2 次（最近：$OSRUD: ERR_FIELD）" in status_line(_status(reply_errors=2,
-                                                                         last_error="$OSRUD: ERR_FIELD"))
+    assert "平台拒收 2 次（最近：$OSJET: ERR_FIELD）" in status_line(_status(reply_errors=2,
+                                                                         last_error="$OSJET: ERR_FIELD"))
+    assert "任务：未连上平台，暂不控制" in status_line(_status(connected=False, orders=None))
+
+
+# 握手归其他系统时不报场景；回执按类型列出成功、失败次数。
+def test_status_line_without_handshake():
+    line = status_line(_status(handshake=False, scene=0, replies=dict(OSJET=dict(ok=120, failed=1),
+                                                                         OSBHV=dict(ok=1, failed=0))))
+    assert line == ("状态 | 平台：已连接 | 本船：艏向 87.0° 航速 15.9 节（0411 0.4 秒前） | "
+                    "任务：跟踪航线，期望艏向 90.0° 航速 16.0 节 | 指令：动力 62%，方位角 右 3.0° | "
+                    "回执（成功/失败）：OSBHV 1/0、OSJET 120/1")
 
 
 # 避碰摘要：目标数、国标风险等级、避让中的机动和紧急状态。
@@ -88,6 +99,8 @@ def test_status_line_avoidance():
     urgent = status_line(_status(), dict(enabled=True, targets=1, emergency=True, takeover_request=True))
     assert urgent.endswith("避碰：目标 1 条，紧急处置，请求人工接管")
     assert status_line(_status(), dict(enabled=False)).endswith("避碰：未启用")
+    assert status_line(_status(), dict(enabled=True, safety_distance=1389.0, targets=0)).endswith(
+        "避碰：安全会遇距离 0.75 海里，目标 0 条")
     passed = status_line(_status(avoidance=dict(phase="CA")),
                          dict(enabled=True, targets=1, gb_level="NO_RISK", active=True, encounters=[STAND_ON],
                               maneuver_detail=dict(mode="offset", offset_deg=0.0, lateral=0.0, speed_factor=0.5)))

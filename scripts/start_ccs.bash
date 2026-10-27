@@ -26,15 +26,19 @@ usage() {
 Usage: bash ${0##*/} [options] [-- ROS_LAUNCH_ARGUMENTS...]
 
 Starts perception, decision and the CCS adapter (no Gazebo, no usv_control).
-The adapter is the platform's user program over TCP: it answers \$COLTYP and
-steers the platform's vessel with \$OSRUD (manual rudder) and \$OSVTEL
-(stepless telegraph) along the decision reference.
+The adapter connects to the platform over TCP and sends \$COLTYP (encounter
+types), \$OSBHV and \$OSCA (avoidance) and \$OSJET (waterjet power and nozzle
+azimuth along the decision reference); every @ reply, success or failure, goes
+to ccs_replies_<time>.log in the ROS log directory. The protocol handshake
+(\$READY, @SCINFO, @SCOS, ...) belongs to another system; set handshake: true
+in --bridge-params to have the adapter run it as before.
 
 With --state-source dds (default) the own ship, targets and route come from the
 back end as LaDDS 0411, 0141 and 0211; the LaDDS bridge and 0211 route adapter
 start too and connect to the Windows relay (start_ladds_route_relay.ps1). With
 --state-source platform they come from the platform's own messages instead
-(stand-in tests without LaDDS).
+(stand-in tests without LaDDS; the adapter then runs the handshake itself and
+the stand-in needs --handshake).
 
 Options:
   --host ADDRESS          CCS platform address (default: $host)
@@ -44,9 +48,10 @@ Options:
   --relay-port PORT       LaDDS relay port, dds only (default: $relay_port)
   --origin LAT,LON        Map origin for 0411/0141/0211, dds only; put it near the scenario area
                           (default: the origin in usv_ladds_bridge route.yaml)
-  --sda-nm NM             Safe distance of approach for collision avoidance, nautical miles
-                          (default: collision_avoidance.safety_distance in navigation_overrides.yaml,
-                          0.5 nm); use the preset minimum safe distance of the platform's @SCINFO
+  --sda-nm NM             Safe distance of approach the collision avoidance plans with, nautical miles;
+                          use the platform's pass line times a margin (e.g. 0.5 nm x 1.5 = 0.75).
+                          Default: the 0.5 nm in navigation_overrides.yaml (with handshake: true, each
+                          scenario's @SCINFO preset times safe_distance_factor instead)
   --bridge-params FILE    Adapter parameter YAML (default: the installed ccs_bridge.yaml)
   --base-install DIR      Underlay loaded before the workspace install
                           (default: ${base_install:-$default_base when present,
@@ -187,22 +192,9 @@ def merge(base, patch, path):
 
 
 navigation = load(os.path.join(config, "navigation_overrides.yaml"))
-if sda_nm:
-    # 安全会遇距离（海里）换成米，写进避碰段。覆盖表按 0.5 海里调的时间、长度尺度按比例放大：探测范围、评价时域与步长、
-    # 折线点间距、会遇进入的 TCPA 门槛、首次行动判定窗口、直航船出手提前量等；跟踪余量、碰撞净距这类与船本身有关的不变。
-    avoidance = navigation.setdefault("planner", {}).setdefault("collision_avoidance", {})
-    reference = float(avoidance.get("safety_distance", 926.0))
-    avoidance["safety_distance"] = round(float(sda_nm) * 1852.0, 1)
-    scale = avoidance["safety_distance"] / reference
-    if scale > 1.0:
-        for key in ("consider_range", "horizon", "rollout_step", "dwa_eval_horizon", "dwa_step", "dwa_point_spacing",
-                    "encounter_tcpa",
-                    "velocity_obstacle_time", "dwa_uncertainty_time", "risk_emergency_time", "dwa_apparent_window",
-                    "dwa_pass_margin_time", "dwa_settle_hysteresis", "dwa_weight_turn", "stand_on_lead_time",
-                    "stand_on_action_time"):
-            if key in avoidance:
-                avoidance[key] = round(float(avoidance[key]) * scale, 3)
-        print(f"  避碰尺度：安全会遇距离大于 0.5 海里，时间、长度尺度放大 {scale:.2f} 倍")
+# 安全会遇距离不在这里写进 YAML：适配节点运行中下发给决策（--sda-nm 的值；适配节点自己握手时也可按每个场景
+# @SCINFO 预设值 × 系数），决策按它相对覆盖表的 0.5 海里同比放大时间、长度尺度
+# （usv_decision/avoidance.py 的 safety_distance_overrides）。
 for section, source in zip(("dynamics", "controller", "trajectory", "planner"), sources[:4]):
     document = load(source)
     merge(document, navigation.get(section) or {}, f"navigation_overrides {section}: ")
@@ -210,9 +202,8 @@ for section, source in zip(("dynamics", "controller", "trajectory", "planner"), 
     if section == "planner":
         avoidance = document.get("collision_avoidance") or {}
         distance = float(avoidance.get("safety_distance", 0.0))
-        safe_distance_nm = distance / 1852.0
-        print(f"  避碰：{avoidance.get('local_planner', 'dwa')}，安全会遇距离 {distance:g} 米（{distance / 1852.0:.2f} 海里）"
-              + ("" if avoidance.get("enabled", True) else "，已关闭"))
+        enabled = "" if avoidance.get("enabled", True) else "，已关闭"
+        print(f"  避碰：{avoidance.get('local_planner', 'dwa')}{enabled}；尺度按安全会遇距离 {distance / 1852.0:.2f} 海里调")
 costmap = load(sources[4])
 merge(costmap, navigation.get("costmap") or {}, "navigation_overrides costmap: ")
 costmap["costmap"]["plugins"] = [name for name in costmap["costmap"]["plugins"] if name != "obstacle_layer"]
@@ -233,30 +224,45 @@ dump(ladds, "ladds.yaml")
 rx = ladds["usv_ladds_rx"]["ros__parameters"]
 if state_source == "dds":
     print(f"  地图原点：{rx['origin_latitude']}, {rx['origin_longitude']}（0411、0141、0211 都按它换成平面坐标）")
-# 适配节点参数里与现场流程有关的几项，写进摘要；bash 再读回控制台摘要周期和是否等任务。
+# 适配节点参数里与现场流程有关的几项，写进摘要；bash 再读回控制台摘要周期、是否等任务和是否自己握手。
 document = load(bridge_params) or {}
 bridge = next((value["ros__parameters"] for value in document.values()
                if isinstance(value, dict) and isinstance(value.get("ros__parameters"), dict)), {})
-start = "等平台 @BGNSC 开始场景" if bridge.get("require_scenario_start", True) else "收到 @SCOS 即开始场景（不等 @BGNSC）"
+# state_source 为 platform 时适配节点总是自己握手（要用平台的 @SCOS、@DATA100、@ROUTE）。
+handshake = bool(bridge.get("handshake", False)) or state_source == "platform"
 wait = bool(bridge.get("wait_for_task", True))
-print(f"  适配节点：控制器 {bridge.get('controller', 'ccs')}；{start}；"
-      + ("收到航线任务前不发舵令车钟" if wait else "场景一开始就按初始航速开船"))
+if handshake:
+    start = "等平台 @BGNSC 开始场景" if bridge.get("require_scenario_start", True) else "收到 @SCOS 即开始场景（不等 @BGNSC）"
+    print(f"  适配节点：控制器 {bridge.get('controller', 'ccs')}；自己与平台握手，{start}；"
+          + ("收到航线任务前不发舵令车钟" if wait else "场景一开始就按初始航速开船"))
+else:
+    print(f"  适配节点：控制器 {bridge.get('controller', 'ccs')}；握手由其他系统负责，只发 $COLTYP、$OSBHV、$OSCA、$OSJET；"
+          + ("收到航线任务前不发 $OSJET" if wait else "没有任务时按缺省航速保持艏向"))
+log_dir = bridge.get("reply_log_dir") or "ROS 日志目录（ROS_LOG_DIR，缺省 ~/.ros/log）"
+print(f"  回执日志：{log_dir} 下的 ccs_replies_<启动时刻>.log，每条 @ 回执一行（成功、失败都记）")
+factor = float(bridge.get("safe_distance_factor", 1.5))
+if sda_nm:
+    print(f"  避碰安全会遇距离：{float(sda_nm):g} 海里（--sda-nm），由适配节点下发给决策")
+elif handshake and factor > 0.0:
+    print(f"  避碰安全会遇距离：每个场景按平台 @SCINFO 预设值（验收线）× {factor:g}，由适配节点下发给决策")
+else:
+    print(f"  避碰安全会遇距离：沿用覆盖表的 {distance / 1852.0:.2f} 海里（要按平台验收线留余量请给 --sda-nm）")
 with open(os.path.join(runtime, "bridge.settings"), "w", encoding="utf-8") as stream:
-    stream.write(f"{float(bridge.get('console_status_period', 5.0)):g} {int(wait)}\n")
+    stream.write(f"{float(bridge.get('console_status_period', 5.0)):g} {int(wait)} {int(handshake)}\n")
 # 0141 → 避碰目标列表的节点用同一个原点和同一个缺省半径（作为 launch 参数传给 ccs.launch.py）。
 with open(os.path.join(runtime, "targets.args"), "w", encoding="utf-8") as stream:
     stream.write(f"targets_origin_latitude:={rx['origin_latitude']}\n"
                  f"targets_origin_longitude:={rx['origin_longitude']}\n"
                  f"targets_default_radius:={float(rx.get('obstacle_default_radius', 30.0))}\n"
-                 # 适配节点用 $SCCNF 声明避碰实际用的安全会遇距离，并与平台 @SCINFO 的预设值比对。
-                 f"safe_distance_nm:={safe_distance_nm:.3f}\n")
+                 # --sda-nm 的安全会遇距离；0 为不下发（适配节点自己握手时按每个场景的 @SCINFO 预设值 × 系数下发）。
+                 f"safe_distance_nm:={float(sda_nm or 0.0):.3f}\n")
 PY
 
 : "${ROS_DOMAIN_ID:=45}"
 : "${ROS_LOCALHOST_ONLY:=1}"
 export ROS_DOMAIN_ID ROS_LOCALHOST_ONLY
 
-read -r console_period wait_for_task < "$runtime_dir/bridge.settings"
+read -r console_period wait_for_task handshake < "$runtime_dir/bridge.settings"
 printf '  适配节点参数：%s\n' "$bridge_params"
 printf '  导航参数：%s 底稿 + %s\n' "$robot" "$ccs_share/config/navigation_overrides.yaml"
 printf '  ROS 域：%s；ROS_LOCALHOST_ONLY=%s\n' "$ROS_DOMAIN_ID" "$ROS_LOCALHOST_ONLY"
@@ -264,7 +270,11 @@ printf '  安装区：基线 %s；工作区 %s\n' "$base_install" "$profile_inst
 printf '接下来：\n'
 if [[ "$state_source" == dds ]]; then
     printf '  1. 各节点启动；收到第一包 0411 之前，代价地图反复打印 "Timed out waiting for transform" 是正常的\n'
-    printf '  2. 导航栈就绪、收到 0411 后适配节点发 $READY，与平台握手（@SCINFO、@SCOS、$COLTYP）\n'
+    if [[ "$handshake" == 1 ]]; then
+        printf '  2. 导航栈就绪、收到 0411 后适配节点发 $READY，与平台握手（@SCINFO、@SCOS、$COLTYP）\n'
+    else
+        printf '  2. 适配节点连上平台即可（握手由其他系统负责）；平台发来的 @SCINFO 等报文只提示一次、不处理\n'
+    fi
     task_source='前端下发的 0211 航线任务'
 else
     printf '  1. 各节点启动；收到平台 @SCOS 之前，代价地图反复打印 "Timed out waiting for transform" 是正常的\n'
@@ -272,11 +282,15 @@ else
     task_source='平台航线 @ROUTE 提交给决策'
     relay_host=127.0.0.1
 fi
+# 自己握手时 $COLTYP 在握手里回，不握手时跟着决策的会遇局面发。
+coltyp='有新的会遇局面时报 $COLTYP，'
+[[ "$handshake" == 1 ]] && coltyp=''
 if [[ "$wait_for_task" == 1 ]]; then
-    printf '  3. 握手只说明连上了；收到%s后才开始发舵令和车钟，有会遇时避让并上报 $OSCA、$OSBHV\n' "$task_source"
+    printf '  3. 收到%s后才开始发 $OSJET；%s避让时报 $OSCA、$OSBHV\n' "$task_source" "$coltyp"
 else
-    printf '  3. 场景一开始就发舵令和车钟（wait_for_task 为 false），有会遇时避让并上报 $OSCA、$OSBHV\n'
+    printf '  3. 没有任务时也发 $OSJET（wait_for_task 为 false）；%s避让时报 $OSCA、$OSBHV\n' "$coltyp"
 fi
+printf '  4. 平台对每条 $ 报文的 @ 回执（成功、失败）都记进回执日志，适配节点启动时打印文件路径\n'
 if [[ "$console_period" != 0 ]]; then
     printf '观察：适配节点每 %s 秒打印一行"状态 | ..."中文摘要；完整状态另开终端看：\n' "$console_period"
 else

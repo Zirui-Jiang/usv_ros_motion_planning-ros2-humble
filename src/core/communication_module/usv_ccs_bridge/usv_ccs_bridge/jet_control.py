@@ -37,8 +37,9 @@ operating limits    Each step the PI's force and integral limits are set to what
 
 Headings are degrees from north, clockwise (the platform's convention) and are
 converted to ROS yaw for the ADRC, whose moment is counter-clockwise positive.
-Speeds are m/s. Orders follow the CCS protocol: rudder degrees, starboard
-positive, and telegraph percent, ahead only (0..limit).
+Speeds are m/s. Orders follow the CCS ``$OSJET`` message: rudder (nozzle
+azimuth) degrees with one decimal, starboard positive, and telegraph (power)
+percent, ahead only (0..limit).
 """
 from dataclasses import dataclass, field
 import math
@@ -48,7 +49,7 @@ from common.geodesy import heading_to_yaw
 from .ccs_controller.adrc_controller import ADRCController
 from .ccs_controller.pi_controller import PIController
 from .ladrc import HeadingLADRC, LadrcConfig
-from .protocol import KNOT, RUDDER_LIMIT, TELEGRAPH_LIMIT
+from .protocol import AZIMUTH_LIMIT, KNOT, POWER_LIMIT
 
 
 # 纵向 PI 的救援艇参数（参考航速下的增益，运行时按航速缩放）：输出是叠在速度表前馈上的修正力（牛）。
@@ -74,13 +75,14 @@ HEADING_CONTROLLERS = ("delivered", "ladrc")
 
 
 # 救援艇参数：两台喷泵满车钟的总推力（牛，按 2 × 331 kW、38 节、推进效率约 0.6 估）、喷口到重心的纵向距离（米）、
-# 舵令和车钟上限、算推力和增益时的最低航速（米/秒）、增益调度的参考航速（米/秒，16 节）与缩放上下限、舵效推力的取法。
+# 舵令（方位角）和车钟（动力）上限、算推力和增益时的最低航速（米/秒）、增益调度的参考航速（米/秒，16 节）与缩放上下限、
+# 舵效推力的取法。舵令上限默认仍为 35 度（增益按它调过，力矩限幅随它变）；$OSJET 允许到 45 度。
 @dataclass(frozen=True)
 class JetControlConfig:
     total_thrust_max: float = 20000.0
     nozzle_lever: float = 5.5
-    rudder_limit: int = RUDDER_LIMIT
-    telegraph_limit: int = TELEGRAPH_LIMIT
+    rudder_limit: int = 35
+    telegraph_limit: int = POWER_LIMIT
     min_effective_speed: float = 2.0
     reference_speed: float = 16.0 * KNOT
     schedule_min: float = 0.25
@@ -99,8 +101,8 @@ class JetControlConfig:
             raise ValueError(f"steering_basis must be one of {STEERING_BASES}")
         if self.heading_controller not in HEADING_CONTROLLERS:
             raise ValueError(f"heading_controller must be one of {HEADING_CONTROLLERS}")
-        if not 0 < self.rudder_limit <= RUDDER_LIMIT or not 0 < self.telegraph_limit <= TELEGRAPH_LIMIT:
-            raise ValueError(f"rudder_limit must be in (0, {RUDDER_LIMIT}], telegraph_limit in (0, {TELEGRAPH_LIMIT}]")
+        if not 0 < self.rudder_limit <= AZIMUTH_LIMIT or not 0 < self.telegraph_limit <= POWER_LIMIT:
+            raise ValueError(f"rudder_limit must be in (0, {AZIMUTH_LIMIT}], telegraph_limit in (0, {POWER_LIMIT}]")
         if not 0 < self.schedule_min <= 1.0 <= self.schedule_max:
             raise ValueError("schedule limits must satisfy 0 < min <= 1 <= max")
 
@@ -158,7 +160,7 @@ class WaterjetAllocator:
     def max_moment(self, thrust):
         return self.config.nozzle_lever * thrust * math.sin(math.radians(self.config.rudder_limit))
 
-    # 返回 (舵令整数度，右正；车钟整数 %；舵效推力 N)。转艏力矩逆时针为正，需要左舵（负）。
+    # 返回 (舵令度，1 位小数，右正；车钟整数 %；舵效推力 N)。转艏力矩逆时针为正，需要左舵（负）。
     def allocate(self, surge_force, yaw_moment, speed):
         cfg = self.config
         percent = min(max(self.percent_for_thrust(surge_force), 0.0), float(cfg.telegraph_limit))
@@ -166,7 +168,7 @@ class WaterjetAllocator:
         thrust = self.steering_thrust(telegraph, speed)
         ratio = yaw_moment / (cfg.nozzle_lever * thrust)
         angle = -math.degrees(math.asin(min(max(ratio, -1.0), 1.0)))
-        rudder = int(round(min(max(angle, -cfg.rudder_limit), cfg.rudder_limit)))
+        rudder = round(min(max(angle, -cfg.rudder_limit), cfg.rudder_limit), 1)
         return rudder, telegraph, thrust
 
 
@@ -248,7 +250,7 @@ class RescueJetController:
         self.last = dict(moment=round(moment, 1), feedforward=round(feedforward, 1), correction=round(correction, 1),
                          heading_scale=round(heading_scale, 3))
         if cfg.heading_controller == "ladrc":
-            # ESO 按限幅后的指令力矩预测（不按取整后的舵角）：高速时小修正会被取整成 0°，按指令预测时 ESO 能看出
+            # ESO 按限幅后的指令力矩预测（不按取整后的舵角）：高速时小修正会被取整掉，按指令预测时 ESO 能看出
             # 船没跟上，把差额记进总扰动、下一拍加大指令，相当于积分作用，舵角取整就不会留下稳态误差。
             self.last.update(disturbance=round(self.ladrc.disturbance(), 5))
         return rudder, telegraph

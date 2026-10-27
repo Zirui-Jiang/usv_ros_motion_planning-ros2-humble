@@ -1,11 +1,26 @@
-# CCS 测试平台适配节点：按协议 109 版连平台，回会遇态势，把决策参考轨迹换成手动舵令和无级车钟令发给平台。
+# CCS 测试平台适配节点：经 TCP 连平台，发会遇态势 $COLTYP、本船行为 $OSBHV、避让信息 $OSCA，把决策参考轨迹换成
+# waterjet 控制 $OSJET（动力 + 方位角）发给平台，平台对每条 $ 报文的 @ 回执逐条记进日志文件。
 # 本船、目标、航线默认走后端转换后的 LaDDS 报文（0411、0141、0211，由 usv_ladds_bridge 接收），平台自己的动态数据不用。
 """ROS 2 adapter between the CCS test platform and the navigation stack.
 
-The adapter is the platform's user program: it answers ``$READY`` and
-``@WTREQ,COLTYP`` and, between ``@BGNSC`` and ``@ENDSC``, sends one
-``$OSRUD`` (manual rudder) and one ``$OSVTEL`` (stepless telegraph) per
-second, steering along ``navigation/reference``.
+The adapter sends ``$COLTYP`` (encounter types), ``$OSBHV``/``$OSCA``
+(avoidance behaviour and manoeuvre) and one ``$OSJET`` (waterjet power and
+nozzle azimuth for both jets in one message) per second, steering along
+``navigation/reference``. Every ``@`` reply to these lines, success or
+failure, goes to a reply log file (see reply_log.py).
+
+``handshake`` selects who runs the protocol-109 handshake:
+
+false (default)  Another system does ($READY, @SCINFO, @SCOS, @OSCHAR, @SPDTB,
+                 @ROUTE, @SCTS, @WTREQ, @BGNSC/@ENDSC, the DATA messages). The
+                 adapter ignores every server line except replies, steers
+                 whenever it is connected and has a fresh own ship and a task,
+                 and sends ``$COLTYP`` when the decision reports a new
+                 encounter (target numbers from the 0141 batch numbers).
+true             The adapter is the platform's whole user program: it answers
+                 ``$READY`` and ``@WTREQ,COLTYP`` (from @SCOS and @SCTS, with
+                 the platform's target numbers) and steers between ``@BGNSC``
+                 and ``@ENDSC``. Always so with ``state_source`` platform.
 
 ``state_source`` selects where the vessel, the targets and the route come from:
 
@@ -19,12 +34,12 @@ platform       Self-contained test against the stand-in platform: @SCOS and
                navigation/navigate_route request. Each scenario has its own map
                origin, the own-ship position in @SCOS.
 
-``$COLTYP`` always uses @SCOS and @SCTS, since it must use the platform's target
-numbers. Everything runs on the wall clock. The socket is read on a background
-thread; all protocol handling and ROS calls happen on the executor thread.
+Everything runs on the wall clock. The socket is read on a background thread;
+all protocol handling and ROS calls happen on the executor thread.
 """
 import json
 import math
+import os
 import queue
 import socket
 import threading
@@ -35,9 +50,10 @@ import rclpy
 from geometry_msgs.msg import Pose2D, TransformStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.executors import ExternalShutdownException
+from rclpy.logging import get_logging_directory
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import String
+from std_msgs.msg import Float64, String
 from std_srvs.srv import Trigger
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
@@ -50,11 +66,12 @@ from . import protocol
 from .avoidance_report import AvoidanceReporter
 from .console import (encounter_detail_text, encounter_short_text, encounter_text, maneuver_text, report_text,
                       review_failure_text, status_line)
-from .encounter import classify_colregs
+from .encounter import classify_colregs, coltyp_items
 from .helm import HelmConfig, Telegraph, compass_from_yaw, desired_knots, pursue, rudder_order
 from .jet_control import JetControlConfig, RescueJetController, _adrc_defaults, _pi_defaults
 from .ladrc import LadrcConfig
-from .protocol import KNOT
+from .protocol import KNOT, NAUTICAL_MILE
+from .reply_log import ReplyLog
 
 STATE_SOURCES = ("dds", "platform")
 
@@ -68,11 +85,23 @@ PARAMETERS = {
     "host": "127.0.0.1",
     "port": 13145,
     "reconnect_period": 2.0,
-    # 避碰实际用的最小安全会遇距离（海里，start_ccs.bash 按 --sda-nm 传入）：大于 0 时与 @SCINFO 的预设值比对，预设更大就报错；
-    # declare_safe_distance 为真时还在每个场景开始前用 $SCCNF 报给平台（2026-10-26 真实平台对 $SCCNF 回 ERR_NA，默认不发）。
+    # 协议 109 版的握手（$READY、@SCINFO、@SCOS、@OSCHAR、@SPDTB、@ROUTE、@SCTS、@WTREQ、@BGNSC/@ENDSC）和平台动态数据由谁处理。
+    # false（默认，2026-10-27 起的分工）：由其他系统负责，本节点连上平台后只发 $COLTYP、$OSBHV、$OSCA、$OSJET 并记回执，
+    # 平台发来的其他报文一概不处理；$COLTYP 在决策判出新的会遇局面时发。true：本节点自己走完整握手（老做法；
+    # state_source 为 platform 时总是如此）。下面带"握手时"的参数只在 true 时起作用。
+    "handshake": False,
+    # 回执日志所在目录：每条 @ 回执一行（成功、失败都记），带收到时刻、对应的 $ 报文及其发送时刻；空为 ROS 日志目录
+    # （ROS_LOG_DIR，缺省 ~/.ros/log）。文件名 ccs_replies_<节点启动时刻>.log。
+    "reply_log_dir": "",
+    # 避碰规划用的最小安全会遇距离。safe_distance_nm（海里，start_ccs.bash --sda-nm 传入）大于 0 时节点一起来就下发给决策
+    # （话题 collision_avoidance/safety_distance，米），决策按它同比放大避碰的时间、长度尺度；不大于 0 时决策沿用启动配置（0.5 海里）。
+    # 握手时：@SCINFO 每个场景给的预设值是平台的验收线（实测最近距离要大于它），safe_distance_nm 不大于 0 时规划用
+    # 预设值 × safe_distance_factor、每个场景自动下发；safe_distance_nm 大于 0 时不随场景变，平台预设更大时报错。
+    # declare_safe_distance 为真时还在每个场景开始前用 $SCCNF 报固定值（2026-10-26 真实平台对 $SCCNF 回 ERR_NA，默认不发）。
     "safe_distance_nm": 0.0,
+    "safe_distance_factor": 1.5,
     "declare_safe_distance": False,
-    # 等平台 @BGNSC 才开始下发舵令和车钟（协议流程）。对端是没有"开始场景"这一步的简化测试工具时设为 false：
+    # 握手时等平台 @BGNSC 才开始下发舵令和车钟（协议流程）。对端是没有"开始场景"这一步的简化测试工具时设为 false：
     # 收到 @SCOS 就开始（dds 时仍要有新鲜的 0411 才发）。
     "require_scenario_start": True,
     # 收到航线任务（决策发出有效参考轨迹）之前不发舵令和车钟：外部仿真的握手只说明连上了，航行要等后端下发任务
@@ -110,7 +139,8 @@ PARAMETERS = {
     # ladrc 为同样的纵向 PI 和推力分配、艏向环换成带 ESO 的模型辅助线性 ADRC（见 ladrc.py）；
     # simple 为早先的简化舵令车钟（艏向误差比例舵令 + 速度表前馈车钟，见 helm.py），留作对照。
     "controller": "ccs",
-    # 两种控制器共用：舵令和车钟上限；平台没给速度表时 100% 对应的航速（节）。
+    # 各控制器共用：舵令（$OSJET 方位角，度；协议允许到 45，控制器按 35 调过）和车钟（$OSJET 动力，%）上限；
+    # 平台没给速度表时 100% 对应的航速（节）。
     "rudder_limit": 35,
     "telegraph_limit": 100,
     "fallback_max_knots": 38.0,
@@ -188,6 +218,8 @@ class CcsBridgeNode(Node):
             raise ValueError(f"state_source must be one of {STATE_SOURCES}, got {self.source!r}")
         if self.p["controller"] not in CONTROLLERS:
             raise ValueError(f"controller must be one of {CONTROLLERS}, got {self.p['controller']!r}")
+        # platform 自测要用平台的 @SCOS、@DATA100、@ROUTE，必须自己握手。
+        self.handshake = bool(self.p["handshake"]) or self.source == "platform"
         self.helm = HelmConfig(int(self.p["rudder_limit"]), self.p["heading_time_constant"],
                                self.p["rudder_gain_per_speed"], self.p["min_gain_speed"])
         self.jet_config = self._jet_config()
@@ -207,6 +239,12 @@ class CcsBridgeNode(Node):
                                      QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
             self.create_timer(1.0, self._tick_dds)
         self.status_pub = self.create_publisher(String, "ccs/status", 10)
+        # 避碰规划用的安全会遇距离（米）：锁存，决策晚起也能拿到；planning_sda_nm 为最近下发的值（海里），
+        # sda_confirmed 表示决策状态里已出现这个值。
+        self.sda_pub = self.create_publisher(Float64, "collision_avoidance/safety_distance", QoSProfile(
+            depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.planning_sda_nm = None
+        self.sda_confirmed = False
         self.tf = TransformBroadcaster(self)
         self.static_tf = StaticTransformBroadcaster(self)
         self.create_subscription(NavigationReference, "navigation/reference", self._on_reference, 10)
@@ -233,8 +271,14 @@ class CcsBridgeNode(Node):
         self.ready_pending = False
         self.reply_errors = 0
         self.last_error = ""
+        # 不握手时：已提示过"不处理"的平台报文类型；上一拍决策会遇局面对应的 $COLTYP 条目（出现新条目才发）。
+        self.skipped = set()
+        self.encounter_items = set()
+        self.replies = self._open_reply_log()
 
         self._send_static_tf()
+        if self.p["safe_distance_nm"] > 0.0:
+            self._publish_safe_distance(self.p["safe_distance_nm"], "固定值 safe_distance_nm（--sda-nm），不随场景变")
         if self.grid_pub is not None:
             self._publish_grid(())
         self._inbox = queue.Queue()
@@ -251,10 +295,29 @@ class CcsBridgeNode(Node):
             state = f"本船取 {self.resolve_topic_name('odom')}（LaDDS 0411），航线和目标经 LaDDS 桥（0211、0141）"
         else:
             state = f"本船、目标、航线取平台报文，目标栅格发到 {self.resolve_topic_name(self.p['obstacle_grid_topic'])}"
-        start = "等平台 @BGNSC 开始场景" if self.p["require_scenario_start"] else "收到 @SCOS 即开始场景（不等 @BGNSC）"
-        task = "收到航线任务前不发舵令车钟" if self.p["wait_for_task"] else "场景一开始就按初始航速开船"
+        if self.handshake:
+            start = "等平台 @BGNSC 开始场景" if self.p["require_scenario_start"] else "收到 @SCOS 即开始场景（不等 @BGNSC）"
+            task = "收到航线任务前不发舵令车钟" if self.p["wait_for_task"] else "场景一开始就按初始航速开船"
+            flow = f"自己与平台握手，{start}，{task}"
+        else:
+            # 没有场景握手：节点一起来就算场景进行中，连着平台、本船数据新鲜并且有航线任务时下发 $OSJET。
+            self._reset_control()
+            task = "收到航线任务前不发" if self.p["wait_for_task"] else "没有任务时按缺省航速保持艏向"
+            flow = (f"握手由其他系统负责，本节点只发 $COLTYP、$OSBHV、$OSCA、$OSJET，平台发来的其他报文不处理；"
+                    f"$OSJET {task}")
+        log = f"回执逐条记入 {self.replies.path}" if self.replies.path else "回执日志文件没打开，只在终端提示"
         self.get_logger().info(f"CCS 适配节点：平台 {self.p['host']}:{self.p['port']}，状态来源 {self.source}：{state}；"
-                               f"{start}，{task}；控制器 {self.p['controller']}")
+                               f"{flow}；控制器 {self.p['controller']}；{log}")
+
+    # 回执日志文件：放在 reply_log_dir（空为 ROS 日志目录），打不开时只计数、不写文件。
+    def _open_reply_log(self):
+        directory = self.p["reply_log_dir"] or get_logging_directory()
+        path = os.path.join(os.path.expanduser(directory), time.strftime("ccs_replies_%Y%m%d_%H%M%S.log"))
+        try:
+            return ReplyLog(path)
+        except OSError as error:
+            self.get_logger().error(f"打不开回执日志 {path}（{error}），回执只在终端提示")
+            return ReplyLog()
 
     # ---------------- 套接字（后台线程） ----------------
 
@@ -287,8 +350,10 @@ class CcsBridgeNode(Node):
                 if not chunk:
                     break
                 lines, buffer = protocol.split_lines(buffer + chunk)
+                # 收到时刻在这里记，回执日志的时刻不受执行器排队影响。
+                wall = time.time()
                 for line in lines:
-                    self._inbox.put(("line", line))
+                    self._inbox.put(("line", (line, wall)))
             with self._sock_lock:
                 self._sock = None
             try:
@@ -298,16 +363,20 @@ class CcsBridgeNode(Node):
             self._inbox.put(("disconnected", None))
             self._stop.wait(self.p["reconnect_period"])
 
+    # 发一行 $ 报文；发出去的记进回执日志的待回执队列（发送时刻取发之前，回执可能在 sendall 返回前就到了）。
     def _send(self, payload):
         with self._sock_lock:
             sock = self._sock
             if sock is None:
                 return False
+            wall = time.time()
             try:
                 sock.sendall(payload)
             except OSError as error:
                 self.last_error = f"send failed: {error}"
                 return False
+        text = payload.decode("ascii").strip()
+        self.replies.sent(text[1:].split(",", 1)[0], text, wall)
         return True
 
     # ---------------- 报文处理（执行器线程） ----------------
@@ -319,12 +388,15 @@ class CcsBridgeNode(Node):
             except queue.Empty:
                 break
             if event == "line":
-                self._handle_line(value)
+                self._handle_line(*value)
             elif event == "connected":
-                self.connected, self.ready_pending = True, True
+                self.connected, self.ready_pending = True, self.handshake
+                # 重连后把当前的会遇局面重新报一次。
+                self.encounter_items = set()
                 self.get_logger().info(f"已连上 CCS 平台 {self.p['host']}:{self.p['port']}")
             elif event == "disconnected":
                 self.connected, self.ready_pending = False, False
+                self.replies.reset()
                 self.get_logger().warning("与 CCS 平台的连接断开，等待重连")
             elif event == "log":
                 self.get_logger().warning(value)
@@ -347,12 +419,20 @@ class CcsBridgeNode(Node):
         self.get_logger().info("导航栈已就绪，发送 $READY")
         self._send(protocol.encode_ready())
 
-    def _handle_line(self, text):
+    # wall 为收到这一行的本地时刻（秒）。不握手时只处理回执，其他报文每种提示一次后不再理会。
+    def _handle_line(self, text, wall):
         try:
-            message = protocol.decode(text)
+            line = protocol.parse_line(text)
+            if not self.handshake and line.kind not in protocol.REPLY_KINDS:
+                self._skip(line.kind)
+                return
+            message = protocol.decode(line)
         except ValueError as error:
             self.last_error = str(error)
             self.get_logger().warning(f"丢弃格式不对的平台报文 {text!r}：{error}", throttle_duration_sec=5.0)
+            return
+        if isinstance(message, protocol.Reply):
+            self._on_reply(message, text, wall)
             return
         handler = {
             protocol.ScenarioInfo: self._on_scenario_info, protocol.OwnShipInit: self._on_own_init,
@@ -360,12 +440,21 @@ class CcsBridgeNode(Node):
             protocol.RouteChunk: self._on_route, protocol.TargetInit: self._on_target_init,
             protocol.WaitRequest: self._on_wait_request, protocol.SceneEvent: self._on_scene_event,
             protocol.OwnShipData: self._on_own_data, protocol.TargetData: self._on_target_data,
-            protocol.Reply: self._on_reply,
         }.get(type(message))
         if handler is not None:
             handler(message)
 
-    def _on_reply(self, reply):
+    def _skip(self, kind):
+        if kind in self.skipped:
+            return
+        self.skipped.add(kind)
+        self.get_logger().info(f"收到平台 @{kind}：握手和场景数据由其他系统负责，本节点不处理（同类报文不再提示）")
+
+    # 每条回执不论成功失败都记进回执日志；终端里 $OSJET（每秒一条）只提示失败，其余回执都提示。
+    def _on_reply(self, reply, text, wall):
+        record = self.replies.received(reply, text, wall)
+        sent = record["sent"] or f"${reply.kind}"
+        delay = f"，{record['round_trip_ms']} 毫秒" if record["round_trip_ms"] is not None else ""
         if reply.kind == "READY":
             if reply.ok:
                 self.get_logger().info(f"平台已确认 $READY（协议版本 {reply.extra[0] or '?'}），等待场景信息")
@@ -375,8 +464,14 @@ class CcsBridgeNode(Node):
         if not reply.ok:
             self.reply_errors += 1
             self.last_error = f"${reply.kind}: {reply.error}"
-            self.get_logger().warning(f"平台拒收 ${reply.kind}：{reply.error}（累计 {self.reply_errors} 次）",
-                                      throttle_duration_sec=5.0)
+            warning = f"平台拒收 {sent}：{text}（累计 {self.reply_errors} 次{delay}）"
+            # rclpy 不许同一处日志调用换节流参数，两种情况分开写。
+            if reply.kind == "OSJET":
+                self.get_logger().warning(warning, throttle_duration_sec=5.0)
+            else:
+                self.get_logger().warning(warning)
+        elif reply.kind != "OSJET":
+            self.get_logger().info(f"平台已确认 {sent}：{text}{delay}")
 
     def _on_scenario_info(self, info):
         if self.scenario.started:
@@ -389,11 +484,25 @@ class CcsBridgeNode(Node):
         if self.p["safe_distance_nm"] > 0.0:
             if self.p["declare_safe_distance"]:
                 self._send(protocol.encode_scenario_config(info.scene, self.p["safe_distance_nm"]))
-            # 避碰参数在决策启动时读入，运行中改不了：平台预设的安全会遇距离更大时只能告警，要按它重启（--sda-nm）。
+            # 固定值模式不跟随平台：预设更大时只能告警，去掉 --sda-nm（按预设值 × 系数自动跟随）或按它重启。
             if info.safe_distance_nm > self.p["safe_distance_nm"] + 0.005:
                 self.get_logger().error(
-                    f"平台预设最小安全会遇距离 {info.safe_distance_nm:g} 海里大于避碰所用的 "
-                    f"{self.p['safe_distance_nm']:.2f} 海里，请用 --sda-nm {info.safe_distance_nm:g} 重启")
+                    f"平台预设最小安全会遇距离 {info.safe_distance_nm:g} 海里大于避碰所用的固定值 "
+                    f"{self.p['safe_distance_nm']:.2f} 海里，请去掉 --sda-nm 或改大后重启")
+        elif self.p["safe_distance_factor"] > 0.0:
+            if info.safe_distance_nm > 0.0:
+                factor = self.p["safe_distance_factor"]
+                self._publish_safe_distance(info.safe_distance_nm * factor,
+                                            f"平台预设 {info.safe_distance_nm:g} 海里 × {factor:g}")
+            else:
+                self.get_logger().warning("平台预设最小安全会遇距离不大于 0，避碰沿用上次的安全会遇距离")
+
+    # 下发避碰规划用的安全会遇距离（海里换成米）；决策状态里出现这个值才算用上（见 _on_navigation_status）。
+    def _publish_safe_distance(self, nautical_miles, why):
+        self.planning_sda_nm, self.sda_confirmed = float(nautical_miles), False
+        self.sda_pub.publish(Float64(data=self.planning_sda_nm * NAUTICAL_MILE))
+        self.get_logger().info(f"避碰按最小安全会遇距离 {self.planning_sda_nm:.2f} 海里"
+                               f"（{self.planning_sda_nm * NAUTICAL_MILE:.0f} 米）规划：{why}")
 
     # 以 @SCOS 的船位为本场景地图原点（会遇态势总用它；platform 时也是导航原点）。
     def _on_own_init(self, own):
@@ -411,15 +520,15 @@ class CcsBridgeNode(Node):
 
     def _on_own_char(self, char):
         self.scenario.modes = char.modes
-        missing = [mode for mode in ("OSVTEL", "OSRUD") if mode not in char.modes]
-        if missing:
-            self.get_logger().error(f"本船 {char.name} 不支持 {missing}（只有 {list(char.modes)}）；"
-                                    "本适配节点只用 OSVTEL 和 OSRUD 控制")
+        if "OSJET" not in char.modes:
+            self.get_logger().error(f"本船 {char.name} 不支持 OSJET（只有 {list(char.modes)}）；"
+                                    "本适配节点只用 waterjet 控制 $OSJET")
 
     def _on_speed_table(self, table):
         self.scenario.speed_table = table
-        if table.kind != "OSVTEL":
-            self.get_logger().warning(f"平台速度表是 {table.kind} 的，不是 OSVTEL；仍按它用")
+        # $OSJET 的动力与原无级车钟同义，两种速度表都按百分比用。
+        if table.kind not in ("OSJET", "OSVTEL"):
+            self.get_logger().warning(f"平台速度表是 {table.kind} 的，不是 OSJET 或 OSVTEL；仍按它用")
 
     def _on_route(self, chunk):
         try:
@@ -466,16 +575,21 @@ class CcsBridgeNode(Node):
         else:
             self._end_scenario(f"收到 @ENDSC,{event.scene}")
 
-    # 开始下发舵令和车钟：重建车钟和救援艇控制器（用本场景的速度表），清掉避让上报状态。
+    # 握手时收到 @BGNSC（或 @SCOS）开始下发舵令和车钟。
     def _start_scenario(self, scene, why):
+        self._reset_control()
+        wait = "；收到航线任务（0211）后才发舵令和车钟" if self.p["wait_for_task"] else ""
+        self.get_logger().info(f"场景 {scene} 开始（{why}），控制器 {self.p['controller']}{wait}")
+
+    # 场景标为进行中，重建车钟和救援艇控制器（有平台速度表用速度表，没有时按 fallback_max_knots 线性兜底；
+    # 不握手时总是没有），清掉避让上报状态。
+    def _reset_control(self):
         self.scenario.started = True
         self.scenario.task = None
         self.reporter.reset()
         self.last_steer_wall = None
         self.telegraph = self._make_telegraph()
         self.jet = self._make_jet() if self.p["controller"] in ("ccs", "ladrc") else None
-        wait = "；收到航线任务（0211）后才发舵令和车钟" if self.p["wait_for_task"] else ""
-        self.get_logger().info(f"场景 {scene} 开始（{why}），控制器 {self.p['controller']}{wait}")
 
     def _end_scenario(self, why):
         s = self.scenario
@@ -618,22 +732,27 @@ class CcsBridgeNode(Node):
         transform.transform.rotation = pose.orientation
         self.tf.sendTransform(transform)
 
-    # dds：场景开始后每秒按最新 odom 下发一次舵令和车钟令；odom 过期就停发，等它恢复。
+    # dds：场景开始后每秒按最新 odom 下发一次舵令和车钟令；没连着平台或 odom 过期就停发，等它恢复
+    # （停发期间控制器不积分，恢复后的第一拍按 1 秒算）。
     def _tick_dds(self):
         s = self.scenario
         if not s.started or self.odom_state is None:
+            return
+        if not self.connected:
+            self.last_steer_wall = None
             return
         now = time.monotonic()
         if now - self.odom_wall > self.p["odom_timeout"]:
             self.get_logger().warning(f"已 {now - self.odom_wall:.1f} 秒没收到 LaDDS 0411 本船数据（超过 "
                                       f"{self.p['odom_timeout']:g} 秒），暂停下发舵令车钟",
                                       throttle_duration_sec=5.0)
+            self.last_steer_wall = None
             return
         dt = 1.0 if self.last_steer_wall is None else now - self.last_steer_wall
         self.last_steer_wall = now
         self._steer(*self.odom_state, dt)
 
-    # 按参考轨迹求期望艏向和航速，发两舵同令的 $OSRUD 和两车同令的 $OSVTEL；heading 为真北顺时针度。
+    # 按参考轨迹求期望艏向和航速，发一条 $OSJET：两台喷泵同动力（车钟）、同方位角（舵令），翻斗置 0；heading 为真北顺时针度。
     def _steer(self, x, y, heading, knots_now, dt):
         s = self.scenario
         speed = knots_now * KNOT
@@ -648,18 +767,22 @@ class CcsBridgeNode(Node):
             self.orders = dict(controller=self.p["controller"], waiting_for_task=True, task="waiting")
             self._task_changed("waiting")
             return
+        if s.hold_heading is None:
+            # 不握手时没有 @SCOS 的初始艏向，保持当前艏向。
+            s.hold_heading = heading
         if s.guided:
             fallback = 0.0
+        elif s.own_init is not None and s.own_init.speed_knots >= 0.5:
+            fallback = s.own_init.speed_knots
         else:
-            fallback = s.own_init.speed_knots if s.own_init.speed_knots >= 0.5 else self.p["default_speed_knots"]
+            fallback = self.p["default_speed_knots"]
         knots = desired_knots(guidance, fallback)
         if self.jet is not None:
             rudder, telegraph = self.jet.update(s.hold_heading, heading, knots * KNOT, speed, dt)
         else:
             rudder = rudder_order(s.hold_heading, heading, speed, self.helm)
             telegraph = self.telegraph.update(knots, knots_now, dt)
-        self._send(protocol.encode_rudder(rudder, rudder))
-        self._send(protocol.encode_telegraph(telegraph, telegraph))
+        self._send(protocol.encode_jet(telegraph, rudder, telegraph, rudder))
         task = "tracking" if guidance is not None else ("stopped" if s.guided else "holding")
         self.orders = dict(controller=self.p["controller"], task=task, rudder=rudder, telegraph=telegraph,
                            heading=round(s.hold_heading, 1), knots=round(knots, 1), guided=guidance is not None,
@@ -702,7 +825,10 @@ class CcsBridgeNode(Node):
         except (ValueError, AttributeError):
             return
         self.avoidance = summary
+        self._confirm_safe_distance(summary)
         self._announce(summary)
+        if not self.handshake:
+            self._report_encounters(summary)
         if not self.p["report_avoidance"] or not self.scenario.started:
             return
         own = speed = None
@@ -715,6 +841,29 @@ class CcsBridgeNode(Node):
             text = line.decode("ascii").strip()
             detail = maneuver_text((summary or {}).get("maneuver_detail"))
             self.get_logger().info(f"已上报 {text}：{report_text(text)}" + (f"；机动：{detail}" if detail else ""))
+
+    # 不握手时 $COLTYP 跟着决策的会遇局面发：出现新的会遇目标或某个目标的局面变了，就发一条列出当前全部会遇目标；
+    # 只是会遇解除不发。本拍规划出错（摘要不带会遇记录）或没连着平台时跳过，连上后再补报。
+    def _report_encounters(self, summary):
+        if not summary or summary.get("error") or not self.connected:
+            return
+        items = coltyp_items(summary.get("encounters"))
+        fresh = set(items) - self.encounter_items
+        self.encounter_items = set(items)
+        if not fresh:
+            return
+        self._send(protocol.encode_collision_types(items))
+        self.get_logger().info("已上报会遇态势 $COLTYP " + ", ".join(f"{n}:{k}" for n, k in items)
+                               + f"（{encounter_text(items)}；新增或变化：{encounter_text(sorted(fresh))}）")
+
+    # 决策状态里的安全会遇距离与下发值一致时提示一次（决策拒收时会一直对不上，状态里 confirmed 为 false）。
+    def _confirm_safe_distance(self, summary):
+        distance = (summary or {}).get("safety_distance")
+        if self.planning_sda_nm is None or self.sda_confirmed or distance is None:
+            return
+        if abs(float(distance) - self.planning_sda_nm * NAUTICAL_MILE) < 1.0:
+            self.sda_confirmed = True
+            self.get_logger().info(f"决策已按 {float(distance):.0f} 米的安全会遇距离规划避碰")
 
     # 决策的会遇局面（进入、变化、解除）和避碰紧急状态有变化时在终端用中文播报一次；只是提示，不发给平台。
     # 本拍规划出错时避碰摘要不带会遇记录，跳过，免得把还在的会遇播成解除。
@@ -812,7 +961,7 @@ class CcsBridgeNode(Node):
         avoidance = self.avoidance or {}
         return dict(
             connected=self.connected, platform=f"{self.p['host']}:{self.p['port']}", ready_pending=self.ready_pending,
-            state_source=self.source, scene=s.scene, started=s.started, ended=s.ended,
+            handshake=self.handshake, state_source=self.source, scene=s.scene, started=s.started, ended=s.ended,
             route=s.route_status if self.source == "platform" else "LaDDS 0211",
             route_waypoints=len(s.route.waypoints() or ()), targets=len(s.targets), own=self.own,
             odom_age=None if odom_age is None else round(odom_age, 2),
@@ -820,7 +969,11 @@ class CcsBridgeNode(Node):
             avoidance=dict(phase=self.reporter.phase, decision=avoidance.get("decision"),
                            maneuver=avoidance.get("maneuver"), targets=avoidance.get("targets"),
                            level=avoidance.get("gb_level"), reports=self.reporter.events[-6:]),
-            reply_errors=self.reply_errors, last_error=self.last_error)
+            safe_distance=dict(preset_nm=s.info.safe_distance_nm if s.info is not None else None,
+                               planning_nm=self.planning_sda_nm, confirmed=self.sda_confirmed),
+            reply_errors=self.reply_errors, last_error=self.last_error,
+            replies={kind: dict(ok=ok, failed=failed) for kind, (ok, failed) in sorted(self.replies.counts.items())},
+            reply_log=self.replies.path)
 
     def _publish_status(self):
         self.status_pub.publish(String(data=json.dumps(self._status())))
@@ -839,6 +992,7 @@ class CcsBridgeNode(Node):
                 sock.close()
             except OSError:
                 pass
+        self.replies.close()
         return super().destroy_node()
 
 

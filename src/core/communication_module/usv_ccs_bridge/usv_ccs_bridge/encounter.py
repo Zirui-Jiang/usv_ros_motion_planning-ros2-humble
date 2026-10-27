@@ -13,9 +13,12 @@ from true north, clockwise. The sectors follow COLREGs rules 13 and 14:
 * crossing: everything else.
 
 This is only the initial classification the platform asks for before the
-scenario starts; it is not the collision-avoidance logic.
+scenario starts; it is not the collision-avoidance logic. When another system
+does the handshake, ``coltyp_items`` turns the decision's own encounter records
+into the ``$COLTYP`` items instead.
 """
 import math
+import re
 
 from .helm import wrap_degrees
 from .protocol import CROSSING, HEAD_ON, OVERTAKEN, OVERTAKING
@@ -68,3 +71,20 @@ def classify_colregs(own, target, config=None):
     vessel = Target("t", float(tx), float(ty), speed * math.cos(heading), speed * math.sin(heading), 0.0, 0.0)
     situation, _ = classify_encounter((ox, oy), course, own_speed * 0.514444, vessel, 0.0, config)
     return _COLREGS_KINDS.get(situation) or classify(own, target)
+
+
+# 决策目标 id 里的编号：0141 目标为 b<批号>，没有批号时为 m<MMSI> 或 i<序号>。
+_TARGET_NUMBER = re.compile(r"[a-z]?(\d+)")
+
+
+# 决策状态里的会遇记录（collision_avoidance.encounters 的 as_dict）换成 $COLTYP 条目 (目标编号, 态势)，按编号排序；
+# 静止目标、特殊船、能见度不良没有对应的态势，id 里没有编号的也报不了，都跳过。
+def coltyp_items(encounters):
+    """``[(number, kind), ...]`` for ``$COLTYP`` from the decision's encounter records."""
+    items = {}
+    for record in encounters or ():
+        kind = _COLREGS_KINDS.get(record.get("situation"))
+        match = _TARGET_NUMBER.fullmatch(str(record.get("id", "")))
+        if kind is not None and match is not None:
+            items[int(match.group(1))] = kind
+    return tuple(sorted(items.items()))

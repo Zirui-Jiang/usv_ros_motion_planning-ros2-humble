@@ -33,7 +33,8 @@ planner:               # 叠到 path_planner/common_planner_params.yaml
     # @DATA100 每秒一包，状态超时须大于 1 秒并留出抖动。
     state_timeout: 2.5
   # 动态避碰（collision_avoidance 包，默认局部规划 dwa）按 CCS 场景的海里、分钟量级整体放大；这一段允许写底稿里没有的键
-  # （键名由决策启动时按 collision_avoidance 的参数表校验）。安全会遇距离默认 0.5 海里，start_ccs.bash --sda-nm 可改。
+  # （键名由决策启动时按 collision_avoidance 的参数表校验）。下面按安全会遇距离 0.5 海里调；运行中适配节点按平台每个场景的
+  # @SCINFO 预设值 × 1.5（或 --sda-nm 固定值）下发给决策，决策把安全会遇距离换成它、时间和长度尺度同比放大。
   collision_avoidance:
     # 两船外接圆之间要求的净距（米）；碰撞净距；规划另加的跟踪余量（救助艇 1 Hz 控制下跟线误差约 10–30 米）。
     safety_distance: 926.0

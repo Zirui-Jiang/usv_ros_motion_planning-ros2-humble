@@ -1,9 +1,10 @@
-# CCS 平台的本船操纵：从决策参考轨迹取期望艏向和航速，换成手动舵令和无级车钟令；与 ROS 无关。
+# CCS 平台的本船操纵：从决策参考轨迹取期望艏向和航速，换成 $OSJET 的方位角（舵令）和动力（车钟）；与 ROS 无关。
 """Helm and telegraph orders for the CCS platform.
 
-The platform accepts integer rudder orders (-35..35 degrees, starboard
-positive) and integer stepless-telegraph orders (-100..100 percent) and
-reports the vessel once per second, so both loops run at 1 Hz.
+The platform's ``$OSJET`` takes azimuth orders (-45..45 degrees, starboard
+positive, one decimal) and integer power orders (-100..100 percent); they
+play the part of the former rudder and stepless-telegraph orders. The
+platform reports the vessel once per second, so both loops run at 1 Hz.
 
 Heading uses the steady-state Nomoto gain of the hull: a rudder angle delta
 (degrees) turns the vessel at K(U) * delta degrees per second with
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 import math
 from typing import Optional
 
-from .protocol import KNOT, RUDDER_LIMIT, TELEGRAPH_LIMIT
+from .protocol import AZIMUTH_LIMIT, KNOT, POWER_LIMIT
 
 
 # 角度差归一到 (-180, 180] 度。
@@ -65,27 +66,28 @@ def pursue(points, x, y, lookahead):
 
 
 # 舵令参数：舵令上限（度）、期望艏向误差衰减时间常数（秒）、单位航速的舵效（度/秒每度舵角每米/秒）、算舵效的最低航速。
+# 舵令上限默认仍为 35 度（控制器按它调过）；$OSJET 允许到 45 度。
 @dataclass(frozen=True)
 class HelmConfig:
-    rudder_limit: int = RUDDER_LIMIT
+    rudder_limit: int = 35
     heading_time_constant: float = 5.0
     rudder_gain_per_speed: float = 0.0275
     min_gain_speed: float = 2.0
 
     def __post_init__(self):
-        if not 0 < self.rudder_limit <= RUDDER_LIMIT:
-            raise ValueError(f"rudder_limit must be in (0, {RUDDER_LIMIT}]")
+        if not 0 < self.rudder_limit <= AZIMUTH_LIMIT:
+            raise ValueError(f"rudder_limit must be in (0, {AZIMUTH_LIMIT}]")
         if min(self.heading_time_constant, self.rudder_gain_per_speed, self.min_gain_speed) <= 0:
             raise ValueError("helm time constant, gain and minimum speed must be positive")
 
 
-# 舵令（整数度，右正）：艏向误差除以 K(U)·τ 并限幅；期望艏向在右舷时出右舵。
+# 舵令（度，1 位小数，右正）：艏向误差除以 K(U)·τ 并限幅；期望艏向在右舷时出右舵。
 def rudder_order(desired_heading, heading, speed_mps, config):
-    """Return the integer rudder order that steers towards ``desired_heading``."""
+    """Return the rudder (azimuth) order that steers towards ``desired_heading``."""
     error = wrap_degrees(desired_heading - heading)
     gain = config.rudder_gain_per_speed * max(abs(speed_mps), config.min_gain_speed)
     rudder = error / (gain * config.heading_time_constant)
-    return int(round(min(max(rudder, -config.rudder_limit), config.rudder_limit)))
+    return round(min(max(rudder, -config.rudder_limit), config.rudder_limit), 1)
 
 
 # 无级车钟：速度表前馈加对地航速的比例积分修正；期望航速为零时车钟归零并清积分。
@@ -93,13 +95,13 @@ def rudder_order(desired_heading, heading, speed_mps, config):
 class Telegraph:
     """Stepless telegraph order from the speed table plus a PI correction."""
 
-    def __init__(self, entries, kp=2.0, ki=0.2, integral_limit=20.0, limit=TELEGRAPH_LIMIT, integral_band=2.0):
+    def __init__(self, entries, kp=2.0, ki=0.2, integral_limit=20.0, limit=POWER_LIMIT, integral_band=2.0):
         ahead = sorted((float(p), float(k)) for p, k in entries if p > 0 and k > 0)
         if not ahead:
             raise ValueError("the speed table needs at least one ahead entry with positive speed")
         if any(b[1] <= a[1] for a, b in zip(ahead, ahead[1:])):
             raise ValueError("ahead speeds must increase with the telegraph order")
-        if not 0 < limit <= TELEGRAPH_LIMIT or min(kp, ki, integral_limit, integral_band) < 0:
+        if not 0 < limit <= POWER_LIMIT or min(kp, ki, integral_limit, integral_band) < 0:
             raise ValueError("telegraph gains must be nonnegative and the limit within (0, 100]")
         self.table = [(0.0, 0.0)] + ahead
         self.kp, self.ki, self.integral_limit, self.limit = kp, ki, integral_limit, limit

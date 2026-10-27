@@ -1,15 +1,17 @@
-# 用脚本化的用户程序走一遍假平台的协议流程：握手、场景初始化、回 COLTYP、每秒动态、舵令车钟令回执、场景结束。
+# 用脚本化的用户程序走一遍假平台的协议流程。握手时：场景初始化、回 COLTYP、每秒动态、$OSJET 回执、场景结束；
+# 不握手时（握手归其他系统）：用户程序只收到回执，第一条 $OSJET 开始场景。
 import socket
 import threading
+import time
 
 from usv_ccs_bridge import protocol as p
-from usv_ccs_bridge.fake_server import FakeCcsServer, Scenario
+from usv_ccs_bridge.fake_server import FakeBackend, FakeCcsServer, Scenario
 
 
 def test_protocol_flow_against_the_fake_platform(tmp_path):
     scenario = Scenario(minutes=0.1)
-    # 每个仿真秒 50 毫秒：够客户端在下一包动态前回舵令和车钟令。
-    server = FakeCcsServer((scenario,), port=0, speedup=20.0, log_path=tmp_path / "track.csv")
+    # 每个仿真秒 50 毫秒：够客户端在下一包动态前回 $OSJET。
+    server = FakeCcsServer((scenario,), port=0, speedup=20.0, log_path=tmp_path / "track.csv", handshake=True)
     thread = threading.Thread(target=server.serve, kwargs=dict(ready_timeout=5.0), daemon=True)
     thread.start()
     received = []
@@ -31,7 +33,7 @@ def test_protocol_flow_against_the_fake_platform(tmp_path):
                 elif isinstance(message, p.OwnShipData):
                     # 最后一包动态之后平台随即结束场景并断开，这时的命令可能发不出去。
                     try:
-                        client.sendall(p.encode_rudder(10, 10) + p.encode_telegraph(57, 57))
+                        client.sendall(p.encode_jet(57, 10.0, 57, 10.0))
                     except OSError:
                         pass
     thread.join(5.0)
@@ -43,10 +45,43 @@ def test_protocol_flow_against_the_fake_platform(tmp_path):
     events = [m for m in received if isinstance(m, p.SceneEvent)]
     assert [e.kind for e in events] == ["BGNSC", "ENDSC"]
     replies = {m.kind: m.ok for m in received if isinstance(m, p.Reply)}
-    assert replies == {"READY": True, "COLTYP": True, "OSRUD": True, "OSVTEL": True}
+    assert replies == {"READY": True, "COLTYP": True, "OSJET": True}
     own = [m for m in received if isinstance(m, p.OwnShipData)]
     targets = [m for m in received if isinstance(m, p.TargetData)]
     assert len(own) == 6 and len(targets) == 12
-    # 右舵 10 度起作用后船向右转（艏向从 90 度增大）。
+    # 方位角右 10 度起作用后船向右转（艏向从 90 度增大）。
     assert own[-1].heading > 90.0
     assert (tmp_path / "track.csv").read_text(encoding="utf-8").count("\n") == 7
+
+
+# 握手归其他系统：不发 $READY，平台只回执；航线 0211 先下发，第一条 $OSJET 之前船不动，之后跑完场景时长再断开。
+def test_flow_without_handshake(tmp_path):
+    scenario = Scenario(minutes=0.1)
+    server = FakeCcsServer((scenario,), port=0, speedup=20.0, log_path=tmp_path / "track.csv")
+    server.backend = FakeBackend()
+    thread = threading.Thread(target=server.serve, daemon=True)
+    thread.start()
+    received = []
+    with socket.create_connection(("127.0.0.1", server.port), timeout=5.0) as client:
+        time.sleep(0.3)
+        assert server.second == 0
+        client.sendall(p.encode_collision_types([(1, "cross"), (2, "headon")]) + p.encode_behavior("CA")
+                       + p.encode_jet(57, 10.0, 57, 10.0))
+        buffer = b""
+        while True:
+            chunk = client.recv(65536)
+            if not chunk:
+                break
+            lines, buffer = p.split_lines(buffer + chunk)
+            received += [p.decode(line) for line in lines]
+    thread.join(5.0)
+    assert [(m.kind, m.ok) for m in received] == [("COLTYP", True), ("OSBHV", True), ("OSJET", True)]
+    topics = []
+    while (packet := server.backend.receive()) is not None:
+        topics.append(packet.topic)
+    assert topics[:3] == ["0411", "0141", "0211"] and topics.count("0211") == 1
+    assert topics.count("0411") >= 7 and topics.count("0141") >= 7
+    assert [text for _, text in server.reports] == ["$OSBHV,CA"]
+    # 场景从第一条 $OSJET 起跑满 6 个仿真秒，方位角右 10 度使船右转。
+    rows = (tmp_path / "track.csv").read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 7 and float(rows[-1].split(",")[4]) > 90.0

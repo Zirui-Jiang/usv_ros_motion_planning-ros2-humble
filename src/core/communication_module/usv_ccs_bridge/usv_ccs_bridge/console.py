@@ -25,13 +25,13 @@ PHASE_NAMES = {"NN": "未避让", "CA": "避让中", "RV": "复航中"}
 BEHAVIOR_NAMES = {"CA": "开始避让", "RV": "开始复航", "NN": "正常航行"}
 
 
-# 舵令按协议右正：+5 写成"右 5°"。
+# 方位角（舵令）按协议右正、1 位小数：+5 写成"右 5.0°"。
 def rudder_text(degrees):
-    """Rudder order as Chinese text; starboard positive."""
-    degrees = int(round(degrees))
-    if degrees == 0:
+    """Azimuth (rudder) order as Chinese text; starboard positive."""
+    degrees = round(float(degrees), 1)
+    if degrees == 0.0:
         return "0°"
-    return f"{'右' if degrees > 0 else '左'} {abs(degrees)}°"
+    return f"{'右' if degrees > 0 else '左'} {abs(degrees):.1f}°"
 
 
 # $COLTYP 的条目：(编号, 类型) → "1 号交叉"。
@@ -125,11 +125,21 @@ def maneuver_text(detail):
 # 一行中文状态摘要；status 为 ccs/status 的字典，avoidance 为决策状态里的避碰摘要（可为 None）。
 def status_line(status, avoidance=None):
     """One-line Chinese summary of the adapter status."""
-    parts = [_platform(status), _scenario(status), _own(status), _task(status), _avoidance(status, avoidance)]
+    parts = [_platform(status), _scenario(status), _own(status), _task(status), _avoidance(status, avoidance),
+             _replies(status)]
     errors = status.get("reply_errors") or 0
     if errors:
         parts.append(f"平台拒收 {errors} 次（最近：{status.get('last_error') or '?'}）")
     return "状态 | " + " | ".join(part for part in parts if part)
+
+
+# 各类回执的成功、失败次数：回执（成功/失败）：OSBHV 1/0、OSJET 120/0。
+def _replies(status):
+    counts = status.get("replies") or {}
+    if not counts:
+        return ""
+    return "回执（成功/失败）：" + "、".join(f"{kind} {c.get('ok', 0)}/{c.get('failed', 0)}"
+                                     for kind, c in sorted(counts.items()))
 
 
 def _platform(status):
@@ -141,6 +151,9 @@ def _platform(status):
 
 
 def _scenario(status):
+    # 握手由其他系统负责时没有场景信息可报。
+    if not status.get("handshake", True):
+        return ""
     scene = status.get("scene") or 0
     if not scene:
         return "场景：未收到场景信息"
@@ -170,11 +183,11 @@ def _task(status):
         return ""
     orders = status.get("orders")
     if not orders:
-        return "任务：本船数据未到，暂不控制"
+        return "任务：未连上平台，暂不控制" if status.get("own") else "任务：本船数据未到，暂不控制"
     task = orders.get("task")
     if task == "waiting":
         return "任务：等待航线任务（前端下发 0211），不发舵令车钟"
-    command = f"舵令 {rudder_text(orders.get('rudder', 0))}，车钟 {int(orders.get('telegraph', 0))}%"
+    command = f"动力 {int(orders.get('telegraph', 0))}%，方位角 {rudder_text(orders.get('rudder', 0))}"
     if task == "tracking":
         return (f"任务：跟踪航线，期望艏向 {orders.get('heading', 0.0):.1f}° 航速 {orders.get('knots', 0.0):.1f} 节"
                 f" | 指令：{command}")
@@ -193,6 +206,9 @@ def _avoidance(status, summary):
     if summary.get("enabled") is False:
         return "避碰：未启用"
     parts = [f"目标 {int(summary.get('targets') or 0)} 条"]
+    distance = summary.get("safety_distance")
+    if distance:
+        parts.insert(0, f"安全会遇距离 {float(distance) / 1852.0:.2f} 海里")
     level = summary.get("gb_level")
     if level:
         parts.append(RISK_NAMES.get(level, level))

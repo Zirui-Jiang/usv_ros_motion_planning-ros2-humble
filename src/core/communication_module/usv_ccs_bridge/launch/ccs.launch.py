@@ -3,8 +3,8 @@
 # 不起仿真，也不起航控。导航、代价地图和 LaDDS 参数路径由 scripts/start_ccs.bash 给出。
 """Perception, decision and the CCS adapter, without Gazebo or usv_control.
 
-The platform simulates the vessel; the adapter steers it with manual rudder
-and stepless telegraph orders, so the thrust controller is not started. With
+The platform simulates the vessel; the adapter steers it with waterjet
+($OSJET) power and azimuth orders, so the thrust controller is not started. With
 state_source:=dds (default) the own ship, targets and route arrive from the
 back end as LaDDS 0411/0141/0211, so the LaDDS bridge and route adapter
 (usv_ladds_bridge route.launch.py) run too. Start it through
@@ -64,7 +64,8 @@ def generate_launch_description():
         DeclareLaunchArgument("targets_origin_latitude", default_value="39.9450901"),
         DeclareLaunchArgument("targets_origin_longitude", default_value="116.3342309"),
         DeclareLaunchArgument("targets_default_radius", default_value="30.0"),
-        # 避碰实际用的安全会遇距离（海里）：大于 0 时适配节点在每个场景开始前用 $SCCNF 报给平台。
+        # 避碰用的安全会遇距离（海里）：0 为不下发、决策沿用启动配置（适配节点自己握手时则按每个场景的
+        # @SCINFO 预设值 × safe_distance_factor 自动下发）。
         DeclareLaunchArgument("safe_distance_nm", default_value="0.0"),
         _include("usv_perception", "perception.launch.py"),
         _include("usv_decision", "decision.launch.py"),
