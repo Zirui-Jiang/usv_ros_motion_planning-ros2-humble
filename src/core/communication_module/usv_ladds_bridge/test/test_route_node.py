@@ -14,7 +14,6 @@ from builtin_interfaces.msg import Time
 from usv_ladds_bridge.leg_state import LegBook
 from usv_ladds_bridge.stop_task import StopExecution
 from usv_ladds_bridge.route_node import RouteNode
-from usv_navigation_interfaces.srv import Berth
 from common.geodesy import GeoReference
 
 
@@ -366,23 +365,6 @@ def test_0053_is_not_sent_for_aborted_route():
     assert node.progress_tx.messages == [{'travelId': 58, 'taskIndex': 1}]
 
 
-def test_0053_guard_route_reports_final_index_once_with_guard_0052():
-    node = _Harness()
-    content = json.loads(_message(travel_id=62, points=_multi_points()).data)
-    content.update(taskType=80)
-    node._receive(SimpleNamespace(data=json.dumps(content)))
-    record = node.book.active
-    _accept(node)
-    node._navigation(_progress_status(record, 2))
-    for _ in range(2):
-        node._navigation(_progress_status(record, 3, state='GUARDING'))
-    assert node.progress_tx.messages == [
-        {'travelId': 62, 'taskIndex': 2},
-        {'travelId': 62, 'taskIndex': 3},
-    ]
-    assert node.tx.messages == [{'travelId': 62, 'taskType': 80, 'taskFinish': 2}]
-
-
 def test_receiving_same_route_after_completion_starts_new_execution():
     node = _Harness()
     node._receive(_message())
@@ -613,52 +595,6 @@ def test_response_from_retired_session_does_not_rebind_current_request():
     assert node.navigation_session == 'planner-b'
 
 
-def test_guard_arrival_sends_0052_once_without_ending_micro_control():
-    node = _Harness()
-    content = json.loads(_message(points=_multi_points()).data)
-    content.update(taskType=80, guardingHeading=0)
-    node._receive(SimpleNamespace(data=json.dumps(content)))
-    request = node.client.requests[-1]
-    assert request.guard_on_arrival is True
-    assert request.guard_heading_enabled is True
-    assert request.guard_heading == pytest.approx(1.5707963267948966)
-    record = node.book.active
-    _accept(node)
-    node._navigation(_status(request_id=record.request_id, state='GUARDING', task_id=7))
-    assert record.state == 'GUARDING'
-    assert node.book.active is record
-    assert node.completions == [record]
-    assert node.tx.messages == [{
-        'travelId': record.leg.travel_id, 'taskType': 80, 'taskFinish': 2,
-    }]
-    assert node.notices[-1][0] == 'GUARDING'
-    for state in ('GUARDING', 'GUARD_BLOCKED', 'GUARDING'):
-        node._navigation(_status(request_id=record.request_id, state=state, task_id=7))
-    assert node.completions == [record]
-    assert len(node.tx.messages) == 1
-    assert node.book.active is record
-    # A new route must still cancel the ongoing guard, despite the arrival ACK.
-    node._receive(_message(travel_id=59))
-    assert len(node.cancel_client.requests) == 1
-    assert len(node.client.requests) == 1
-
-
-def test_guard_arrival_during_replacement_is_not_reported_as_new_route_arrival():
-    node = _Harness()
-    content = json.loads(_message().data)
-    content.update(taskType=80, guardingHeading=None)
-    node._receive(SimpleNamespace(data=json.dumps(content)))
-    record = node.book.active
-    _accept(node)
-    node._receive(_message(travel_id=59))
-    node._navigation(_status(request_id=record.request_id, state='GUARDING', task_id=7))
-    assert node.tx.messages == []
-    assert record.state == 'ABORTED'
-    assert len(node.client.requests) == 1
-    node.cancel_client.futures[0].resolve(success=True, message='CANCELLED')
-    assert len(node.client.requests) == 2
-
-
 def test_stop_does_not_wait_for_pending_route_acceptance_or_fresh_status():
     node = _Harness()
     node._receive(_message())
@@ -733,33 +669,6 @@ def test_malformed_stop_does_not_abort_current_task():
     assert node.stop_client.requests == []
 
 
-def test_berthing_arrival_sends_0052_with_task_finish_4():
-    node = _Harness()
-    node._receive_berth(_message(task_type=4))
-    record = node.book.active
-    assert len(record.leg.points) == 1
-    assert record.leg.protocol == '0212'
-    assert record.leg.task_type == 4
-    _accept(node)
-    node._navigation(_status(request_id=record.request_id, state='GOAL_REACHED', task_id=7))
-    assert node.completions == [record]
-    assert node.tx.messages == [{
-        'travelId': record.leg.travel_id, 'taskType': 4, 'taskFinish': 4,
-    }]
-
-
-def test_berth_progress_does_not_send_0053():
-    # 0053 属于 0211 航路；0212 靠离泊只回 0052。
-    node = _Harness()
-    node._receive_berth(_message(task_type=4))
-    record = node.book.active
-    _accept(node)
-    node._navigation(_progress_status(record, 0, count=1))
-    node._navigation(_progress_status(record, 1, state='GOAL_REACHED', count=1))
-    assert node.completions == [record]
-    assert node.progress_tx.messages == []
-
-
 def test_route_arrival_still_sends_task_finish_1():
     node = _Harness()
     node._receive(_message())
@@ -767,122 +676,3 @@ def test_route_arrival_still_sends_task_finish_1():
     _accept(node)
     node._navigation(_status(request_id=record.request_id, state='GOAL_REACHED', task_id=7))
     assert node.tx.messages == [{'travelId': record.leg.travel_id, 'taskFinish': 1}]
-
-
-def test_berth_replaces_active_route_before_submitting():
-    node = _Harness()
-    node._receive(_message())
-    first = node.book.active
-    _accept(node)
-    node._receive_berth(_message(travel_id=59, speed=2, task_type=3))
-    assert first.state == 'ACTIVE'
-    assert len(node.cancel_client.requests) == 1
-    node.cancel_client.futures[0].resolve(success=True, message='zero thrust active')
-    assert first.state == 'ABORTED'
-    assert '0212' in first.reason
-    assert len(node.client.requests) == 2
-    assert node.book.active.request_id != first.request_id
-    assert node.book.active.leg.protocol == '0212'
-    assert node.client.requests[-1].waypoints[0].desired_speed_mps == pytest.approx(
-        1.0288888889)
-
-
-# ---- 带泊位中心和泊位艏向的 0212：提交到靠离泊服务 ----
-
-def _vector_berth_message(task_type=4, travel_id=61):
-    return SimpleNamespace(data=json.dumps({'content': {
-        'travelId': travel_id, 'taskType': task_type, 'berthSpeed': 2,
-        'outBerthLat': 30.5461, 'outBerthLon': 114.3938,
-        'berthCenterLat': 30.54618, 'berthCenterLon': 114.3938, 'berthHeading': 90,
-    }, 'head': {'sendPlatform': 1000}}))
-
-
-def _berth_harness():
-    node = _Harness()
-    node.berth_client = _Client()
-    return node
-
-
-def test_vector_berth_goes_to_the_berth_service_and_reports_0052_on_completion():
-    node = _berth_harness()
-    node._receive_berth(_vector_berth_message())
-    record = node.book.active
-    assert node.client.requests == [] and len(node.berth_client.requests) == 1
-    request = node.berth_client.requests[0]
-    assert request.operation == Berth.Request.BERTH
-    assert request.request_id == record.request_id and request.header.frame_id == 'otter/map'
-    berth = node.origin.to_local(30.54618, 114.3938)
-    approach = node.origin.to_local(30.5461, 114.3938)
-    assert (request.berth.x, request.berth.y) == pytest.approx(berth[:2])
-    assert request.berth.theta == pytest.approx(0.0)
-    assert (request.approach.x, request.approach.y) == pytest.approx(approach[:2])
-    assert request.desired_speed_mps == pytest.approx(2 * 1852 / 3600)
-    node.berth_client.futures[0].resolve(
-        accepted=True, planner_session='planner-a', task_id=7, reason='ACCEPTED')
-    assert record.state == 'ACTIVE'
-    # 航渡和平移阶段都只是进行中；决策在平移阶段换了内部任务号，对外任务号不变。
-    node._navigation(_status(request_id=record.request_id, state='NAVIGATING', task_id=7))
-    node._navigation(SimpleNamespace(data=json.dumps({
-        'state': 'TRANSLATING', 'request_id': record.request_id, 'task_id': 7, 'current_task_id': 8,
-        'goal': [1.0, 2.0, 0.0], 'modules': {'decision': 'planner-a'}})))
-    assert node.completions == [] and node.book.active is record
-    node._navigation(SimpleNamespace(data=json.dumps({
-        'state': 'GOAL_REACHED', 'request_id': record.request_id, 'task_id': 7, 'current_task_id': 9,
-        'goal': None, 'modules': {'decision': 'planner-a'}})))
-    assert node.completions == [record]
-    assert node.tx.messages == [{'travelId': 61, 'taskType': 4, 'taskFinish': 4}]
-    assert node.progress_tx.messages == []
-
-
-def test_vector_unberth_request_carries_no_transit_speed():
-    node = _berth_harness()
-    # 离泊请求的 theta 是到离泊点后要转到的艏向，取 berthHeading（90 即正东，yaw 0），与船的当前艏向（这里朝北）无关。
-    berth = node.origin.to_local(30.54618, 114.3938)
-    node.vessel_pose, node.vessel_pose_at = (berth[0], berth[1], 1.5707963), time.monotonic()
-    node._receive_berth(_vector_berth_message(task_type=3))
-    request = node.berth_client.requests[0]
-    assert request.operation == Berth.Request.UNBERTH and request.desired_speed_mps == 0.0
-    assert request.berth.theta == pytest.approx(0.0)
-    record = node.book.active
-    node.berth_client.futures[0].resolve(
-        accepted=True, planner_session='planner-a', task_id=7, reason='ACCEPTED')
-    node._navigation(_status(request_id=record.request_id, state='GOAL_REACHED', task_id=7))
-    assert node.tx.messages == [{'travelId': 61, 'taskType': 3, 'taskFinish': 3}]
-
-
-# 平移前检查不通过时决策报 BERTH_FAILED：执行中止，不回 0052。
-def test_berth_failure_aborts_without_completion_feedback():
-    node = _berth_harness()
-    node._receive_berth(_vector_berth_message())
-    record = node.book.active
-    node.berth_client.futures[0].resolve(
-        accepted=True, planner_session='planner-a', task_id=7, reason='ACCEPTED')
-    node._navigation(_status(request_id=record.request_id, state='BERTH_FAILED', task_id=7))
-    assert record.state == 'ABORTED' and node.book.active is None
-    assert node.completions == [] and node.tx.messages == []
-
-
-# 靠离泊服务没起来时保留这次执行，服务就绪后不用重发报文；航路服务是否就绪与它无关。
-def test_vector_berth_waits_for_the_berth_service():
-    node = _berth_harness()
-    node.berth_client.ready = False
-    node._receive_berth(_vector_berth_message())
-    assert node.berth_client.requests == [] and node.client.requests == []
-    assert node.waiting_record is not None
-    assert node.notices[-1][0] == 'WAITING_NAVIGATION'
-    node.berth_client.ready = True
-    node.client.ready = False
-    node._tick()
-    assert len(node.berth_client.requests) == 1 and node.waiting_record is None
-
-
-# 拒收（例如船模没有横向力）不改走航路服务。
-def test_rejected_vector_berth_is_not_downgraded_to_a_route():
-    node = _berth_harness()
-    node._receive_berth(_vector_berth_message())
-    record = node.book.active
-    node.berth_client.futures[0].resolve(
-        accepted=False, planner_session='planner-a', task_id=0,
-        reason='Vector translation requires a vessel that can produce lateral force')
-    assert record.state == 'REJECTED' and node.book.active is None
-    assert node.client.requests == [] and node.tx.messages == []

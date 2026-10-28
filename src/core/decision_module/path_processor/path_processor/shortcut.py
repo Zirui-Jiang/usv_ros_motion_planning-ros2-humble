@@ -17,8 +17,8 @@ def shortcut_path(path, is_path_clear, *, deadline=None):
     Expiration raises TimeoutError; invalid input or an unsafe original raises
     ValueError. The callback should check the same deadline during long checks.
 
-    Use this on one grid-planned leg at a time, not across mandatory waypoints
-    or on kinematically constrained Hybrid A* curves. This is not a hull check.
+    Use this on one grid-planned leg at a time, not across mandatory waypoints.
+    This is not a hull check.
     """
     if not callable(is_path_clear):
         raise ValueError('is_path_clear must be callable')

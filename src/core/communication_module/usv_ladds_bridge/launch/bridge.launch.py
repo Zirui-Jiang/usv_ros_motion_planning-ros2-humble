@@ -16,7 +16,7 @@ def generate_launch_description() -> LaunchDescription:
     default_parameters = str(
         Path(get_package_share_directory("usv_ladds_bridge"))
         / "config"
-        / "bridge.yaml"
+        / "route.yaml"
     )
     parameters_file = LaunchConfiguration("params_file")
     backend = LaunchConfiguration("backend")

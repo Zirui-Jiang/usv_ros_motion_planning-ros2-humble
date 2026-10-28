@@ -1,7 +1,6 @@
 # 普通导航决策节点拥有目标任务和规划生命周期，发布路径/轨迹参考并依据控制报告确认停止与到达。
 """Ordinary mission ownership and planning, independent of motion control."""
 from collections import OrderedDict
-from dataclasses import dataclass
 import json
 import math
 import time
@@ -11,57 +10,25 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.task import Future
 from geometry_msgs.msg import Pose, PoseStamped
-from nav_msgs.msg import OccupancyGrid, Path
+from nav_msgs.msg import Path
 from std_msgs.msg import Float64, String
 from std_srvs.srv import Trigger
 from tf2_ros import TransformException
 from collision_avoidance import Memory, Target, mask_moving_targets
 from common.models import AlgorithmStatus
 from common.collision import footprint_path_is_clear
-from common.math_helper import translation_polyline, wrap_angle
 from common.visualizer import make_path
 from usv_navigation_interfaces.msg import NavigationReference, ControlReport, TrackedTargetArray
-from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth
+from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation
 from usv_navigation.configuration import DEFAULTS, HOT_PARAMETERS, C, T, validate_update
 from trajectory_planner.trajectory import restart_trajectory_clock
 from .avoidance import AvoidanceInput, AvoidanceOutcome, avoidance_config, safety_distance_overrides
-from .guide import build_guide_grid
 from .runtime import LatestPlanWorker, PlanningRequest
 from .route_progress import RouteProgress
 from usv_navigation.state_rules import fresh
-from usv_navigation.protocol import set_message_trajectory, route_window, PEER_TIMEOUT
-from usv_navigation.ros_support import NavigationInputs, seconds, yaw
+from usv_navigation.protocol import set_message_trajectory, PEER_TIMEOUT
+from usv_navigation.ros_support import NavigationInputs, seconds
 from usv_navigation.node_runner import run_node
-
-
-# 平移扫掠检查时船体每侧额外留的余量，米；与航控逐拍筛查（clear_control）的默认余量一致。
-TRANSLATION_SWEEP_MARGIN = .1
-# 代价地图切到细格后，连续收到这么多张同一分辨率的地图才用它做平移前检查：刚重建的地图可能还没画上障碍。
-STABLE_MAP_COUNT = 3
-# 靠泊航渡段按单航点航路规划时用的航点半径，米（Berth 服务不带这一项）；与单航段联调配置一致。
-# 只有一个航点时它不决定到点，到点仍按航控的终点判定；它只影响轨迹在路径拐角处的限速。
-APPROACH_WAYPOINT_RADIUS = 1.5
-
-
-# 一次靠离泊任务：operation 为 BERTH 或 UNBERTH；berth 为泊位 (x, y, yaw)，approach 为泊前点/离泊点 (x, y)，
-# 都在本节点 map 坐标系下。靠泊的 yaw 是靠好时的艏向；离泊的 yaw 是到离泊点后要转到的艏向，平移本身保持船开始平移时的
-# 艏向 hold_yaw（船还靠在泊位里，不先转艏）。阶段依次为 APPROACH（只有靠泊有：按单航点航路去泊前点）、PREPARE（零推力等
-# 细代价地图并做平移前检查）、TRANSLATE（矢量平移）；离泊到点后还要转艏时 turning 置位，再经 PREPARE 进入 TURN（在离泊点原地转艏）。
-@dataclass
-class BerthTask:
-    operation: str
-    berth: tuple
-    approach: tuple
-    phase: str
-    hold_yaw: float = 0.
-    turning: bool = False
-
-    # 平移折线和保持的艏向：靠泊是 泊前点 → 泊位；离泊是 → 离泊点，转艏段只有离泊点一个点、艏向换成 berth 的 yaw。
-    @property
-    def translation(self):
-        if self.operation == 'BERTH':
-            return (self.approach, self.berth[:2]), self.berth[2]
-        return (self.approach,), self.berth[2] if self.turning else self.hold_yaw
 
 
 # 保留外部节点名 usv_simulation；后台规划进程与控制执行分离，ROS 回调只投递和验收快照。
@@ -73,19 +40,8 @@ class DecisionNode(NavigationInputs):
         self.version = self.task_id = self.sequence = 0
         self.goal = self.trajectory = None
         self.motion_mode = 'NAVIGATE'
-        self.guard_on_arrival = self.guard_heading_enabled = False
-        self.guard_heading = 0.
         self.route_progress = None
         self.route_summary = {}
-        # 靠离泊任务及其平移折线（N×2，末点为平移终点）；普通导航时都为 None。
-        self.berth_task = None
-        self.translation_path = None
-        # 向感知请求的代价地图档位：route 为航路用的原配置，berth 为靠离泊用的细格。_prepare_started 是进入 PREPARE 的时刻。
-        self.costmap_profile = 'route'
-        self._prepare_started = None
-        # 最近一张地图的分辨率，以及连续收到同一分辨率的张数。
-        self._map_resolution = None
-        self._map_resolution_count = 0
         self._terminal_reference_sequence = None
         self.request_id = ''
         self.accepted_task_id = 0
@@ -101,7 +57,6 @@ class DecisionNode(NavigationInputs):
         # 全局搜索按需触发；已验收的剩余航路变化及时显示，相同路线去重。
         self._published_global_path = np.empty((0, 3))
         self.mode, self.reason = 'IDLE', ''
-        self.controller_name = self.config[C + 'controller_name']
         self.last_clock = self.now_seconds()
         self.last_status_wall = 0.
         self.control_report = None
@@ -113,25 +68,12 @@ class DecisionNode(NavigationInputs):
         self.trajectory_pub = self.create_publisher(Path, 'local_trajectory', 1)
         self.status_pub = self.create_publisher(String, 'navigation_status', 10)
         self.reference_pub = self.create_publisher(NavigationReference, 'navigation/reference', 10)
-        # 锁存发布：感知晚启动也能拿到当前档位；决策重启后首先发 route，把上次任务留下的细格恢复成航路配置。
-        self.profile_pub = self.create_publisher(
-            String, 'navigation/costmap_profile', QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                                                             durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.profile_pub.publish(String(data=self.costmap_profile))
         self.create_subscription(PoseStamped, 'goal', self._on_goal, 1)
         self.create_subscription(ControlReport, 'navigation/control_report', self._on_control_report, 10)
-        # 已知地图（远距离规划第二阶段）：订阅不可通行栅格，降采样成粗格图随规划请求下发；话题留空则不订阅，
-        # 窗口外仍按第一阶段走直线。
-        self.guide_grid = None
-        if self.config['navigation.chart_topic']:
-            self.create_subscription(
-                OccupancyGrid, self.config['navigation.chart_topic'], self._on_chart,
-                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                           durability=DurabilityPolicy.TRANSIENT_LOCAL))
         # 动态目标避碰：最近一份目标快照、跨规划周期的避碰记忆（当前机动与会遇局面）和最近一次结果；关闭时不订阅目标。
         self.avoidance = avoidance_config(self.config)
         # 运行中下发的安全会遇距离换算出的避碰参数覆盖：只进规划请求和本进程的避碰判断，不改 self.config，
-        # 参考里的参数快照仍是启动配置（航控只允许热参数与启动配置不同）。
+        # 参考里的参数快照仍是启动配置（执行端只允许热参数与启动配置不同）。
         self.avoidance_overrides = {}
         self.targets = ()
         self.avoidance_memory = Memory()
@@ -153,35 +95,9 @@ class DecisionNode(NavigationInputs):
         self.create_service(Trigger, 'cancel_navigation', self._cancel, callback_group=self.service_group)
         self.create_service(StopNavigation, 'navigation/stop', self._stop,
                             callback_group=self.service_group)
-        self.create_service(Berth, 'navigation/berth', self._berth, callback_group=self.service_group)
         self.create_service(Trigger, 'export_parameters', self._export)
         self.create_timer(1. / self.config['navigation.planning_frequency'], self._planning)
         self.create_timer(1. / self.config[C + 'control_frequency'], self._tick, clock=self.steady_clock)
-
-    # 收到已知地图后建粗格图：坐标系须与导航地图一致、原点不旋转；膨胀距离为船体半对角线加安全距离。
-    def _on_chart(self, message):
-        try:
-            info = message.info
-            if message.header.frame_id != self.frame:
-                raise ValueError('chart frame mismatch')
-            if abs(yaw(info.origin.orientation)) > 1e-8:
-                raise ValueError('rotated chart origins are unsupported')
-            data = np.asarray(message.data, dtype=np.int8).reshape(info.height, info.width)
-            half_diagonal = .5 * math.hypot(self.config['navigation.footprint_length'],
-                                            self.config['navigation.footprint_width'])
-            self.guide_grid = build_guide_grid(
-                data, info.resolution, info.origin.position.x, info.origin.position.y,
-                guide_resolution=self.config['navigation.guide_resolution'],
-                clearance=half_diagonal + self.config['navigation.guide_clearance'],
-                threshold=254. * self.config['obstacle_factor'], frame_id=self.frame,
-                stamp=seconds(message.header.stamp))
-            self.counters['chart_updates'] += 1
-            self.get_logger().info(
-                f'Known map {info.width}x{info.height} at {info.resolution:g} m -> guide grid '
-                f'{self.guide_grid.width}x{self.guide_grid.height} at {self.guide_grid.resolution:g} m')
-        except (ValueError, TypeError) as error:
-            self.counters['invalid_chart'] += 1
-            self.reason = str(error)
 
     # 收到目标快照：坐标系须是本船 map；每条消息替换上一份完整快照，测量时刻取 header.stamp。
     def _on_targets(self, message):
@@ -300,7 +216,7 @@ class DecisionNode(NavigationInputs):
                     rule_departure=status.get('rule_departure'),
                     gb=status.get('gb', {}), gb_level=status.get('gb_level'), gb_key_ship=status.get('gb_key_ship'))
 
-    # PID 热参数随参考同步；LOS 热参数另增规划版本并使旧轨迹失效，但不更换任务号。
+    # 热参数随参考同步；LOS 热参数另增规划版本并使旧轨迹失效，但不更换任务号。
     def _apply_parameters(self):
         changes = {key: self.get_parameter(key).value for key in HOT_PARAMETERS
                    if self.get_parameter(key).value != self.config[key]}
@@ -314,10 +230,9 @@ class DecisionNode(NavigationInputs):
         self.counters['parameter_updates'] += 1
         self._publish_reference()
 
-    # 验收参考时同时检查最新实测船体和参考扫掠船体；逐拍执行校验由控制节点负责。
+    # 验收参考时同时检查最新实测船体和参考扫掠船体。
     def _trajectory_clear(self, trajectory):
-        # Preserve acceptance checks against the latest state and map. The
-        # periodic current-hull execution check is owned by the control node.
+        # Preserve acceptance checks against the latest state and map.
         # 扫掠检查用抹掉运动目标的地图：运动目标由避碰层按预测处理，不按它此刻的位置作废轨迹。
         return self._current_footprint_clear() and footprint_path_is_clear(
             self._checking_grid(), trajectory.points[:, [2, 3, 4]], self.config['navigation.footprint_length'],
@@ -330,12 +245,8 @@ class DecisionNode(NavigationInputs):
             self.path_pub.publish(make_path(path, self.frame, stamp))
             self._published_global_path = path.copy()
 
-    # 新地图阻断已有参考时立即清空路线与轨迹，并通知控制端等待新参考。
+    # 新地图阻断已有参考时立即清空路线与轨迹，并通知执行端等待新参考。
     def _map_updated(self):
-        if self.grid.resolution == self._map_resolution:
-            self._map_resolution_count += 1
-        else:
-            self._map_resolution, self._map_resolution_count = self.grid.resolution, 1
         if self.trajectory is not None and not self._trajectory_clear(self.trajectory):
             self.trajectory = None
             self.route = np.empty((0, 3))
@@ -354,9 +265,6 @@ class DecisionNode(NavigationInputs):
         self.worker.invalidate()
         self.goal = self.trajectory = None
         self.motion_mode = 'NAVIGATE'
-        self.berth_task = self.translation_path = self._prepare_started = None
-        self.guard_on_arrival = self.guard_heading_enabled = False
-        self.guard_heading = 0.
         self.route = np.empty((0, 3))
         self.mode, self.reason = mode, reason
         self.control_report = None
@@ -474,23 +382,10 @@ class DecisionNode(NavigationInputs):
                 points.append((*target, values[3]))
             progress = RouteProgress(points, request.waypoint_radius,
                                      max_speed=self.model.velocity_max, frame_id=self.frame)
-            guard = bool(request.guard_on_arrival)
-            heading_enabled = bool(request.guard_heading_enabled)
-            if heading_enabled and not guard:
-                raise ValueError('guard_heading_enabled requires guard_on_arrival')
-            heading = 0.
-            if heading_enabled:
-                if not math.isfinite(request.guard_heading):
-                    raise ValueError('guard_heading must be finite')
-                # Transform the requested terminal yaw with the route frame,
-                # rather than silently treating a non-map yaw as map yaw.
-                pose.orientation.z = math.sin(request.guard_heading / 2.)
-                pose.orientation.w = math.cos(request.guard_heading / 2.)
-                heading = self._pose(pose, request.header.frame_id, request.header.stamp)[2]
         except (ValueError, TransformException) as error:
             response.accepted, response.reason = False, str(error)
             return response
-        signature = ('route', progress.points, progress.radius, guard, heading_enabled, heading)
+        signature = ('route', progress.points, progress.radius)
         previous = self._accepted_requests.get(request.request_id)
         if previous is not None:
             self._accepted_requests.move_to_end(request.request_id)
@@ -504,8 +399,6 @@ class DecisionNode(NavigationInputs):
             return response
         self._reset_task('WAITING_REFERENCE', publish=False)
         self.route_progress = progress
-        self.guard_on_arrival, self.guard_heading_enabled = guard, heading_enabled
-        self.guard_heading = heading
         self._snapshot_route_progress()
         self.goal, self.desired_speed_mps = progress.points[0][:3], progress.points[0][3]
         self.request_id, self.accepted_task_id = request.request_id, self.task_id
@@ -516,211 +409,6 @@ class DecisionNode(NavigationInputs):
         self._planning()
         response.accepted, response.reason, response.task_id = True, 'ACCEPTED', self.task_id
         return response
-
-    # 靠离泊入口：全部校验通过后才改任务。靠泊先按单航点航路去泊前点，到点后再平移；离泊直接开始平移。
-    def _berth(self, request, response):
-        """Validate a berthing or unberthing request before changing the active task."""
-        response.planner_session, response.task_id = self.session, 0
-        if self._request_is_stopped(request.request_id):
-            response.accepted, response.reason = False, 'Request superseded by an active stop'
-            return response
-        try:
-            if not request.request_id.strip():
-                raise ValueError('request_id must not be empty')
-            if not self.model.max_lateral_force > 0:
-                raise ValueError('Vector translation requires a vessel that can produce lateral force')
-            if request.operation not in (Berth.Request.BERTH, Berth.Request.UNBERTH):
-                raise ValueError('operation must be BERTH (1) or UNBERTH (2)')
-            berthing = request.operation == Berth.Request.BERTH
-            values = (request.berth.x, request.berth.y, request.berth.theta,
-                      request.approach.x, request.approach.y, request.desired_speed_mps)
-            if not all(map(math.isfinite, values)):
-                raise ValueError('Berth fields must be finite')
-            speed = float(values[5]) if berthing else 0.
-            if berthing and not 0. < speed <= self.model.velocity_max:
-                raise ValueError('desired_speed_mps must be positive and within velocity_max')
-            pose = Pose()
-            pose.orientation.z = math.sin(values[2] / 2.)
-            pose.orientation.w = math.cos(values[2] / 2.)
-            pose.position.x, pose.position.y = values[:2]
-            berth = self._pose(pose, request.header.frame_id, request.header.stamp)
-            pose.position.x, pose.position.y = values[3:5]
-            approach = self._pose(pose, request.header.frame_id, request.header.stamp)[:2]
-            length = math.hypot(berth[0] - approach[0], berth[1] - approach[1])
-            limit = self.config[C + 'translation_controller.max_path_length']
-            if not .5 <= length <= limit:
-                raise ValueError(f'berth and approach must be 0.5 to {limit:g} m apart')
-        except (ValueError, TransformException) as error:
-            response.accepted, response.reason = False, str(error)
-            return response
-        operation = 'BERTH' if berthing else 'UNBERTH'
-        signature = ('berth', operation, berth, approach, speed)
-        previous = self._accepted_requests.get(request.request_id)
-        if previous is not None:
-            self._accepted_requests.move_to_end(request.request_id)
-            response.task_id = previous[1]
-            response.accepted = previous[0] == signature
-            response.reason = ('IDEMPOTENT' if response.accepted else
-                               'request_id was already accepted with different parameters')
-            return response
-        if self.goal is not None or self.motion_mode == 'BRAKE':
-            response.accepted, response.reason = False, 'BUSY: an active navigation goal already exists'
-            return response
-        if not berthing:
-            # 离泊从当前船位直接平移：船必须就在泊位点附近。扫掠检查要等细代价地图，放到 PREPARE 阶段做。
-            problem = self._unberth_start_problem(berth[:2])
-            if problem:
-                response.accepted, response.reason = False, problem
-                return response
-        self._reset_task('WAITING_REFERENCE', publish=False)
-        self.route_summary = {}
-        self.request_id, self.accepted_task_id = request.request_id, self.task_id
-        self._accepted_requests[request.request_id] = (signature, self.task_id)
-        if len(self._accepted_requests) > 256:
-            self._accepted_requests.popitem(last=False)
-        self.desired_speed_mps = speed if berthing else self.model.cruising_speed
-        # 离泊受理时船舶状态一定新鲜（见 _unberth_start_problem）；开始平移时再按当时的艏向更新一次。
-        self.berth_task = BerthTask(operation, berth, approach, 'APPROACH',
-                                    hold_yaw=0. if berthing else self.state.psi)
-        if berthing:
-            # 泊前点按单航点航路处理，与 0211 航路同一套规划（plan_route_navigation）：每次从当前船位重新搜索，
-            # 轨迹在拐角和终点按减速包络限速；只认终段参考之后的到点回报。theta 带上泊位艏向，只有 Hybrid A* 用它。
-            self.route_progress = RouteProgress([(*approach, berth[2], speed)], APPROACH_WAYPOINT_RADIUS,
-                                                max_speed=self.model.velocity_max, frame_id=self.frame)
-            self._snapshot_route_progress()
-            self.goal = self.route_progress.points[0][:3]
-            self._update_costmap_profile()
-            self._publish_reference()
-            self._planning()
-        else:
-            self._enter_prepare(new_task=False)
-        response.accepted, response.reason, response.task_id = True, 'ACCEPTED', self.accepted_task_id
-        return response
-
-    # 离泊受理前的检查：要有新鲜的船舶状态，且船就在泊位点附近。返回空串表示可以受理。
-    def _unberth_start_problem(self, berth):
-        if self.state is None or not fresh(self.state.stamp, self.now_seconds(),
-                                           self.config['navigation.state_timeout']):
-            return 'Vessel state is unavailable or stale'
-        offset = math.hypot(self.state.x - berth[0], self.state.y - berth[1])
-        tolerance = self.config['navigation.translation_start_tolerance']
-        if offset > tolerance:
-            return f'Vessel is {offset:.2f} m from the berth; unberthing must start within {tolerance:g} m'
-        return ''
-
-    # 离泊平移段刚完成：离泊后的艏向与平移保持的艏向相差超过平移的艏向容差时，还要在离泊点原地转艏。
-    def _unberth_turn_pending(self):
-        task = self.berth_task
-        if task is None or task.operation != 'UNBERTH' or task.phase != 'TRANSLATE':
-            return False
-        tolerance = math.radians(self.config[C + 'translation_controller.heading_tolerance_deg'])
-        return abs(wrap_angle(task.berth[2] - task.hold_yaw)) > tolerance
-
-    # 代价地图档位状态机：没有靠离泊任务时用 route（航路原配置）；靠泊任务在船进入泊前点周围
-    # berth_costmap_switch_distance 以内时切到 berth（细格），离泊受理后立即切；一旦切到 berth 就保持到任务结束。
-    # 实际改参数由感知的监控节点完成，这里只发布想要的档位。
-    def _update_costmap_profile(self):
-        """Publish the costmap profile the current task needs; perception applies it."""
-        task = self.berth_task
-        desired = 'route'
-        if task is not None:
-            if task.phase != 'APPROACH' or self.costmap_profile == 'berth':
-                desired = 'berth'
-            elif self.state is not None and fresh(self.state.stamp, self.now_seconds(),
-                                                  self.config['navigation.state_timeout']):
-                distance = math.hypot(self.state.x - task.approach[0], self.state.y - task.approach[1])
-                if distance <= self.config['navigation.berth_costmap_switch_distance']:
-                    desired = 'berth'
-        if desired != self.costmap_profile:
-            self.costmap_profile = desired
-            self.profile_pub.publish(String(data=desired))
-
-    # 细代价地图是否就位：新鲜、分辨率不粗于 translation_max_resolution，并且已连续收到几张同一分辨率的地图。
-    def _berth_map_ready(self):
-        return (self.grid is not None
-                and fresh(self.grid.stamp, self.now_seconds(), self.config['navigation.map_timeout'])
-                and self.grid.resolution <= self.config['navigation.translation_max_resolution'] + 1e-9
-                and self._map_resolution_count >= STABLE_MAP_COUNT)
-
-    # 进入 PREPARE：靠泊航渡到点、离泊平移到点还要转艏（航控已关闭上一段任务，换一个内部任务号）或离泊受理之后调用。
-    # 此时发给航控的是非活动参考，航控零推力等待；对外的请求号和任务号不变。
-    def _enter_prepare(self, new_task=True):
-        task = self.berth_task
-        if new_task:
-            self._reset_task('WAITING_BERTH_MAP', publish=False)
-            self.berth_task = task
-        task.phase = 'PREPARE'
-        path, heading = task.translation
-        self.goal = (*path[-1], heading)
-        self.mode, self.reason = 'WAITING_BERTH_MAP', 'Waiting for the fine costmap before translation'
-        self._prepare_started = self.now_seconds()
-        self._update_costmap_profile()
-        self._publish_reference()
-        self._advance_prepare()
-
-    # PREPARE 每拍调用：细地图和船舶状态就位后做平移前检查，通过就换任务号开始平移；
-    # 等待超过 berth_map_timeout 或检查不通过，任务以 BERTH_FAILED 结束。
-    def _advance_prepare(self):
-        task = self.berth_task
-        if task is None or task.phase != 'PREPARE':
-            return
-        now = self.now_seconds()
-        waiting = ''
-        if not self._berth_map_ready():
-            waiting = 'Fine costmap for translation is not available'
-        elif self.state is None or not fresh(self.state.stamp, now, self.config['navigation.state_timeout']):
-            waiting = 'Vessel state is unavailable or stale'
-        if waiting:
-            if now - self._prepare_started > self.config['navigation.berth_map_timeout']:
-                self._reset_task('BERTH_FAILED', waiting)
-            return
-        if task.operation == 'UNBERTH' and not task.turning:
-            # 离泊平移保持船此刻的艏向。
-            task.hold_yaw = self.state.psi
-        path, heading = task.translation
-        problem = self._translation_problem(path, heading)
-        if problem:
-            self._reset_task('BERTH_FAILED', problem)
-            return
-        self._reset_task('TRANSLATING', publish=False)
-        self.berth_task = task
-        self._start_translation(path, heading)
-
-    # 平移前的检查，返回空串表示可以开始：状态和地图新鲜、当前船体无碰撞、
-    # “原地转到目标艏向 + 沿折线平移”的整段扫掠无碰撞。折线与航控实际使用的一致（translation_polyline）。
-    def _translation_problem(self, path, heading):
-        """Return '' when translating along ``path`` at ``heading`` may start now."""
-        now = self.now_seconds()
-        if self.state is None or not fresh(self.state.stamp, now, self.config['navigation.state_timeout']):
-            return 'Vessel state is unavailable or stale'
-        if self.grid is None or not fresh(self.grid.stamp, now, self.config['navigation.map_timeout']):
-            return 'Costmap is unavailable or stale'
-        if self.grid.frame_id != self.state.frame_id:
-            return 'Costmap and vessel state use different frames'
-        if not self._current_footprint_clear():
-            return 'Current vessel footprint intersects lethal or unknown map cells'
-        polyline = translation_polyline((self.state.x, self.state.y), path)
-        poses = [self.state.pose, *((x, y, heading) for x, y in polyline)]
-        if not footprint_path_is_clear(
-                self.grid, poses,
-                self.config['navigation.footprint_length'] + 2. * TRANSLATION_SWEEP_MARGIN,
-                self.config['navigation.footprint_width'] + 2. * TRANSLATION_SWEEP_MARGIN):
-            return 'Translation sweep intersects lethal or unknown map cells'
-        return ''
-
-    # 切到矢量平移并发布参考：goal 为平移终点加保持艏向，折线随参考的 route_x/route_y 送给航控；
-    # global_path 显示从当前船位接上折线的实际平移路线（与航控一致），离泊折线只有离泊点一个点，不接船位画不出线。
-    def _start_translation(self, path, heading):
-        self.berth_task.phase = 'TURN' if self.berth_task.turning else 'TRANSLATE'
-        self.motion_mode = 'TRANSLATE'
-        self.translation_path = np.asarray(path, dtype=float).reshape(-1, 2)
-        self.goal = (float(self.translation_path[-1, 0]), float(self.translation_path[-1, 1]), heading)
-        self.trajectory = None
-        self.mode, self.reason = 'TRANSLATING', ''
-        polyline = translation_polyline((self.state.x, self.state.y), self.translation_path)
-        shown = np.column_stack((polyline, np.full(len(polyline), heading)))
-        self._publish_global_path(self.get_clock().now().to_msg(), path=shown, force=True)
-        self._publish_reference()
 
     def _request_is_stopped(self, request_id):
         return request_id in self._superseded_requests or request_id in self._stop_requests
@@ -826,9 +514,6 @@ class DecisionNode(NavigationInputs):
         now = self.now_seconds()
         if self.motion_mode != 'NAVIGATE':
             return
-        if self.berth_task is not None and self.berth_task.phase != 'APPROACH':
-            # PREPARE 阶段虽是 NAVIGATE 模式，但目标是平移终点，不能按普通导航去规划。
-            return
         if self.goal is None or self.state is None or self.grid is None:
             return
         if not fresh(self.state.stamp, now, self.config['navigation.state_timeout']) or not fresh(
@@ -840,7 +525,6 @@ class DecisionNode(NavigationInputs):
                                                self.desired_speed_mps,
                                                self.route_progress.remaining if self.route_progress else (),
                                                self.route_progress.radius if self.route_progress else 1.5,
-                                               guide_grid=self.guide_grid,
                                                avoidance=self._avoidance_input(now)))
         except Exception as error:
             self.trajectory = None
@@ -888,14 +572,7 @@ class DecisionNode(NavigationInputs):
             self._publish_global_path(stamp)
         else:
             self.route = result.route
-            # 随参考附上艇附近的一段航线，航控的横向环据此求艇到航线的横向偏差。
-            # 以轨迹起点（规划时的船位）为中心：向前取到本条轨迹的预测航程再加路点切换距离，向后留一个船长。
-            # 避碰机动期间附上的是机动折线，横向环不会把船拉回原航线。
-            lateral = self.route if self.avoidance_polyline is None else self.avoidance_polyline
-            self.trajectory = trajectory.with_route(route_window(
-                lateral, trajectory.points[0, 2:4],
-                ahead=float(trajectory.points[-1, 1]) + self.config[T + 'los.switch_dist'],
-                behind=self.config['navigation.footprint_length']))
+            self.trajectory = trajectory
             self.mode = 'NAVIGATING'
             # 显示本次已验收的裁剪结果。轨迹时钟已改到搜索结束时刻。
             self._publish_global_path(stamp)
@@ -904,30 +581,21 @@ class DecisionNode(NavigationInputs):
 
     # 改变内容时递增序号，定时重传时保持序号和轨迹源时间，不能靠重发延长轨迹有效期。
     def _publish_reference(self, changed=True):
-        # BRAKE/HOLD/TRANSLATE have a fresh command lease, not a regenerating trajectory.
-        if changed or self.motion_mode in ('BRAKE', 'HOLD', 'TRANSLATE'):
+        # BRAKE has a fresh command lease, not a regenerating trajectory.
+        if changed or self.motion_mode == 'BRAKE':
             self.sequence += 1
-        # PREPARE 阶段任务还在（goal 不为空），但发给航控的是非活动参考：航控零推力等待，
-        # 也不会拿还没切过来的粗格地图去判当前船体压到障碍。平移开始时换新的任务号。
-        preparing = self.berth_task is not None and self.berth_task.phase == 'PREPARE'
         message = NavigationReference(
             planner_session=self.session, control_session=self.peers['control'].session,
             perception_session=self.peers['perception'].session,
             task_id=self.task_id, revision=self.version, sequence=self.sequence,
-            active=(self.goal is not None and not preparing) or self.motion_mode == 'BRAKE',
+            active=self.goal is not None or self.motion_mode == 'BRAKE',
             motion_mode=self.motion_mode, state=self.mode, reason=self.reason,
-            guard_on_arrival=self.guard_on_arrival,
-            guard_heading_enabled=self.guard_heading_enabled, guard_heading=self.guard_heading,
             parameters_json=json.dumps(self.config, sort_keys=True))
         message.header.stamp = self.get_clock().now().to_msg()
         message.header.frame_id = self.frame
         if self.goal is not None:
             message.goal.x, message.goal.y, message.goal.theta = self.goal
         set_message_trajectory(message, self.trajectory)
-        if self.motion_mode == 'TRANSLATE' and self.translation_path is not None:
-            # 平移没有轨迹点，折线借用 route_x/route_y 传给航控。
-            message.route_x = [float(x) for x in self.translation_path[:, 0]]
-            message.route_y = [float(y) for y in self.translation_path[:, 1]]
         if self.route_progress is not None:
             # Even after actual final-leg entry, a retained intermediate
             # trajectory cannot acquire terminal completion rights retroactively.
@@ -935,7 +603,6 @@ class DecisionNode(NavigationInputs):
                 and self.trajectory is not None and self.trajectory.goal is not None)
             if not message.pass_through and self._terminal_reference_sequence is None:
                 self._terminal_reference_sequence = self.sequence
-            message.guard_on_arrival = self.guard_on_arrival and not message.pass_through
         self.reference_pub.publish(message)
 
     # 先验证会话并处理取消确认，再允许当前任务报告更新决策状态。
@@ -956,41 +623,6 @@ class DecisionNode(NavigationInputs):
                     or message.left != 0. or message.right != 0. or message.lateral != 0.):
                 self.counters['stale_control_reports'] += 1
                 return
-        if self.motion_mode == 'HOLD' and message.task_finished:
-            # Delayed terminal navigation reports cannot close persistent guard.
-            self.counters['stale_control_reports'] += 1
-            return
-        if self.motion_mode == 'TRANSLATE' and message.task_finished:
-            # 平移完成必须是到位停稳后的零推力回报，且对应已发出的参考。
-            if (message.state != 'GOAL_REACHED' or message.reference_sequence <= 0
-                    or message.reference_sequence > self.sequence
-                    or message.left != 0. or message.right != 0. or message.lateral != 0.):
-                self.counters['stale_control_reports'] += 1
-                return
-        if message.state in ('GUARDING', 'GUARD_BRAKING', 'GUARD_BLOCKED') and self.motion_mode == 'NAVIGATE':
-            if (not self.guard_on_arrival or self.route_progress is None
-                    or not self.route_progress.terminal
-                    or self._terminal_reference_sequence is None
-                    or not self._terminal_reference_sequence <= message.reference_sequence <= self.sequence
-                    or message.task_finished or message.clock_reset):
-                self.counters['stale_control_reports'] += 1
-                return
-            self.route_progress.finish()
-            self._snapshot_route_progress()
-            self.route_progress = None
-            self.motion_mode, self.mode, self.reason = 'HOLD', 'GUARDING', ''
-            self.version += 1
-            self.worker.invalidate()
-            self.trajectory = None
-            self.route = np.empty((0, 3))
-            self._publish_global_path(self.get_clock().now().to_msg())
-            self.trajectory_pub.publish(make_path(self.route, self.frame, self.get_clock().now().to_msg()))
-            self._publish_reference()
-        if self.guard_on_arrival and message.task_finished:
-            # An older/non-guard-capable controller must not silently turn a
-            # persistent task into an ordinary completed voyage.
-            self.counters['unexpected_guard_completion'] += 1
-            return
         if message.task_finished and self.route_progress is not None:
             if (not self.route_progress.terminal or self._terminal_reference_sequence is None
                     or message.reference_sequence < self._terminal_reference_sequence
@@ -1002,16 +634,6 @@ class DecisionNode(NavigationInputs):
             self._reset_task('CLOCK_RESET', 'Simulation clock moved backwards', clear_inputs=True)
         elif message.task_finished and self.motion_mode == 'BRAKE':
             self._reset_task('STOPPED', 'Measured low speed and yaw rate confirmed; thrust is zero')
-        elif (message.task_finished and self.goal is not None and self.berth_task is not None
-              and self.berth_task.phase == 'APPROACH'):
-            # 靠泊航渡段到点：整项任务还没完成，等细代价地图就位后接着做矢量平移。
-            if self.route_progress is not None:
-                self.route_progress.finish()
-            self._enter_prepare()
-        elif message.task_finished and self.goal is not None and self._unberth_turn_pending():
-            # 离泊平移到点，要转到的艏向与平移保持的艏向差得多：在离泊点原地转艏，转完停稳才算完成。
-            self.berth_task.turning = True
-            self._enter_prepare()
         elif message.task_finished and self.goal is not None:
             if self.route_progress is not None:
                 self.route_progress.finish()
@@ -1048,8 +670,6 @@ class DecisionNode(NavigationInputs):
         self._apply_parameters()
         self._consume_odom()
         self._update_route_progress()
-        self._update_costmap_profile()
-        self._advance_prepare()
         self._consume_plan()
         self._publish_reference(changed=False)
         self._resolve_cancellations()
@@ -1059,8 +679,6 @@ class DecisionNode(NavigationInputs):
     # 汇总自身和新鲜控制报告的统计信息，发布 JSON 导航状态便于运行观察。
     def _publish_status(self):
         self.last_status_wall = time.perf_counter()
-        # 档位随状态每秒重发一次，感知中途重启后也能重新拿到。
-        self.profile_pub.publish(String(data=self.costmap_profile))
         self.counters['pending_replacements'] = self.worker.replaced
         metrics, counters, process = self.statistics()
         mode, reason = self.mode, self.reason
@@ -1082,16 +700,10 @@ class DecisionNode(NavigationInputs):
             state=mode, reason=reason, version=self.version, stamp=self.now_seconds(),
             request_id=self.request_id, task_id=self.accepted_task_id,
             current_task_id=self.task_id,
-            motion_mode=self.motion_mode, guard_on_arrival=self.guard_on_arrival,
-            guard_heading_enabled=self.guard_heading_enabled, guard_heading=self.guard_heading,
-            desired_speed_mps=self.desired_speed_mps,
-            costmap_profile=self.costmap_profile,
-            berth=None if self.berth_task is None else dict(
-                operation=self.berth_task.operation, phase=self.berth_task.phase,
-                berth=self.berth_task.berth, approach=self.berth_task.approach),
+            motion_mode=self.motion_mode, desired_speed_mps=self.desired_speed_mps,
             avoidance=self._avoidance_summary(),
             **self.route_summary,
-            controller=self.controller_name, goal=self.goal, metrics=metrics, counters=counters,
+            goal=self.goal, metrics=metrics, counters=counters,
             process=process, modules={'decision': self.session, 'control': self.peers['control'].session,
                                       'perception': self.peers['perception'].session,
                                       'control_process': control_process}))))

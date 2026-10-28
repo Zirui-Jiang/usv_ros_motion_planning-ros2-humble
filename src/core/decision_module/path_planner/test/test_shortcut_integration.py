@@ -2,10 +2,7 @@
 
 import math
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 import time
 import numpy as np
 import pytest
@@ -101,34 +98,6 @@ def test_validator_interrupts_a_long_segment_when_the_shared_deadline_expires(mo
     monkeypatch.setattr(time, 'perf_counter', lambda: next(ticks, 2.))
     with pytest.raises(TimeoutError):
         path_is_clear_with_inflation_escape(scene(), [[.5, .5], [7.5, 7.5]], deadline=1.)
-
-
-def test_hybrid_curve_is_unchanged_even_with_shortcuts_enabled():
-    grid = GridSnapshot(np.zeros((100, 100), np.uint8), .25, -5., -5.)
-    config = dict(planner_name='hybrid_astar', minimum_turning_radius=2., motion_step=.75,
-                  collision_step=.2, analytic_expansion_max_length=16.,
-                  footprint_length=.4, footprint_width=.3, timeout=4., enable_resample=True)
-    start, goal = (0., 0., 0.), (2., 2., math.pi/2)
-    original = PathPlannerCore(config).make_plan(start, goal, grid)
-    result = PathPlannerCore(dict(config, enable_shortcut=True)).make_plan(start, goal, grid)
-    assert original.success and result.success and len(result.path) > 10
-    np.testing.assert_array_equal(result.path, original.path)
-
-
-@pytest.mark.parametrize('relative', [
-    'src/core/decision_module/path_planner/examples/hybrid_astar_demo.py',
-    'scripts/validation/replay_hybrid_snapshot.py',
-    'scripts/validation/replay_hybrid_route_reuse.py',
-])
-def test_source_entrypoints_resolve_processor_dependency_without_an_overlay(relative, tmp_path):
-    root = Path(__file__).resolve().parents[5]
-    if not (root/relative).is_file():
-        pytest.skip(f'{relative} is not in this tree (e.g. the CCS package)')
-    env = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
-    result = subprocess.run([sys.executable, '-I', '-B', str(root/relative), '--help'], cwd=tmp_path,
-                            env=env, capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stderr
-    assert 'usage:' in result.stdout.lower()
 
 
 @pytest.mark.parametrize('suffix', ['c0a7f065', '78bb0382'])

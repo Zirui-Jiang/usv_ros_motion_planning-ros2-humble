@@ -5,7 +5,6 @@ usv_ladds_rx:
     qos: best_effort
     receive_topic: "0211"
     stop_receive_topic: "0331"
-    berth_receive_topic: "0212"
     send_topic: "0052"
     # 回航时后端发 0254 完整航路，桥按当前船位回 0255（所在航段 taskNo 与下一个点 taskIndex），不启动导航。
     # Windows 中继也要登记这两个主题：start_ladds_route_relay.ps1 已写好。
@@ -15,11 +14,6 @@ usv_ladds_rx:
     obstacle_send_topic: "0141"
     status_send_topic: "0051"
     progress_send_topic: "0053"
-    # 航控桨角/转速命令经 0054 发出；Windows 中继默认登记 0054。留空则不订阅也不发送。
-    thrust_send_topic: "0054"
-    thrust_input_topic: "/otter/thrusters/vector_cmd"
-    # 超过该秒数收不到航控推力命令（含尚未启动）时，看门狗每 0.1 s 发一次零推力。
-    thrust_timeout_sec: 0.5
     heartbeat_input_topic: "/otter/navigation/heartbeat"
     ownship_receive_topic: "0411"
     obstacle_receive_topic: "0141"
@@ -68,7 +62,6 @@ usv_ladds_route:
     navigation_namespace: /otter
     receive_topic: /ladds/rx
     stop_receive_topic: /ladds/stop_rx
-    berth_receive_topic: /ladds/berth_rx
     full_route_receive_topic: /ladds/full_route_rx
     segment_topic: /ladds/segment_tx
     transmit_topic: /ladds/tx

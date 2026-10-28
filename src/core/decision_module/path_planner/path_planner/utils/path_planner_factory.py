@@ -1,13 +1,10 @@
-# 从同一配置入口选择栅格搜索或前进限定 Hybrid A*；未知名称仍在构造时拒绝。
-"""Explicit factory for grid search and forward Hybrid A*."""
+# 从同一配置入口构造八邻域栅格搜索器（A*、Dijkstra、GBFS）；未知名称在构造时拒绝。
+"""Explicit factory for the eight-neighbour grid search."""
 
 from ..graph_planner.astar_planner import AStarPathPlanner
 
 
 def create_planner(config: dict | None = None):
-    if (config or {}).get("planner_name", "astar") == "hybrid_astar":
-        from ..graph_planner.hybrid_astar_planner import HybridAStarPathPlanner
-        return HybridAStarPathPlanner(config)
     return AStarPathPlanner(config)
 
 

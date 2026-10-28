@@ -132,11 +132,7 @@ class PathPlannerCore:
                 elif postprocess:
                     if self.shortcut_enabled:
                         result.path = ShortcutPathProcessor(valid).process(result.path, deadline=deadline)
-                    if (self.config.get("enable_resample", False)
-                            and getattr(self.planner, "preserves_kinematics", False)):
-                        # Hybrid 的圆弧采样既不作普通直连剪枝，也不作通用直线重采样。
-                        result.message = "retained Hybrid A* primitive samples; generic resampling skipped"
-                    elif self.config.get("enable_resample", False):
+                    if self.config.get("enable_resample", False):
                         try:
                             candidate = resample(result.path, self.spacing)
                         except ValueError as error:

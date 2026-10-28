@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CCS 测试平台联调入口：起感知、决策和 CCS 适配节点（不起仿真、不起航控），适配节点按协议 109 版连平台的 13145 端口。
+# CCS 测试平台联调入口：起感知、决策和 CCS 适配节点，适配节点按协议 109 版连平台的 13145 端口。
 # 默认本船、目标、航线走后端转来的 LaDDS 0411/0141/0211，同时起 LaDDS 桥和 0211 航路适配器（经 Windows 中继）。
 set -euo pipefail
 export PATH="/usr/bin:/bin:$PATH"
@@ -25,7 +25,7 @@ usage() {
     cat <<EOF
 Usage: bash ${0##*/} [options] [-- ROS_LAUNCH_ARGUMENTS...]
 
-Starts perception, decision and the CCS adapter (no Gazebo, no usv_control).
+Starts perception, decision and the CCS adapter.
 The adapter connects to the platform over TCP and sends \$COLTYP (encounter
 types), \$OSBHV and \$OSCA (avoidance) and \$OSJET (waterjet power and nozzle
 azimuth along the decision reference); every @ reply, success or failure, goes

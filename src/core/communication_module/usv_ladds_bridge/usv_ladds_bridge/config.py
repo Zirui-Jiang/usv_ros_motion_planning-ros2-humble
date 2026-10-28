@@ -26,7 +26,6 @@ class BridgeConfig:
     obstacle_send_topic: str = "0141"
     receive_topic: str = "0211"
     stop_receive_topic: str = ""
-    berth_receive_topic: str = ""
     ownship_receive_topic: str = "0411"
     obstacle_receive_topic: str = "0141"
     ownship_input_topic: str = ""
@@ -49,11 +48,6 @@ class BridgeConfig:
     status_send_topic: str = "0051"
     heartbeat_input_topic: str = "/otter/navigation/heartbeat"
     progress_send_topic: str = "0053"
-    # 推力主题为空时不订阅航控桨角/转速命令、也不发送；航路联调 route.yaml 配为 "0054"。
-    thrust_send_topic: str = ""
-    thrust_input_topic: str = "/otter/thrusters/vector_cmd"
-    # 超过该秒数未收到航控推力命令时，看门狗改发零推力。
-    thrust_timeout_sec: float = 0.5
     # 0254 完整航路查询与 0255 当前航段回执；为空时不订阅、不发送，航路联调 route.yaml 配为 "0254"/"0255"。
     full_route_receive_topic: str = ""
     segment_send_topic: str = ""
@@ -104,7 +98,6 @@ class BridgeConfig:
             obstacle_send_topic=str(values.get("obstacle_send_topic", "0141")),
             receive_topic=str(values.get("receive_topic", "0211")),
             stop_receive_topic=str(values.get("stop_receive_topic", "")),
-            berth_receive_topic=str(values.get("berth_receive_topic", "")),
             ownship_receive_topic=str(values.get("ownship_receive_topic", "0411")),
             obstacle_receive_topic=str(values.get("obstacle_receive_topic", "0141")),
             ownship_input_topic=str(values.get("ownship_input_topic", "")),
@@ -135,11 +128,6 @@ class BridgeConfig:
                 values.get("heartbeat_input_topic", "/otter/navigation/heartbeat")
             ),
             progress_send_topic=str(values.get("progress_send_topic", "0053")),
-            thrust_send_topic=str(values.get("thrust_send_topic", "")),
-            thrust_input_topic=str(
-                values.get("thrust_input_topic", "/otter/thrusters/vector_cmd")
-            ),
-            thrust_timeout_sec=float(values.get("thrust_timeout_sec", 0.5)),
             full_route_receive_topic=str(values.get("full_route_receive_topic", "")),
             segment_send_topic=str(values.get("segment_send_topic", "")),
             obstacle_grid_topic=str(values.get("obstacle_grid_topic", "")),
@@ -180,16 +168,6 @@ class BridgeConfig:
             raise ValueError('stop_receive_topic must be different from receive_topic')
         if self.stop_receive_topic and not self.stop_receive_topic.strip():
             raise ValueError('stop_receive_topic must be empty or a non-blank topic')
-        if self.berth_receive_topic and not self.berth_receive_topic.strip():
-            raise ValueError('berth_receive_topic must be empty or a non-blank topic')
-        if self.berth_receive_topic and self.berth_receive_topic == self.receive_topic:
-            raise ValueError('berth_receive_topic must be different from receive_topic')
-        if (
-            self.berth_receive_topic
-            and self.stop_receive_topic
-            and self.berth_receive_topic == self.stop_receive_topic
-        ):
-            raise ValueError('berth_receive_topic must be different from stop_receive_topic')
         for name, topic in (
             ("ownship_receive_topic", self.ownship_receive_topic),
             ("obstacle_receive_topic", self.obstacle_receive_topic),
@@ -198,8 +176,6 @@ class BridgeConfig:
                 raise ValueError(f"{name} must be different from receive_topic")
             if topic and self.stop_receive_topic and topic == self.stop_receive_topic:
                 raise ValueError(f"{name} must be different from stop_receive_topic")
-            if topic and self.berth_receive_topic and topic == self.berth_receive_topic:
-                raise ValueError(f"{name} must be different from berth_receive_topic")
         if (
             self.ownship_receive_topic
             and self.obstacle_receive_topic
@@ -262,7 +238,6 @@ class BridgeConfig:
                 "progress_send_topic must be different from ownship_send_topic, "
                 "obstacle_send_topic and status_send_topic"
             )
-        self._validate_thrust()
         self._validate_full_route()
         self._validate_obstacle_grid()
 
@@ -271,7 +246,6 @@ class BridgeConfig:
         receive_topics = {
             self.receive_topic,
             self.stop_receive_topic,
-            self.berth_receive_topic,
             self.ownship_receive_topic,
             self.obstacle_receive_topic,
         }
@@ -292,7 +266,6 @@ class BridgeConfig:
             self.obstacle_send_topic,
             self.status_send_topic,
             self.progress_send_topic,
-            self.thrust_send_topic,
         }:
             raise ValueError("segment_send_topic must be different from the other send topics")
         if self.segment_send_topic in receive_topics | {self.full_route_receive_topic}:
@@ -325,36 +298,6 @@ class BridgeConfig:
             raise ValueError("obstacle_grid_max_size / obstacle_grid_resolution must not exceed 4096")
         if not math.isfinite(self.obstacle_timeout_sec) or self.obstacle_timeout_sec < 0.0:
             raise ValueError("obstacle_timeout_sec must be finite and non-negative")
-
-    # 推力主题只承载桨角/转速：不能与其它发送主题共用，也不能是任何接收主题，否则会收到自己发的推力。
-    def _validate_thrust(self) -> None:
-        if not math.isfinite(self.thrust_timeout_sec) or self.thrust_timeout_sec <= 0.0:
-            raise ValueError("thrust_timeout_sec must be finite and greater than zero")
-        _reject_numeric_ros_token("thrust_input_topic", self.thrust_input_topic)
-        if not self.thrust_send_topic:
-            return
-        if not self.thrust_send_topic.strip():
-            raise ValueError("thrust_send_topic must be empty or a non-blank topic")
-        if not self.thrust_input_topic.strip():
-            raise ValueError("thrust_input_topic must not be empty when thrust_send_topic is set")
-        if self.thrust_send_topic in {
-            self.send_topic,
-            self.ownship_send_topic,
-            self.obstacle_send_topic,
-            self.status_send_topic,
-            self.progress_send_topic,
-        }:
-            raise ValueError("thrust_send_topic must be different from the other send topics")
-        if self.thrust_send_topic in {
-            self.receive_topic,
-            self.stop_receive_topic,
-            self.berth_receive_topic,
-            self.full_route_receive_topic,
-            self.ownship_receive_topic,
-            self.obstacle_receive_topic,
-        }:
-            raise ValueError("thrust_send_topic must not be a receive topic")
-
 
 # ROS 话题每一段不能以数字开头；LaDDS 主题 0411/0141 不能直接当 ROS 名。
 def _reject_numeric_ros_token(name: str, value: str) -> None:
@@ -427,7 +370,6 @@ def receive_channel(
     stop_topic: str,
     ownship_topic: str = "",
     obstacle_topic: str = "",
-    berth_topic: str = "",
     full_route_topic: str = "",
 ) -> Optional[str]:
     """Route by transport metadata; preserve generic bridge when stop is disabled."""
@@ -435,8 +377,6 @@ def receive_channel(
         return "ownship"
     if obstacle_topic and topic == obstacle_topic:
         return "obstacle"
-    if berth_topic and topic == berth_topic:
-        return "berth"
     if full_route_topic and topic == full_route_topic:
         return "full_route"
     if not stop_topic:

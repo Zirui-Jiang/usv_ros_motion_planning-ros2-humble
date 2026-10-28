@@ -19,8 +19,6 @@ ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
   scripts/perception_mapping_node
   scripts/perception_monitor
-  scripts/perception_chart_node
-  scripts/usv_tf_expander.py
   DESTINATION lib/${PROJECT_NAME})
 
 # C++ 可执行程序只承接 Nav2 代价地图生命周期和线程管理，算法建图在 Python 包中。

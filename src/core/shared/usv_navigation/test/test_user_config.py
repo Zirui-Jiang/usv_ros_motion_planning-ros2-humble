@@ -1,15 +1,11 @@
 # 验证用户场景配置 user_config.yaml 的查找顺序与船型读取：环境变量、工作区内的仓库副本、主目录副本。
 """Lookup order and vessel selection of the optional user_config.yaml."""
-from pathlib import Path
-
 import pytest
 import yaml
 
 from usv_navigation import launch_support
 from usv_navigation.launch_support import (
-    ROBOT_TYPES, USER_CONFIG_ENVIRONMENT, load_user_config, user_config_path, user_robot_type)
-
-REPOSITORY = Path(__file__).resolve().parents[5]
+    USER_CONFIG_ENVIRONMENT, load_user_config, user_config_path, user_robot_type)
 
 
 def write(path, robot_type=None, world=None):
@@ -81,14 +77,3 @@ def test_robot_type_parsing_and_validation(isolated, monkeypatch, tmp_path):
     path.write_text("- just\n- a list\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Expected a YAML mapping"):
         load_user_config()
-
-
-# 仓库自带的 user_config.yaml 必须可读，船型是已登记的取值；本包从源码目录导入时能在工作区里找到它。
-# 不带仿真场景配置的交付包（如 CCS）没有这份文件，跳过。
-@pytest.mark.skipif(not (REPOSITORY / "src" / "user_config" / "user_config.yaml").is_file(),
-                    reason="src/user_config is not in this tree")
-def test_repository_user_config_is_found_from_the_source_tree_and_valid(monkeypatch):
-    monkeypatch.delenv(USER_CONFIG_ENVIRONMENT, raising=False)
-    expected = REPOSITORY / "src" / "user_config" / "user_config.yaml"
-    assert Path(user_config_path()) == expected
-    assert user_robot_type(*load_user_config()) in ROBOT_TYPES

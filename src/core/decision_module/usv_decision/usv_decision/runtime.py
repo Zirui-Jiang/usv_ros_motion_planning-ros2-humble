@@ -14,8 +14,7 @@ from trajectory_planner.route_trajectory import RouteTrajectoryPlanner
 from usv_navigation.configuration import C, T, section
 from usv_navigation.state_rules import fresh, readiness
 from .avoidance import plan_with_avoidance
-from .guide import coarse_guide, covers, guide_is_clear, guide_rows, reusable_guide
-from .planning_window import inside_window, is_beyond, planning_gate, split_at_window
+from .planning_window import guide_rows, inside_window, is_beyond, planning_gate, split_at_window
 
 
 def _warmup_worker():
@@ -35,8 +34,6 @@ class PlanningRequest:
     desired_speed_mps: float | None = None
     waypoints: tuple = ()  # remaining ordered (x, y, theta, speed_mps) anchors
     waypoint_radius: float = 1.5
-    # 已知地图降采样成的粗格图（guide.build_guide_grid）；为空时窗口外按第一阶段走直线。
-    guide_grid: GridSnapshot | None = None
     # 动态目标避碰输入（avoidance.AvoidanceInput：目标快照与避碰记忆）；为空时不做避碰，行为与原来相同。
     avoidance: object | None = None
 
@@ -81,32 +78,16 @@ def plan_navigation(request):
         planner_cfg.update(planner_name=cfg['planner_name'], obstacle_factor=cfg['obstacle_factor'],
                            timeout=cfg['navigation.planning_timeout'],
                            max_expansions=cfg['navigation.max_expansions'])
-        if cfg['planner_name'] == 'hybrid_astar':
-            planner_cfg.update(footprint_length=cfg['navigation.footprint_length'],
-                               footprint_width=cfg['navigation.footprint_width'])
         planner = PathPlannerCore(planner_cfg)
-        preserves_kinematics = getattr(planner.planner, 'preserves_kinematics', False)
         deadline = begun + cfg['navigation.planning_timeout']
         margin = cfg['navigation.planning_window_margin']
         # 目标在地图快照之外：地图外与图内未观测格一样没有障碍信息，按开阔水面处理，
         # 栅格只搜到规划窗口边上的出口点，路线再直线接到真实目标。
         beyond = is_beyond(request.grid, request.goal)
-        # 有已知地图且起点、目标都在粗格图范围内时，窗口外改走粗格引导线（第二阶段），否则仍是直线。
-        guide_grid = request.guide_grid
-        use_guide = (beyond and guide_grid is not None and covers(guide_grid, request.state.pose)
-                     and covers(guide_grid, request.goal))
-        if preserves_kinematics:
-            from path_planner.graph_planner.hybrid_path_reuse import prepare_cached_path, shortcut_straight_connections
-            # 全局路径保持原几何，仅裁掉已走部分；局部轨迹才从最新实测位姿出发。
-            # 缓存复核要求整条路线在地图内，远目标每拍重搜。
-            cached = None if beyond else prepare_cached_path(
-                request.route, request.state.pose, request.goal, request.grid, planner_cfg, deadline=deadline)
-            route = np.empty((0, 3)) if cached is None else cached
-        else:
-            route = planner.prune(request.route, request.state)
-            if beyond and len(route) and not inside_window(request.grid, route[0], margin=margin):
-                # 第一个剩余路点已在窗口外时，截断只会落在船后的短段上，前方路线无从复核。
-                route = np.empty((0, 3))
+        route = planner.prune(request.route, request.state)
+        if beyond and len(route) and not inside_window(request.grid, route[0], margin=margin):
+            # 第一个剩余路点已在窗口外时，截断只会落在船后的短段上，前方路线无从复核。
+            route = np.empty((0, 3))
         threshold = 254.0 * cfg['obstacle_factor']
         # Check the vessel-to-route connection and remaining segments on the
         # latest map with the same policy that accepted the global route.
@@ -117,39 +98,22 @@ def plan_navigation(request):
         if beyond and len(route):
             # 远目标只复核窗口内前缀；复用时路线改为“窗口内前缀 + 窗口外剩余部分”，
             # 每拍新增的截断点随船前移，路线因此保持足够密，按最近路点修剪不会退回船后。
-            # 第一阶段窗口外只有直线，剩余部分就是真实目标；有粗格图时剩余部分是引导线，须在粗格上仍畅通。
+            # 窗口外只有直线，剩余部分就是真实目标。
             split = split_at_window(connected, request.grid, margin=margin)
             if split is None:
                 route = np.empty((0, 3))
             else:
-                connected, rest = split
-                if not use_guide:
-                    route = np.vstack((connected[1:], request.goal))
-                elif guide_is_clear(guide_grid, rest, threshold, deadline):
-                    route = np.vstack((connected[1:], rest[1:]))
-                else:
-                    route = np.empty((0, 3))
-        if not len(route) or (not preserves_kinematics and not path_is_clear_with_inflation_escape(
+                connected = split[0]
+                route = np.vstack((connected[1:], request.goal))
+        if not len(route) or not path_is_clear_with_inflation_escape(
                 request.grid, connected, threshold, planner.planner.unknown_is_obstacle,
                 outline_map=planner.planner.outline_map,
-                allow_corner_cutting=planner.planner.allow_corner_cutting)):
+                allow_corner_cutting=planner.planner.allow_corner_cutting):
             searched = True
             target = request.goal
             if beyond:
+                # 窗口外沿船位到目标的直线走，栅格只搜到直线穿出规划窗口处的出口点。
                 guide = np.array([request.state.pose[:2], request.goal[:2]], dtype=float)
-                if use_guide:
-                    # 先取回上一拍路线里仍畅通的引导线，取不回才跑粗格 A*。
-                    guide = reusable_guide(request.route, request.state.pose, request.goal, request.grid,
-                                           guide_grid, margin=margin, threshold=threshold,
-                                           prune=planner.prune, deadline=deadline)
-                    if guide is None:
-                        guide = coarse_guide(request.state.pose, request.goal, guide_grid, threshold=threshold,
-                                             timeout=max(1e-3, deadline - time.perf_counter()),
-                                             max_expansions=cfg['navigation.max_expansions'], deadline=deadline)
-                    if guide is None:
-                        route = np.empty((0, 3))
-                        return result(AlgorithmStatus.NO_PATH,
-                                      message='goal is beyond the costmap and unreachable on the known map')
                 gate = planning_gate(guide, request.grid, margin=margin, threshold=threshold,
                                      unknown_is_obstacle=planner.planner.unknown_is_obstacle)
                 if gate is None:
@@ -162,8 +126,6 @@ def plan_navigation(request):
             route = found.path
             if not found.success:
                 return result(found.status, message=found.message)
-            if preserves_kinematics:
-                route = shortcut_straight_connections(route, request.grid, planner_cfg, deadline=deadline)
             if beyond:
                 route = np.vstack((route, guide_rows(guide[gate_index:], request.goal)))
         # Build a request-local model so a mission speed never mutates the
@@ -173,9 +135,7 @@ def plan_navigation(request):
             dynamics['cruising_speed'] = request.desired_speed_mps
         model = USVModel.from_mapping(dynamics)
         los_config = section(cfg, T + 'los.')
-        if preserves_kinematics:
-            los_config['follow_dense_path'] = True
-        controller_tolerance = cfg[C + cfg[C + 'controller_name'] + '_controller.goal_distance_tolerance']
+        controller_tolerance = cfg[C + 'goal_distance_tolerance']
         endpoint_offset = float(np.linalg.norm(route[-1, :2] - request.goal[:2]))
         # 若栅格终点落在真实目标盘内，按两圆盘中心偏差收缩 LOS 停止半径，确保预测停车盘被包含。
         if endpoint_offset < controller_tolerance:
@@ -185,8 +145,6 @@ def plan_navigation(request):
             los_config['goal_tolerance'] = min(
                 los_config['goal_tolerance'], controller_tolerance - endpoint_offset)
         else:
-            if preserves_kinematics:
-                return result(AlgorithmStatus.NO_PATH, message='Hybrid A* did not connect the exact goal')
             # A centre outside/on the actual-goal disk cannot support a
             # positive LOS stop radius. Keep it and validate a new connection.
             # 栅格中心在真实目标盘之外时追加真实目标，并先检查新增连接线段。
@@ -243,28 +201,12 @@ def plan_route_navigation(request):
         planner_cfg = section(cfg, 'path_planner.')
         planner_cfg.update(planner_name=cfg['planner_name'], obstacle_factor=cfg['obstacle_factor'],
                            max_expansions=cfg['navigation.max_expansions'])
-        if cfg['planner_name'] == 'hybrid_astar':
-            planner_cfg.update(footprint_length=cfg['navigation.footprint_length'],
-                               footprint_width=cfg['navigation.footprint_width'])
-        # 从上次验证的前缀按必经点切回单航段；每段单独复用，快捷连接不能跨必经点。
-        cached_route = np.asarray(request.route, dtype=float)
-        if (cached_route.ndim != 2 or cached_route.shape[1] != 3
-                or not np.isfinite(cached_route).all()):
-            cached_route = np.empty((0, 3))
-        elif len(cached_route) > 1:
-            # 相邻航段各自保留端点，堆叠后只合并完全相同的共享位姿，绝不合并原地转向。
-            same_position = np.linalg.norm(np.diff(cached_route[:, :2], axis=0), axis=1) <= 1e-10
-            same_heading = np.abs((np.diff(cached_route[:, 2])+np.pi) % (2*np.pi)-np.pi) <= 1e-10
-            cached_route = cached_route[np.r_[True, ~(same_position & same_heading)]]
-        cache_cursor = 0
-        controller = C+cfg[C+'controller_name']+'_controller.'
         guidance = RouteTrajectoryPlanner(model, section(cfg, T+'los.'), request.waypoint_radius,
-                                          cfg[controller+'lookahead_time'])
+                                          cfg[C+'lookahead_time'])
         start = np.asarray(request.state.pose)
         prefix_message = ''
         threshold = 254.*cfg['obstacle_factor']
         margin = cfg['navigation.planning_window_margin']
-        guide_grid = request.guide_grid
         # 当前点之后不再按预瞄距离截断，后面的航点这次都搜索。
         # 仍用规划时间和最多 32 段挡住过长的航路；遇到地图外的航点处理完该段即停。
         for anchor in points:
@@ -275,29 +217,12 @@ def plan_route_navigation(request):
             # a stopping reference on the already validated current prefix.
             planner_cfg['timeout'] = .7*remaining if legs else remaining
             planner = PathPlannerCore(planner_cfg)
-            preserves_kinematics = getattr(planner.planner, 'preserves_kinematics', False)
-            # 航点在地图快照之外：栅格只搜到规划窗口边上的出口点，再沿引导线接到该航点，
-            # 碰撞复核和直连剪枝在窗口内看细格、窗口外看粗格（没有粗格图时只看窗口内）；后面的航点本拍不再处理。
+            # 航点在地图快照之外：栅格只搜到规划窗口边上的出口点，再沿直线接到该航点，
+            # 碰撞复核和直连剪枝只看窗口内；后面的航点本拍不再处理。
             beyond = is_beyond(request.grid, anchor)
             target = anchor[:3]
-            use_guide = (beyond and guide_grid is not None and covers(guide_grid, start)
-                         and covers(guide_grid, anchor))
             if beyond:
                 guide = np.array([start[:2], anchor[:2]], dtype=float)
-                if use_guide:
-                    guide = reusable_guide(cached_route, start, anchor[:3], request.grid, guide_grid,
-                                           margin=margin, threshold=threshold, prune=planner.prune,
-                                           deadline=deadline)
-                    if guide is None:
-                        guide = coarse_guide(start, anchor, guide_grid, threshold=threshold,
-                                             timeout=planner_cfg['timeout'],
-                                             max_expansions=cfg['navigation.max_expansions'], deadline=deadline)
-                    if guide is None:
-                        if legs:
-                            prefix_message = 'safe prefix; next mandatory anchor is unreachable on the known map'
-                            break
-                        return result(AlgorithmStatus.NO_PATH,
-                                      message='anchor is beyond the costmap and unreachable on the known map')
                 gate = planning_gate(guide, request.grid, margin=margin, threshold=threshold,
                                      unknown_is_obstacle=planner.planner.unknown_is_obstacle)
                 if gate is None:
@@ -308,69 +233,41 @@ def plan_route_navigation(request):
                                   message='anchor is beyond the costmap and the planning window has no free gate')
                 target, gate_index = gate
                 tail = guide_rows(guide[gate_index:], anchor[:3])
-            cached_leg = None
-            if preserves_kinematics:
-                from path_planner.graph_planner.hybrid_path_reuse import prepare_cached_path, shortcut_straight_connections
-                # 远航点的缓存段含地图外部分，无法整段复核，不参与复用。
-                candidates = cached_route[len(cached_route) if beyond else cache_cursor:]
-                if len(candidates):
-                    angles = (candidates[:, 2]-anchor[2]+np.pi) % (2*np.pi)-np.pi
-                    matches = np.flatnonzero((np.linalg.norm(candidates[:, :2]-anchor[:2], axis=1) < 1e-7)
-                                             & (np.abs(angles) < 1e-7))
-                    if len(matches):
-                        end = cache_cursor + int(matches[0])
-                        cached_leg = prepare_cached_path(cached_route[cache_cursor:end+1], start,
-                            anchor[:3], request.grid, planner_cfg, deadline=deadline)
-                        cache_cursor = end
-                    else:
-                        # 旧前缀不包含当前点时，后面几段也不能越过它抢先复用。
-                        cache_cursor = len(cached_route)
-            if cached_leg is None:
-                searched = True
-                # A* 剪枝推迟到精确端点接入之后；不要先剪格中心再重采样再剪一次。
-                found = planner.make_plan(start, target, request.grid,
-                                          postprocess=not planner.shortcut_enabled)
-                expanded += found.expanded
-                if not found.success:
-                    if legs:
-                        prefix_message = f'safe prefix; next mandatory anchor pending ({found.status.value}): {found.message}'
-                        break
-                    return result(found.status, message=found.message)
-                if preserves_kinematics:
-                    leg = shortcut_straight_connections(found.path, request.grid, planner_cfg, deadline=deadline)
-                    if beyond:
-                        # 出口点艏向即指向下一个引导点，接上的引导线与 Hybrid 路径相切。
-                        leg = np.vstack((leg, tail))
-            else:
-                leg = cached_leg
+            searched = True
+            # A* 剪枝推迟到精确端点接入之后；不要先剪格中心再重采样再剪一次。
+            found = planner.make_plan(start, target, request.grid,
+                                      postprocess=not planner.shortcut_enabled)
+            expanded += found.expanded
+            if not found.success:
+                if legs:
+                    prefix_message = f'safe prefix; next mandatory anchor pending ({found.status.value}): {found.message}'
+                    break
+                return result(found.status, message=found.message)
+
             def valid(candidate):
                 if beyond:
                     split = split_at_window(candidate, request.grid, margin=margin)
                     if split is None:
                         return False
-                    candidate, rest = split
-                    # 窗口外的部分在粗格上复核，直连剪枝不能把引导线拉成穿过陆地的直线。
-                    if use_guide and len(rest) and not guide_is_clear(guide_grid, rest, threshold, deadline):
-                        return False
+                    candidate = split[0]
                 return path_is_clear_with_inflation_escape(
                     request.grid, candidate, threshold,
                     planner.planner.unknown_is_obstacle, outline_map=planner.planner.outline_map,
                     allow_corner_cutting=planner.planner.allow_corner_cutting, deadline=deadline)
-            if not preserves_kinematics:
-                # Keep requested endpoints rather than cell centers. Simplify only
-                # inside this leg; crossing a mandatory anchor is never an option.
-                connected = np.vstack((start, found.path, tail if beyond else anchor[:3]))
-                if not valid(connected):
-                    if legs:
-                        prefix_message = 'safe prefix; next mandatory anchor connection is blocked'
-                        break
-                    return result(AlgorithmStatus.NO_PATH, message='exact mandatory anchor connection is blocked')
-                # Dijkstra/GBFS 的多点链原本就做直连简化，保留其行为；
-                # 普通 A* 可显式关闭，以比较原始路径和剪枝路径。
-                if planner.shortcut_enabled or cfg['planner_name'] != 'astar':
-                    leg = ShortcutPathProcessor(valid).process(connected, deadline=deadline)
-                else:
-                    leg = connected
+            # Keep requested endpoints rather than cell centers. Simplify only
+            # inside this leg; crossing a mandatory anchor is never an option.
+            connected = np.vstack((start, found.path, tail if beyond else anchor[:3]))
+            if not valid(connected):
+                if legs:
+                    prefix_message = 'safe prefix; next mandatory anchor connection is blocked'
+                    break
+                return result(AlgorithmStatus.NO_PATH, message='exact mandatory anchor connection is blocked')
+            # Dijkstra/GBFS 的多点链原本就做直连简化，保留其行为；
+            # 普通 A* 可显式关闭，以比较原始路径和剪枝路径。
+            if planner.shortcut_enabled or cfg['planner_name'] != 'astar':
+                leg = ShortcutPathProcessor(valid).process(connected, deadline=deadline)
+            else:
+                leg = connected
             legs.append(leg)
             speeds.append(float(anchor[3]))
             route = np.vstack(legs)

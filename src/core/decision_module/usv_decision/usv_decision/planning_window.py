@@ -1,12 +1,13 @@
-# 规划窗口：代价地图快照内缩 margin 的矩形；地图外的目标经窗口边上的出口点接入引导线。
+# 规划窗口：代价地图快照内缩 margin 的矩形；地图外的目标经窗口边上的出口点沿直线接过去。
 """Planning window for goals beyond the current costmap snapshot.
 
 The costmap is a finite record of what has been observed, not the edge of the
 sea. Space outside the snapshot carries no obstacle information, exactly like
 unobserved cells inside it (``track_unknown_space: false``), so it is treated
 as open water: the grid search ends at a gate on the window boundary and the
-route continues along a guide polyline. Only the part inside the window can be
-validated; the executable trajectory is still checked on the latest map.
+route continues along a guide polyline (the straight line to the goal). Only
+the part inside the window can be validated; the executable trajectory is
+still checked on the latest map.
 """
 from collections import deque
 import math
@@ -183,6 +184,18 @@ def split_at_window(path, grid, *, margin):
     cut = start+_exit_fraction(bounds, start[:2], end[:2])*(end-start)
     cut[2] = math.atan2(end[1]-start[1], end[0]-start[0])
     return np.vstack((points[:index], cut)), np.vstack((cut, points[index:]))
+
+
+# 把引导线顶点变成 N×3 路点：中间点艏向指向下一点，最后一点用调用方给的精确目标位姿。
+def guide_rows(points, final_pose):
+    points = np.asarray(points, dtype=float)[:, :2]
+    rows = np.zeros((len(points), 3))
+    rows[:, :2] = points
+    if len(points) > 1:
+        delta = np.diff(points, axis=0)
+        rows[:-1, 2] = np.arctan2(delta[:, 1], delta[:, 0])
+    rows[-1] = np.asarray(final_pose, dtype=float)[:3]
+    return rows
 
 
 # 只复核路线在窗口内的部分：整条都在地图内则原样返回，否则截到第一次离开窗口处。

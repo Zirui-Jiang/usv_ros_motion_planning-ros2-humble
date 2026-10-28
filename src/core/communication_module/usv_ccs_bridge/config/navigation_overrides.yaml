@@ -12,10 +12,10 @@ dynamics:              # 叠到 robots/wamv/dynamics_wamv.yaml
     # 船体占用矩形，决策的扫掠检查用它。
     footprint_length: 12.2
     footprint_width: 3.5
-controller:            # 叠到 robots/wamv/controller_params_wamv.yaml；不起航控，只有终点容差会被决策读到
+controller:            # 叠到 robots/wamv/controller_params_wamv.yaml
   controller:
-    adrc_controller:
-      goal_distance_tolerance: 20.0
+    # 终点判定半径，米。
+    goal_distance_tolerance: 20.0
 trajectory:            # 叠到 trajectory_planner/trajectory_planner_params.yaml
   trajectory_planner:
     los:

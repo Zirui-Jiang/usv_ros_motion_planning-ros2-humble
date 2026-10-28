@@ -47,64 +47,6 @@ def test_only_matching_actual_completion_generates_feedback():
     assert repeated.state == 'PENDING'
 
 
-def test_guard_arrival_returns_feedback_once_without_completing_the_task():
-    book = LegBook()
-    guarded = leg()
-    guarded.guard_on_arrival = True
-    _, record = book.receive(guarded)
-    book.acknowledge(record.request_id, True, 'planner-a', 7, '')
-    assert book.observe(status(record, state='GOAL_REACHED')) is None
-    assert book.active is record
-    assert book.observe(status(record, state='GUARDING')) is record
-    assert record.state == 'GUARDING'
-    assert book.active is record
-    assert book.observe(status(record, state='GUARDING')) is None
-    book.acknowledge(record.request_id, True, 'planner-a', 7, 'late acceptance')
-    assert record.state == 'GUARDING'
-    assert book.observe(status(record, state='GUARDING')) is None
-    assert book.observe(status(record, state='STOPPING')) is None
-    assert record.state == 'ABORTED'
-    assert book.observe(status(record, state='GUARDING')) is None
-
-
-@pytest.mark.parametrize('control_state', ['GUARD_BRAKING', 'GUARD_BLOCKED', 'WAITING_MAP'])
-def test_hold_mode_remembers_arrival_even_if_first_guarding_status_was_missed(control_state):
-    book = LegBook()
-    guarded = leg()
-    guarded.guard_on_arrival = True
-    _, record = book.receive(guarded)
-    book.acknowledge(record.request_id, True, 'planner-a', 7, '')
-    report = status(record, state=control_state)
-    report['motion_mode'] = 'HOLD'
-    assert book.observe(report) is record
-    assert book.active is record
-    assert book.observe(report) is None
-    assert book.observe(status(record, state='GUARDING')) is None
-    assert book.active is record
-
-
-def test_ordinary_route_cannot_report_arrival_from_a_guarding_status():
-    book = LegBook()
-    _, record = book.receive(leg())
-    book.acknowledge(record.request_id, True, 'planner-a', 7, '')
-    assert book.observe(status(record, state='GUARDING')) is None
-    assert book.active is record
-
-
-@pytest.mark.parametrize('changed', [dict(task=6), dict(task=8),
-                                    dict(request='another-request'),
-                                    dict(session='another-session'), dict(state='CANCELLED')])
-def test_guard_arrival_requires_matching_live_execution(changed):
-    book = LegBook()
-    guarded = leg()
-    guarded.guard_on_arrival = True
-    _, record = book.receive(guarded)
-    book.acknowledge(record.request_id, True, 'planner-a', 7, '')
-    report = status(record, **{'state': 'GUARDING', **changed})
-    report['motion_mode'] = 'HOLD'
-    assert book.observe(report) is None
-
-
 def test_cancel_replacement_and_restart_cannot_finish_original_task():
     for changed in [dict(state='CANCELLED'), dict(session='planner-b'),
                     dict(request='manual-goal', task=8), dict(state='CLOCK_RESET')]:
@@ -328,15 +270,3 @@ def test_new_planner_acceptance_before_its_status_preserves_completion_correlati
     assert record.planner_session == 'planner-b'
     assert record.task_id == 1
     assert book.observe(status(record, state='GOAL_REACHED', task=1, session='planner-b')) is record
-
-
-# 靠泊平移前的检查没通过时决策报 BERTH_FAILED：这次执行中止，不产生到达回报。
-def test_berth_failure_aborts_the_execution_without_feedback():
-    book = LegBook()
-    _, record = book.receive(leg())
-    book.acknowledge(record.request_id, True, 'planner-a', 7, '')
-    assert book.observe(status(record, state='TRANSLATING')) is None
-    assert record.state == 'ACTIVE' and book.active is record
-    assert book.observe(status(record, state='BERTH_FAILED')) is None
-    assert record.state == 'ABORTED' and record.reason == 'BERTH_FAILED'
-    assert book.active is None

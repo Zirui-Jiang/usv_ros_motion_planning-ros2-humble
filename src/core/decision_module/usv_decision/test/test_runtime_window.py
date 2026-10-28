@@ -126,19 +126,3 @@ def test_route_anchor_beyond_a_walled_window_is_rejected():
     result = plan_navigation(req)
     assert result.status == AlgorithmStatus.NO_PATH
     assert 'gate' in result.message
-
-
-# 验证：Hybrid A* 的单目标和航路远目标也能经出口点规划（远目标每拍重搜，不复用缓存）。
-@pytest.mark.parametrize('mode', ['single', 'route'])
-def test_hybrid_astar_plans_through_the_window(mode):
-    cfg = parameters(planner_name='hybrid_astar')
-    scene = grid(size=100)
-    if mode == 'single':
-        result = plan_navigation(single(grid=scene, parameters=cfg))
-        assert result.trajectory.goal == GOAL[:2]
-    else:
-        result = plan_navigation(route(((*GOAL, 2.),), grid=scene, parameters=cfg))
-    assert result.status == AlgorithmStatus.SUCCESS, result.message
-    assert result.searched
-    np.testing.assert_array_equal(result.route[-1, :2], GOAL[:2])
-    assert np.all(np.abs(result.trajectory.points[:, 2:4]) < 40.)

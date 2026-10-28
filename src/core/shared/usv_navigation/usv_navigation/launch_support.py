@@ -7,7 +7,7 @@ import sys
 from usv_navigation.configuration import load_project_parameters, resolve_parameters
 
 
-# 船型决定默认的船模 YAML、控制器 YAML 和仿真船模；命名空间默认与船型同名，显式给出 robot_namespace 时以其为准。
+# 船型决定默认的船模 YAML 和执行端 YAML；命名空间默认与船型同名，显式给出 robot_namespace 时以其为准。
 ROBOT_TYPES = ("otter", "wamv")
 # 路径中的 {robot} 在声明默认值时换成 robot_type 的取值；后两份配置与船型无关。
 ALGORITHM_CONFIGS = (
@@ -17,11 +17,9 @@ ALGORITHM_CONFIGS = (
     ("planner_config", ("path_planner", "common_planner_params.yaml")),
 )
 NAVIGATION_ARGUMENT_NAMES = (
-    "robot_type", "robot_namespace", "use_sim_time", "planner_name", "controller_name",
-    "trajectory_name", "chart_map", *[name for name, _ in ALGORITHM_CONFIGS],
+    "robot_type", "robot_namespace", "use_sim_time", "planner_name",
+    "trajectory_name", *[name for name, _ in ALGORITHM_CONFIGS],
 )
-# chart_map 非空时感知发布已知地图的话题（相对本船命名空间），决策据此订阅（远距离规划第二阶段）。
-CHART_TOPIC = "chart/obstacle_grid"
 
 
 # 指定用户场景配置文件的环境变量；设置后只读这一个文件。
@@ -85,7 +83,7 @@ def robot_type_argument():
     from launch.actions import DeclareLaunchArgument
     return DeclareLaunchArgument(
         "robot_type", default_value=user_robot_type(*load_user_config()), choices=list(ROBOT_TYPES),
-        description="Vessel model; selects the default namespace, per-vessel YAML files and the simulated hull. "
+        description="Vessel model; selects the default namespace and per-vessel YAML files. "
                     "Defaults to robot1_type of user_config.yaml")
 
 
@@ -120,15 +118,10 @@ def navigation_arguments():
         robot_type_argument(),
         robot_namespace_argument(),
         DeclareLaunchArgument("use_sim_time", default_value="true", choices=["true", "false"]),
-        DeclareLaunchArgument("planner_name", default_value="", choices=["", "astar", "dijkstra", "gbfs", "hybrid_astar"],
+        DeclareLaunchArgument("planner_name", default_value="", choices=["", "astar", "dijkstra", "gbfs"],
                               description="Override project planner; empty preserves YAML (default astar)"),
-        DeclareLaunchArgument("controller_name", default_value="", choices=["", "pid", "lqr", "adrc"],
-                              description="Override project controller; empty preserves YAML (default pid)"),
         DeclareLaunchArgument("trajectory_name", default_value="", choices=["", "los"],
                               description="Override project trajectory planner; empty preserves YAML (default los)"),
-        DeclareLaunchArgument("chart_map", default_value="",
-                              description="Known map (map_server YAML) for long-range guide planning; "
-                                          "empty disables it and keeps straight guides beyond the costmap"),
     ]
     for name, relative in ALGORITHM_CONFIGS:
         arguments.append(DeclareLaunchArgument(
@@ -173,19 +166,13 @@ def navigation_settings(context):
     logs = [LogInfo(msg=f"[usv_navigation] robot_type: {_value(context, 'robot_type')} "
                         f"(user config: {user_config_path() or 'none'})")]
     logs += [LogInfo(msg=f"[usv_navigation] {name}: {path}") for name, path in paths.items()]
-    logs.append(LogInfo(msg="[usv_navigation] graph_planner_params.yaml is an inactive template and is not loaded."))
     # Preserve project YAML -> nonempty overrides -> namespace -> validation.
     for argument, parameter in (
         ("planner_name", "planner_name"),
-        ("controller_name", "usv_simulation.controller.controller_name"),
         ("trajectory_name", "usv_simulation.trajectory_planner.planner_name"),
     ):
         if _value(context, argument):
             navigation[parameter] = _value(context, argument)
-    # 给了已知地图时决策订阅感知发布的地图话题；项目 YAML 已写明话题时以 YAML 为准。
-    if _value(context, "chart_map").strip() and not navigation.get("navigation.chart_topic"):
-        navigation["navigation.chart_topic"] = CHART_TOPIC
-        logs.append(LogInfo(msg=f"[usv_navigation] chart_map given: decision subscribes {CHART_TOPIC}"))
     navigation["dynamics.ns"] = namespace
     navigation = resolve_parameters(navigation)
     return NavigationSettings(namespace, use_sim_time, navigation, logs)

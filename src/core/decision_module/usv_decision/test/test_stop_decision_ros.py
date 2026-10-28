@@ -1,5 +1,4 @@
-"""Stop preemption and persistent terminal guarding use the same control owner."""
-import math
+"""Stop (0331 active braking) preempts navigation and fences delayed requests."""
 from types import SimpleNamespace
 
 import pytest
@@ -10,12 +9,11 @@ from std_srvs.srv import Trigger
 from usv_decision.decision import DecisionNode
 from usv_navigation_interfaces.msg import ControlReport, RouteWaypoint
 from usv_navigation_interfaces.srv import NavigateRoute, StopNavigation
-from trajectory_planner.trajectory import Trajectory
 
 
 @pytest.fixture
 def decision():
-    rclpy.init(args=['--ros-args', '-r', '__ns:=/stop_guard_decision'])
+    rclpy.init(args=['--ros-args', '-r', '__ns:=/stop_decision'])
     node = DecisionNode()
     node.peers['control'].observe('control', 1, 0.)
     try:
@@ -25,9 +23,8 @@ def decision():
         rclpy.shutdown()
 
 
-def route(node, request_id='route', guard=True, heading=True):
-    request = NavigateRoute.Request(request_id=request_id, waypoint_radius=1.5,
-        guard_on_arrival=guard, guard_heading_enabled=heading, guard_heading=math.pi / 2.)
+def route(node, request_id='route'):
+    request = NavigateRoute.Request(request_id=request_id, waypoint_radius=1.5)
     request.header.frame_id = node.frame
     point = RouteWaypoint(desired_speed_mps=.4)
     point.pose.x = 5.
@@ -47,58 +44,6 @@ def stop(node, request_id='stop', superseded=('route',)):
 def report(node, **kwargs):
     return ControlReport(control_session='control', planner_session=node.session,
         task_id=node.task_id, reference_sequence=node.sequence, **kwargs)
-
-
-def test_guard_configuration_is_part_of_idempotency_and_validated_atomically(decision):
-    value = route(decision)
-    accepted = send_route(decision, value)
-    assert accepted.accepted
-    assert decision.guard_on_arrival and decision.guard_heading_enabled
-    assert decision.guard_heading == pytest.approx(math.pi / 2.)
-    assert send_route(decision, value).reason == 'IDEMPOTENT'
-    value.guard_heading_enabled = False
-    assert not send_route(decision, value).accepted
-    assert decision.task_id == accepted.task_id
-
-
-def test_invalid_guard_heading_does_not_replace_any_task(decision):
-    value = route(decision)
-    value.guard_heading = float('nan')
-    assert not send_route(decision, value).accepted
-    assert decision.goal is None
-    value.guard_heading = 0.
-    value.guard_on_arrival = False
-    assert not send_route(decision, value).accepted
-
-
-@pytest.mark.parametrize('guard_state', ['GUARDING', 'GUARD_BRAKING', 'GUARD_BLOCKED'])
-def test_terminal_guarding_keeps_task_and_goal_but_retires_planning(decision, guard_state):
-    send_route(decision, route(decision))
-    original_task = decision.task_id
-    decision.trajectory = Trajectory([[0., 0., 5., 0., 0., 0., 0., 0.]],
-        decision.now_seconds(), decision.frame, (5., 0.))
-    decision._publish_reference()
-    decision._on_control_report(report(decision, state=guard_state))
-    assert decision.motion_mode == 'HOLD'
-    assert decision.mode == 'GUARDING'
-    assert decision.task_id == original_task
-    assert decision.goal == (5., 0., 0.)
-    assert decision.route_summary['passed_waypoints'] == 1
-    assert decision.trajectory is None
-    assert decision.route_progress is None
-    decision._on_control_report(report(decision, task_finished=True, state='GOAL_REACHED'))
-    assert decision.goal is not None and decision.motion_mode == 'HOLD'
-
-
-def test_intermediate_or_stale_report_cannot_enter_guarding(decision):
-    value = route(decision)
-    last = RouteWaypoint(desired_speed_mps=.4)
-    last.pose.x = 10.
-    value.waypoints.append(last)
-    send_route(decision, value)
-    decision._on_control_report(report(decision, state='GUARDING'))
-    assert decision.motion_mode == 'NAVIGATE'
-    assert decision.route_progress.index == 0
 
 
 def test_stop_preempts_route_and_blocks_delayed_requests_without_a_position(decision):

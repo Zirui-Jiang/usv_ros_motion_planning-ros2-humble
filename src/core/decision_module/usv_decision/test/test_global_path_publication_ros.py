@@ -102,7 +102,6 @@ def test_unchanged_cached_route_still_updates_local_trajectory_and_reference(dec
     assert decision.reference_pub.messages[-1].points
 
 
-@pytest.mark.parametrize('decision', ['astar', 'hybrid_astar'], indirect=True)
 def test_each_completed_cache_trim_immediately_updates_display_without_search(decision):
     consume(decision)
     source_stamp = decision.state.stamp

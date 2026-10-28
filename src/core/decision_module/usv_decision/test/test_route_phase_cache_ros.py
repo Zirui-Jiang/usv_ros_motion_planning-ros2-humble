@@ -38,7 +38,6 @@ def phase(monkeypatch):
     node = decision_module.DecisionNode()
     monkeypatch.setattr(node, 'now_seconds', lambda: clock[0])
     monkeypatch.setattr(node, 'reference_pub', SimpleNamespace(publish=references.append))
-    node.config.update(planner_name='hybrid_astar')
     node.config['navigation.planning_timeout'] = 4.
     node.config[T+'los.trajectory_time'] = 10.
     points = ((10., 0., 0., .8), (14., 10., np.pi/2, .8))
@@ -105,7 +104,7 @@ def test_confirmed_passage_clears_old_cache_but_keeps_safe_pass_through_referenc
     assert node._terminal_reference_sequence is None
 
 
-def test_new_phase_searches_once_then_regular_updates_reuse_its_new_cache(phase):
+def test_new_phase_requests_a_search_from_the_current_position(phase):
     node, worker = phase.node, phase.worker
     move(phase, (9.5, 1., np.pi/3), 101.)
     assert len(worker.requests) == 1
@@ -115,25 +114,6 @@ def test_new_phase_searches_once_then_regular_updates_reuse_its_new_cache(phase)
     assert first.searched and first.expanded > 0
     np.testing.assert_allclose(first.route[0], node.state.pose, atol=1e-10)
     assert not np.any(np.linalg.norm(first.route[:, :2]-(10., 0.), axis=1) < 1e-7)
-
-    node.route, node.trajectory = first.route, first.trajectory
-    revision, invalidations = node.version, worker.invalidations
-    for stamp in (101.2, 101.4, 101.6):
-        route = node.route
-        request_count = len(worker.requests)
-        # No new measured anchor passage: progress must not clear the new cache.
-        move(phase, (9.5, 1., np.pi/3), stamp)
-        assert node.route is route and node.version == revision
-        assert worker.invalidations == invalidations
-        assert len(worker.requests) == request_count
-        node.grid = GridSnapshot(node.grid.data, .5, -30., -30.,
-                                 stamp=stamp, frame_id=node.frame)
-        node._planning()
-        np.testing.assert_array_equal(worker.requests[-1].route, route)
-        following = plan_navigation(worker.requests[-1])
-        assert following.status == AlgorithmStatus.SUCCESS, following.message
-        assert not following.searched and following.expanded == 0
-        node.route, node.trajectory = following.route, following.trajectory
 
 
 def test_single_goal_without_route_progress_keeps_its_cache(phase):

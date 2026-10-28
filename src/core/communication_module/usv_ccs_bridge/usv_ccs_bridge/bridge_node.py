@@ -821,7 +821,7 @@ class CcsBridgeNode(Node):
             text = f"还没有航线任务，按 {o['knots']:.1f} 节保持艏向 {o['heading']:.1f}°（wait_for_task 为 false）"
         self.get_logger().info(text)
 
-    # 只用当前任务的普通导航参考；非活动、刹停或值守参考都视为没有参考。
+    # 只用当前任务的普通导航参考；非活动或刹停参考都视为没有参考。
     def _on_reference(self, message):
         if not message.active or message.motion_mode != "NAVIGATE" or not message.points:
             self.reference = None

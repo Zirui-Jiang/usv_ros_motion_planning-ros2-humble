@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CCS 联调构建入口：只在 /opt/ros/humble 上构建 usv_ccs_bridge 及其依赖的 13 个包，装到工作区 install/，不依赖本机基线安装区。
+# CCS 联调构建入口：只在 /opt/ros/humble 上构建 usv_ccs_bridge 及其依赖的 12 个包，装到工作区 install/，不依赖本机基线安装区。
 set -euo pipefail
 export PATH="/usr/bin:/bin:$PATH"
 unset PYTHONHOME
@@ -12,7 +12,7 @@ usage() {
     cat <<EOF
 Usage: bash ${0##*/} [options]
 
-Builds usv_ccs_bridge and every package it depends on (13 packages) on top of
+Builds usv_ccs_bridge and every package it depends on (12 packages) on top of
 /opt/ros/humble only; no other install is loaded, so a shell that already
 sourced another workspace does not leak into the build.
 

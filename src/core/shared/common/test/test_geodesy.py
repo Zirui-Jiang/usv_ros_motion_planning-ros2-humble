@@ -1,14 +1,9 @@
-# 验证 WGS84/ENU 解析基准、跨半球极区往返、实际世界原点以及海事艏向约定。
+# 验证 WGS84/ENU 解析基准、跨半球极区往返以及海事艏向约定。
 import math
-from pathlib import Path
 
 import pytest
 
 from common.geodesy import GeoReference, WGS84_A, WGS84_F, heading_to_yaw
-
-# 仿真世界在 sim_env 包里；不带仿真的交付包（如 CCS）没有它，相关用例跳过。
-OCEAN_WORLD = Path(__file__).resolve().parents[4] / "sim_env/worlds/ocean.world"
-needs_world = pytest.mark.skipif(not OCEAN_WORLD.is_file(), reason="sim_env ocean.world is not in this tree")
 
 
 # 赤道格林尼治原点与已知 ECEF 轴关系一致。
@@ -29,14 +24,6 @@ def test_enu_roundtrip_at_different_hemispheres_and_poles(origin, point):
     assert reference.to_local(latitude, longitude, altitude) == pytest.approx(point, abs=2e-7)
 
 
-# 实际世界地理参考与已知示例点转换一致。
-@needs_world
-def test_world_reference_matches_current_world_and_example_point():
-    reference = GeoReference.from_world(OCEAN_WORLD)
-    assert reference == GeoReference(-33.7242, 150.68, 0.0)
-    assert reference.to_local(-33.72429015691839, 150.6802481598667)[:2] == pytest.approx((23.0, -10.0), abs=1e-6)
-
-
 # 真北顺时针度正确转换为 ROS 东向逆时针弧度。
 @pytest.mark.parametrize("degrees,yaw", [(0, math.pi / 2), (90, 0), (180, -math.pi / 2),
                                        (270, -math.pi), (360, math.pi / 2), (-90, -math.pi)])
@@ -50,26 +37,3 @@ def test_heading_convention(degrees, yaw):
 def test_invalid_reference_rejected(coordinates):
     with pytest.raises(ValueError):
         GeoReference(*coordinates)
-
-
-# 世界缺参考、错误坐标系/表面/航向或缺字段时明确报错。
-@needs_world
-@pytest.mark.parametrize("change", ["absent", "NED", "heading", "surface", "latitude", "elevation"])
-def test_unsupported_or_incomplete_world_rejected(tmp_path, change):
-    text = OCEAN_WORLD.read_text(encoding="utf-8")
-    if change == "absent":
-        text = "<sdf><world name='missing'/></sdf>"
-    elif change == "NED":
-        text = text.replace(">ENU<", ">NED<")
-    elif change == "heading":
-        text = text.replace("<heading_deg>0</heading_deg>", "<heading_deg>90</heading_deg>")
-    elif change == "surface":
-        text = text.replace("EARTH_WGS84", "MOON_SCS")
-    elif change == "latitude":
-        text = text.replace("-33.7242", "nan")
-    else:
-        text = text.replace("<elevation>0</elevation>", "")
-    path = tmp_path / "world.world"
-    path.write_text(text, encoding="utf-8")
-    with pytest.raises(ValueError):
-        GeoReference.from_world(path)

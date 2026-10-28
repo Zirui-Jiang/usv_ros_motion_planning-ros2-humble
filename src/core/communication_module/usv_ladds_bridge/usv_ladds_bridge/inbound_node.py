@@ -1,4 +1,4 @@
-"""LaDDS 接收节点 usv_ladds_rx：订 0211/0331/0212 任务和 0254 完整航路，0411 解成内部 odom，0141 画成障碍栅格。"""
+"""LaDDS 接收节点 usv_ladds_rx：订 0211/0331 任务和 0254 完整航路，0411 解成内部 odom，0141 画成障碍栅格。"""
 
 from __future__ import annotations
 
@@ -97,9 +97,6 @@ class LaDDSInboundNode(Node):
         self._stop_rx_publisher = self.create_publisher(
             String, "/ladds/stop_rx", config.queue_depth
         )
-        self._berth_rx_publisher = self.create_publisher(
-            String, "/ladds/berth_rx", config.queue_depth
-        )
         self._full_route_rx_publisher = self.create_publisher(
             String, "/ladds/full_route_rx", config.queue_depth
         )
@@ -175,20 +172,19 @@ class LaDDSInboundNode(Node):
             self.get_logger().info(
                 "LaDDS bridge started "
                 f"(rx; TCP relay {config.relay_host}:{config.relay_port}, "
-                f"version {version}); subscribe 0211/0331/0212/0411/0141, "
+                f"version {version}); subscribe 0211/0331/0411/0141, "
                 f"full route {config.full_route_receive_topic or '-'}"
             )
         else:
             self.get_logger().info(
                 f"LaDDS bridge started (rx; native SDK {version}, "
                 f"domain {config.domain_id}, receive {config.receive_topic}, "
-                f"berth {config.berth_receive_topic or '-'}, "
                 f"full route {config.full_route_receive_topic or '-'}, "
                 f"ownship {config.ownship_receive_topic}, QoS {config.qos})"
             )
 
     def _on_ownship_json(self, message: String) -> None:
-        """接收节点订 0411 JSON 后解成决策/航控使用的 odom。"""
+        """接收节点订 0411 JSON 后解成决策和适配节点使用的 odom。"""
         self._publish_odometry(message.data, use_cached_header=True)
 
     def _on_obstacle_json(self, message: String) -> None:
@@ -346,13 +342,10 @@ class LaDDSInboundNode(Node):
                 config.stop_receive_topic,
                 config.ownship_receive_topic,
                 config.obstacle_receive_topic,
-                config.berth_receive_topic,
                 config.full_route_receive_topic,
             )
             if channel == "stop":
                 self._stop_rx_publisher.publish(text_message)
-            elif channel == "berth":
-                self._berth_rx_publisher.publish(text_message)
             elif channel == "full_route":
                 self._full_route_rx_publisher.publish(text_message)
             elif channel == "route":
@@ -423,10 +416,8 @@ def _create_client(
         obstacle_send_topic=config.obstacle_send_topic,
         status_send_topic=config.status_send_topic,
         progress_send_topic=config.progress_send_topic,
-        thrust_send_topic=config.thrust_send_topic,
         receive_topic=config.receive_topic,
         stop_receive_topic=config.stop_receive_topic,
-        berth_receive_topic=config.berth_receive_topic,
         ownship_receive_topic=config.ownship_receive_topic,
         obstacle_receive_topic=config.obstacle_receive_topic,
         full_route_receive_topic=config.full_route_receive_topic,

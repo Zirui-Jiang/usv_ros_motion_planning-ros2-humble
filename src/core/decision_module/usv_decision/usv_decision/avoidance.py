@@ -24,7 +24,6 @@ from path_planner.path_planner_core import PathPlannerCore, path_is_clear_with_i
 from trajectory_planner.los_trajectory_planner import LosTrajectoryPlanner
 from trajectory_planner.trajectory import Trajectory
 from usv_navigation.configuration import C, T, section
-from .guide import covers, guide_is_clear
 from .planning_window import split_at_window
 
 PREFIX = "collision_avoidance."
@@ -97,13 +96,10 @@ def _rows(points):
     return np.column_stack((points, headings))
 
 
-# 候选折线的静态复核：窗口内按全局规划同一规则（含起点膨胀区逃逸）检查细格，窗口外有粗格图时按粗格检查。
-def _static_checker(grid, guide_grid, parameters):
+# 候选折线的静态复核：窗口内按全局规划同一规则（含起点膨胀区逃逸）检查细格；窗口外没有障碍信息，按开阔水面处理。
+def _static_checker(grid, parameters):
     planner_cfg = section(parameters, "path_planner.")
     planner_cfg.update(planner_name=parameters["planner_name"], obstacle_factor=parameters["obstacle_factor"])
-    if parameters["planner_name"] == "hybrid_astar":
-        planner_cfg.update(footprint_length=parameters["navigation.footprint_length"],
-                           footprint_width=parameters["navigation.footprint_width"])
     planner = PathPlannerCore(planner_cfg).planner
     threshold = 254.0 * parameters["obstacle_factor"]
     margin = parameters["navigation.planning_window_margin"]
@@ -113,14 +109,9 @@ def _static_checker(grid, guide_grid, parameters):
         split = split_at_window(rows, grid, margin=margin)
         if split is None:
             return False
-        prefix, rest = split
-        if not path_is_clear_with_inflation_escape(
-                grid, prefix, threshold, planner.unknown_is_obstacle, outline_map=planner.outline_map,
-                allow_corner_cutting=planner.allow_corner_cutting):
-            return False
-        if len(rest) and guide_grid is not None and all(covers(guide_grid, p) for p in rest[[0, -1]]):
-            return guide_is_clear(guide_grid, rest, threshold)
-        return True
+        return path_is_clear_with_inflation_escape(
+            grid, split[0], threshold, planner.unknown_is_obstacle, outline_map=planner.outline_map,
+            allow_corner_cutting=planner.allow_corner_cutting)
 
     return static_ok
 
@@ -132,7 +123,7 @@ def _maneuver_trajectory(request, execution, speed, goal):
     dynamics["cruising_speed"] = min(speed * execution.speed_factor, dynamics["velocity_max"])
     model = USVModel.from_mapping(dynamics)
     los_config = section(cfg, T + "los.")
-    tolerance = cfg[C + cfg[C + "controller_name"] + "_controller.goal_distance_tolerance"]
+    tolerance = cfg[C + "goal_distance_tolerance"]
     if goal is not None:
         los_config["goal_tolerance"] = min(los_config["goal_tolerance"], tolerance)
     generated = LosTrajectoryPlanner(model, los_config).plan(_rows(execution.points), request.state)
@@ -241,7 +232,7 @@ def _apply_avoidance(request, masked, nominal, config, targets, memory, begun):
     gate = _gate(masked, nominal, path, speed, goal, reviewed, config, radius, limits)
     decision = decide((state.x, state.y), state.psi, math.hypot(state.u, state.v), state.stamp, path, speed,
                       targets, memory, config, own_radius=radius, kinematics=kinematics,
-                      static_ok=_static_checker(grid, request.guide_grid, cfg), rejoin_limit=rejoin_limit,
+                      static_ok=_static_checker(grid, cfg), rejoin_limit=rejoin_limit,
                       gate=gate, dynamics=_planar_model(cfg, config) if config.reachability_enabled else None,
                       body_velocity=(state.u, state.v, state.r),
                       terminal=goal is not None and math.hypot(path[-1, 0] - goal[0], path[-1, 1] - goal[1]) < 1.0)

@@ -1,6 +1,5 @@
 import ctypes
 from dataclasses import FrozenInstanceError
-import os
 import pytest
 import threading
 
@@ -430,35 +429,6 @@ def test_start_destroys_created_handle_when_callback_setup_raises():
         client.start()
 
     assert library.calls[-1] == ("destroy", 2**40 + 7)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="os.add_dll_directory is Windows-only")
-def test_close_releases_dependency_search_directory_after_native_handle(
-    tmp_path, monkeypatch
-):
-    library = FakeLibrary()
-
-    class DirectoryHandle:
-        def close(self):
-            library.calls.append(("dll_dir_close",))
-
-    added_directories = []
-    monkeypatch.setattr(
-        os,
-        "add_dll_directory",
-        lambda path: (added_directories.append(path), DirectoryHandle())[1],
-    )
-    dll_path = tmp_path / "LaDDS.dll"
-    client = LaDDSClient(str(dll_path), library_loader=lambda _path: library)
-
-    client.start()
-    client.close()
-
-    assert added_directories == [str(tmp_path)]
-    assert library.calls[-2:] == [
-        ("destroy", 2**40 + 7),
-        ("dll_dir_close",),
-    ]
 
 
 def test_default_transport_configuration_is_topic_0211_best_effort():

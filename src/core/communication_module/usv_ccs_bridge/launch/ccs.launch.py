@@ -1,7 +1,7 @@
 # CCS 测试平台联调入口：感知、决策和 CCS 适配节点，state_source 为 dds 时再加 LaDDS 桥、0211 航路适配器和
 # 0141 → 动态避碰目标列表（usv_ladds_targets）；
-# 不起仿真，也不起航控。导航、代价地图和 LaDDS 参数路径由 scripts/start_ccs.bash 给出。
-"""Perception, decision and the CCS adapter, without Gazebo or usv_control.
+# 导航、代价地图和 LaDDS 参数路径由 scripts/start_ccs.bash 给出。
+"""Perception, decision and the CCS adapter.
 
 The platform simulates the vessel; the adapter steers it with waterjet
 ($OSJET) power and azimuth orders, so the thrust controller is not started. With

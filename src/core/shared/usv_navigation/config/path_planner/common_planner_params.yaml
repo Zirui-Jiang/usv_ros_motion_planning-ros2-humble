@@ -1,5 +1,5 @@
 # 共享全局规划配置：选择全局算法、设置规划预算/输入超时，并配置膨胀阈值及重采样。
-# 当前使用 Hybrid A*；可通过 planner_name:=astar 临时切换普通 A*。
+# 全局算法为八邻域栅格搜索：astar（默认）、dijkstra 或 gbfs。
 planner_name: astar
 navigation:
   # 规划投递频率为 Hz；其后的 state/map/trajectory/planning_timeout 单位均为秒。
@@ -13,16 +13,8 @@ navigation:
   max_expansions: 500000
   # 目标或航点落在代价地图外时，地图外按开阔水面处理：栅格只搜到规划窗口边上的出口点，
   # 再直线接到真实目标。规划窗口是地图快照往里缩本项距离（米）的范围，出口点离地图边缘至少这么远；
-  # 实际内缩不小于一格、不大于地图短边的四分之一。设计见 docs/long-range-planning.md。
+  # 实际内缩不小于一格、不大于地图短边的四分之一。
   planning_window_margin: 10.0
-  # 已知地图（第二阶段）：话题上是不可通行栅格（nav_msgs/OccupancyGrid，100 不可通行），留空则不订阅、
-  # 窗口外仍走直线。设为 chart/obstacle_grid 时订阅本船命名空间下的地图。
-  # 决策把它按最大值降采样成 guide_resolution（米）一格的粗格图，离不可通行区保持
-  # “船体半对角线 + guide_clearance（米）”，在上面用 A* 求窗口外的引导线。
-  # 粗格不能比最窄航道粗太多：航道宽至少约 2×(半对角线 + guide_clearance) + 3×guide_resolution。
-  chart_topic: ""
-  guide_resolution: 5.0
-  guide_clearance: 5.0
   costmap_topic: costmap_raw
 
 path_planner:
@@ -41,15 +33,12 @@ path_planner:
   expand_zone: true
   # safety corridor
   show_safety_corridor: false
-  # 仅对普通 A* 执行带碰撞检查的冗余点剪枝；false 可关闭作对照。
-  # 不修改 Hybrid A* 的圆弧路径，也不改 Dijkstra/GBFS 的既有行为。
+  # 仅对普通 A* 执行带碰撞检查的冗余点剪枝；false 可关闭作对照。不改 Dijkstra/GBFS 的既有行为。
   enable_shortcut: true
   # resample path [m]
   enable_resample: true
   # 历史键名 ratio 在当前实现中表示弧长采样间距，单位米。
   resample_ratio: 0.5
-  # Hybrid A* 参数示例在同目录 hybrid_astar_planner_params.yaml。
-  # 仅用 planner_name:=hybrid_astar 覆盖时采用共享默认值；保持本文件兼容旧任务应用。
 
 # 动态目标避碰（决策规划进程）：订阅目标列表，原航线与目标的预测间距不足时在原航线之上选一个机动
 # （改向 + 降速 + 保持时间），驶过让清后回到原航线；可按 COLREGs 8、13–19 分让路/直航。

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 导出 CCS 交付包：从指定提交（默认 HEAD）取出 CCS 联调用到的 13 个包、构建与启动脚本、LaDDS 中继和两份文档，
+# 导出 CCS 交付包：从指定提交（默认 HEAD）取出 CCS 联调用到的 12 个包、构建与启动脚本、LaDDS 中继和两份文档，
 # 再把 packaging/ccs 里的说明和测试入口放到包根目录。只读 git 对象，工作树里未提交的改动不会进包。
 set -euo pipefail
 
@@ -8,7 +8,7 @@ paths=(
     src/core/shared/common src/core/shared/usv_navigation src/core/shared/usv_navigation_interfaces
     src/core/decision_module/path_planner src/core/decision_module/path_processor
     src/core/decision_module/trajectory_planner src/core/decision_module/collision_avoidance
-    src/core/decision_module/usv_decision src/core/control_module/controller
+    src/core/decision_module/usv_decision
     src/core/perception_module/perception src/core/perception_module/usv_perception
     src/core/communication_module/usv_ladds_bridge src/core/communication_module/usv_ccs_bridge
     scripts/build_ccs.bash scripts/start_ccs.bash scripts/start_ladds_relay.ps1 scripts/start_ladds_route_relay.ps1

@@ -8,7 +8,7 @@ import json
 import math
 from typing import Optional, Tuple
 
-from common.geodesy import GeoReference, heading_to_yaw
+from common.geodesy import GeoReference
 
 from .single_leg import (
     KNOT_TO_METRES_PER_SECOND,
@@ -28,22 +28,6 @@ class RouteWaypoint:
     speed_mps: float
 
 
-# 0212 矢量靠离泊的泊位：operation 为 BERTH（靠泊）或 UNBERTH（离泊）；x/y 为靠好时船心的 ENU 坐标（米），
-# yaw 为 ROS yaw（弧度）：靠泊是靠好时的艏向，离泊是到离泊点后要转到的艏向；离泊报文没给 berthHeading 时为 None，
-# 由航路适配器换成船的当前艏向（到点不转）。
-# 泊前点/离泊点仍放在 RouteTask.points[0]。
-@dataclass(frozen=True)
-class BerthTarget:
-    """Berthed pose of a 0212 task executed by vector translation."""
-
-    operation: str
-    x: float
-    y: float
-    yaw: float | None
-    # 离泊报文不给泊位中心时为 True：x、y 无意义，航路适配器受理时换成船的当前位置。
-    at_vessel: bool = False
-
-
 @dataclass(frozen=True)
 class RouteTask:
     """One immutable, ordered route received in a single 0211 packet."""
@@ -54,16 +38,9 @@ class RouteTask:
     fingerprint: str
     wrapped: bool
     task_type: int = 16
-    guard_heading: Optional[float] = None
     warnings: Tuple[str, ...] = ()
     protocol: str = "0211"
     task_finish: int = 1
-    # 只有带泊位中心和泊位艏向的 0212 才有值，此时走决策的靠离泊服务而不是航路服务。
-    berth: Optional[BerthTarget] = None
-
-    @property
-    def guard_on_arrival(self) -> bool:
-        return self.protocol != "0212" and self.task_type == 80
 
     @property
     def identity(self) -> Tuple[Optional[int], int]:
@@ -121,8 +98,8 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
     _require_exact_integer("travelId", travel_id)
     task_type = _required(content, "taskType")
     _require_exact_integer("taskType", task_type)
-    if task_type not in (16, 80):
-        raise ValueError("taskType must be 16 (route) or 80 (route then guard)")
+    if task_type != 16:
+        raise ValueError("taskType must be 16 (route)")
 
     count = _required(content, "count")
     _require_exact_integer("count", count)
@@ -134,21 +111,7 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
     if len(point_objects) != count:
         raise ValueError("count must match the number of points")
 
-    guard_heading = None
-    warnings = []
-    if task_type == 16:
-        _validate_optional_constraints(content)
-    else:
-        heading = content.get('guardingHeading')
-        if heading is not None:
-            heading = _require_finite_number('guardingHeading', heading)
-            if not 0 <= heading <= 360:
-                raise ValueError('guardingHeading must be true-north clockwise degrees in [0, 360]')
-            guard_heading = heading_to_yaw(heading)
-        if content.get('areas') or content.get('areasCount'):
-            warnings.append('未应用区域约束：本版本仅执行航路终点定点值守，areas/areasCount 未适配')
-        if content.get('guardingRadius') is not None:
-            warnings.append('guardingRadius 未适配：不会用作允许漂移半径或定点控制精度')
+    _validate_optional_constraints(content)
 
     # Validate every protocol field before any coordinate conversion. A bad
     # later point rejects the packet without producing a partially usable task.
@@ -213,8 +176,6 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         "taskType": task_type,
         "travelId": travel_id,
     }
-    if task_type == 80:
-        summary['guard_heading_yaw'] = guard_heading
     canonical = json.dumps(
         summary, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
@@ -225,9 +186,6 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         fingerprint=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         wrapped=wrapped,
         task_type=task_type,
-        guard_heading=guard_heading,
-        warnings=tuple(warnings),
-        task_finish=2 if task_type == 80 else 1,
     )
 
 

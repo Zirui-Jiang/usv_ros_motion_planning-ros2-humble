@@ -81,42 +81,16 @@ def test_standalone_perception_starts_only_its_three_business_nodes(monkeypatch)
     assert (mapping["width"], mapping["resolution"], mapping["offset_x"], mapping["offset_y"]) == (
         1473, 1.0, 23.0, -10.0)
     monitor = _parameters(context, nodes[("usv_perception", "perception_monitor")])
-    # Otter 没有靠泊用的代价地图 YAML，只有启动时的航路档，监控节点不会切换分辨率。
-    assert set(monitor) == {"watched_topics", "use_sim_time", "costmap_node", "route_costmap"}
+    assert set(monitor) == {"watched_topics", "use_sim_time"}
     assert list(monitor["watched_topics"]) == ["odom", "costmap_raw", "map"]
-    assert monitor["costmap_node"] == "costmap"
-    assert list(monitor["route_costmap"]) == [0.5, 400.0, 400.0]
 
 
-# 验证：WAM-V 默认带上靠泊档，两个档位分别取自航路和靠泊两份代价地图 YAML 的分辨率与窗口边长；
-# 代价地图节点仍按航路配置启动。
-def test_wamv_monitor_receives_route_and_berth_costmap_profiles(monkeypatch):
+# 验证：WAM-V 按自己的代价地图 YAML 启动（0.5 米格、400 米窗口）。
+def test_wamv_costmap_uses_its_own_yaml(monkeypatch):
     context, actions = _launch_graph(monkeypatch, {"robot_type": "wamv"})
-    nodes = _nodes(context, actions)
-    monitor = _parameters(context, nodes[("usv_perception", "perception_monitor")])
-    assert list(monitor["route_costmap"]) == [0.5, 400.0, 400.0]
-    assert list(monitor["berth_costmap"]) == [0.1, 200.0, 200.0]
-    costmap = _parameters(context, nodes[("usv_perception", "costmap_support_node")])
+    costmap = _parameters(context, _nodes(context, actions)[("usv_perception", "costmap_support_node")])
     assert (costmap["resolution"], costmap["width"], costmap["height"]) == (0.5, 400, 400)
-
-
-# 验证：靠泊档可以换成别的 YAML，只取其中的分辨率和窗口边长；给空串或文件不存在就不带靠泊档。
-def test_berth_costmap_profile_can_be_replaced_or_disabled(monkeypatch, tmp_path):
-    values = yaml.safe_load((PACKAGE / "config/robots/wamv/global_costmap_params_wamv_berth.yaml").read_text())
-    values["costmap"].update(resolution=0.2, width=120, height=120)
-    # 其余键即使不同也不会随切换生效，不影响启动。
-    values["costmap"]["update_frequency"] = 4.0
-    custom = tmp_path / "custom berth.yaml"
-    custom.write_text(yaml.safe_dump(values))
-    context, actions = _launch_graph(monkeypatch, {"robot_type": "wamv", "berth_costmap_config": str(custom)})
-    nodes = _nodes(context, actions)
-    monitor = _parameters(context, nodes[("usv_perception", "perception_monitor")])
-    assert list(monitor["berth_costmap"]) == [0.2, 120.0, 120.0]
-    assert _parameters(context, nodes[("usv_perception", "costmap_support_node")])["update_frequency"] == 2.0
-    for path in ("", str(tmp_path / "missing.yaml")):
-        context, actions = _launch_graph(monkeypatch, {"robot_type": "wamv", "berth_costmap_config": path})
-        monitor = _parameters(context, _nodes(context, actions)[("usv_perception", "perception_monitor")])
-        assert "berth_costmap" not in monitor and list(monitor["route_costmap"]) == [0.5, 400.0, 400.0]
+    assert costmap["robot_base_frame"] == "wamv/base_link"
 
 
 # 验证：PATH 上存在不兼容 Python 时仍使用启动进程的正确解释器。
@@ -236,34 +210,6 @@ def test_ladds_obstacles_requires_the_static_layer_section(monkeypatch, tmp_path
     path.write_text(yaml.safe_dump(values))
     with pytest.raises(ValueError, match="ladds_obstacle_layer"):
         _launch_graph(monkeypatch, {"costmap_config": str(path), "ladds_obstacles": "true"})
-
-
-# 验证：给了已知地图时启动地图节点，chart 层排在清单最前，话题随命名空间改写；默认两者都没有。
-def test_chart_map_starts_the_chart_node_and_prepends_the_chart_layer(monkeypatch, tmp_path):
-    chart = tmp_path / "chart.yaml"
-    chart.write_text("image: chart.pgm\nresolution: 1.0\norigin: [0.0, 0.0, 0.0]\n")
-    context, actions = _launch_graph(monkeypatch, {"chart_map": str(chart), "robot_namespace": "boat_two"})
-    nodes = _nodes(context, actions)
-    costmap = _parameters(context, nodes[("usv_perception", "costmap_support_node")])
-    assert list(costmap["plugins"]) == ["chart_layer", "obstacle_layer", "inflation_layer"]
-    assert costmap["chart_layer.plugin"] == "nav2_costmap_2d::StaticLayer"
-    assert costmap["chart_layer.map_topic"] == "/boat_two/chart/obstacle_grid"
-    assert costmap["chart_layer.map_subscribe_transient_local"] is True
-    chart_node = nodes[("usv_perception", "perception_chart_node")]
-    assert _value(context, chart_node._Node__node_namespace) == "boat_two"
-    assert _parameters(context, chart_node)["map_file"] == str(chart)
-    default_context, default_actions = _launch_graph(monkeypatch)
-    assert ("usv_perception", "perception_chart_node") not in _nodes(default_context, default_actions)
-
-
-# 验证：已知地图文件不存在时启动前报错；与 0141 层同时打开时报错（滚动窗口下两个静态层会互相覆盖）。
-def test_chart_map_must_exist_and_excludes_the_0141_layer(monkeypatch, tmp_path):
-    with pytest.raises(ValueError, match="chart_map"):
-        _launch_graph(monkeypatch, {"chart_map": str(tmp_path / "missing.yaml")})
-    chart = tmp_path / "chart.yaml"
-    chart.write_text("image: chart.pgm\nresolution: 1.0\norigin: [0.0, 0.0, 0.0]\n")
-    with pytest.raises(ValueError, match="ladds_obstacles"):
-        _launch_graph(monkeypatch, {"chart_map": str(chart), "ladds_obstacles": "true"})
 
 
 # 验证：重复 YAML 键和 ROS 参数导出快照被拒绝作为工程配置。

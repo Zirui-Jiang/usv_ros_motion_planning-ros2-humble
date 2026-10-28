@@ -1,10 +1,9 @@
-"""0211 航路适配节点：把完整 points 提交到 NavigateRoute；带泊位位姿的 0212 提交到靠离泊服务 Berth；
+"""0211 航路适配节点：把完整 points 提交到 NavigateRoute；0331 提交到主动刹停；
 0254 完整航路按当前船位回 0255 当前航段。"""
 import json
 import math
 import time
 from collections import deque
-from dataclasses import replace
 
 import rclpy
 from rclpy.clock import Clock, ClockType
@@ -15,10 +14,9 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from usv_navigation_interfaces.msg import RouteWaypoint as RouteWaypointMessage
-from usv_navigation_interfaces.srv import Berth, NavigateRoute, StopNavigation
+from usv_navigation_interfaces.srv import NavigateRoute, StopNavigation
 from common.geodesy import GeoReference
 
-from .berth_task import parse_berth
 from .leg_state import LegBook
 from .route_locate import locate_vessel, make_segment_report, parse_full_route
 from .route_task import parse_route
@@ -27,10 +25,8 @@ from .stop_task import StopExecution, parse_stop
 
 
 NAVIGATION_STATUS_FRESHNESS = 2.5
-# 离泊用到船位时（不带泊位中心或不带 berthHeading），船位须在这么多秒内更新过；不带泊位中心时以船位为泊位，
-# 离泊点离船须在决策平移服务允许的 0.5～30 米内。
+# 0254 定位用的船位须在这么多秒内更新过。
 VESSEL_POSE_FRESHNESS = 2.0
-UNBERTH_TRANSLATION_RANGE = (0.5, 30.0)
 # 0254 到达时没有新鲜船位就先挂起，这么多秒内等到新鲜船位再回 0255，超时放弃并告警。
 FULL_ROUTE_POSE_WAIT = 10.0
 # 船离匹配到的航线边超过这么多米仍回 0255，但告警：多半是船已远离航线，或 0254 不是本船的航线。
@@ -48,7 +44,6 @@ class RouteNode(Node):
                         receive_topic='/ladds/rx', transmit_topic='/ladds/tx',
                         progress_topic='/ladds/progress_tx',
                         stop_receive_topic='/ladds/stop_rx',
-                        berth_receive_topic='/ladds/berth_rx',
                         full_route_receive_topic='/ladds/full_route_rx',
                         segment_topic='/ladds/segment_tx',
                         status_topic='/ladds/task_status', service_timeout=5.0,
@@ -62,8 +57,6 @@ class RouteNode(Node):
         namespace = values['navigation_namespace'].rstrip('/')
         self.client = self.create_client(
             NavigateRoute, namespace + '/navigation/navigate_route')
-        # 带泊位中心和泊位艏向的 0212 走矢量平移靠离泊服务；应答字段与 NavigateRoute 相同。
-        self.berth_client = self.create_client(Berth, namespace + '/navigation/berth')
         self.cancel_client = self.create_client(Trigger, namespace + '/cancel_navigation')
         self.stop_client = self.create_client(StopNavigation, namespace + '/navigation/stop')
         self.tx = self.create_publisher(String, values['transmit_topic'], 10)
@@ -72,14 +65,12 @@ class RouteNode(Node):
         self.status_pub = self.create_publisher(String, values['status_topic'], 10)
         self.create_subscription(String, values['receive_topic'], self._receive, 10)
         self.create_subscription(String, values['stop_receive_topic'], self._receive_stop, 10)
-        self.create_subscription(String, values['berth_receive_topic'], self._receive_berth, 10)
         self.create_subscription(String, values['full_route_receive_topic'],
                                  self._receive_full_route, 10)
         # 还没回 0255 的 0254：(航路, 收到时刻)；新的 0254 替换旧的。
         self.pending_full_route = None
         self.create_subscription(String, namespace + '/navigation_status', self._navigation, 10)
-        # 导航用的船位和艏向 (x, y, yaw)（LaDDS 联调时由 0411 解出）；用于离泊（不带泊位中心时以船位为泊位，
-        # 不带 berthHeading 时离泊后的艏向取当前艏向，到点不转）和 0254 定位所在航段。
+        # 导航用的船位和艏向 (x, y, yaw)（LaDDS 联调时由 0411 解出），0254 定位所在航段时用。
         self.vessel_pose = None
         self.vessel_pose_at = float('-inf')
         # 船的前进速度（米/秒），0254 定位时判断艏向能否代表航迹方向。
@@ -122,10 +113,9 @@ class RouteNode(Node):
             f'0211 route adapter: ENU origin {self.origin.latitude}, '
             f'{self.origin.longitude}; frame={self.frame}; speed unit=knots; '
             f'waypoint radius={self.waypoint_radius} m; '
-            'configure DDS receive=0211+0331+0212+0254 and send=0052+0053+0255; '
-            '0212 with berthCenterLat/Lon and berthHeading runs as vector berthing; '
+            'configure DDS receive=0211+0331+0254 and send=0052+0053+0255; '
             '0254 is answered once with 0255 from the current pose and starts no navigation; '
-            'each received 0211 or 0212 starts a new execution, so send once per execution')
+            'each received 0211 starts a new execution, so send once per execution')
 
     def _notice(self, state, reason='', record=None):
         data = dict(state=state, reason=reason)
@@ -157,8 +147,6 @@ class RouteNode(Node):
             data.update(taskType=getattr(record.leg, 'task_type', 16),
                         protocol=getattr(record.leg, 'protocol', '0211'),
                         task_finish=getattr(record.leg, 'task_finish', 1),
-                        guard_on_arrival=getattr(record.leg, 'guard_on_arrival', False),
-                        guard_heading_yaw=getattr(record.leg, 'guard_heading', None),
                         warnings=list(getattr(record.leg, 'warnings', ())))
         elif self.stop_record is not None:
             data.update(protocol='0331', request_id=self.stop_record.request_id,
@@ -184,7 +172,7 @@ class RouteNode(Node):
         """Send 0053 when this 0211 execution's confirmed waypoint index advances.
 
         Decision's ``waypoint_index`` already counts mandatory points reached by
-        actual odometry and becomes ``count`` at final arrival or guard takeover.
+        actual odometry and becomes ``count`` at final arrival.
         """
         if getattr(record.leg, 'protocol', '0211') != '0211':
             return
@@ -214,16 +202,6 @@ class RouteNode(Node):
             self._warning(str(error))
             return
         self._queue_route(leg)
-
-    def _receive_berth(self, message):
-        """0212 靠离泊：与 0211 进同一条执行队列、互相替换；提交到哪个服务由 _client_for 决定。"""
-        try:
-            leg = parse_berth(message.data, self.origin)
-        except (ValueError, TypeError) as error:
-            self._notice('INVALID_TASK', str(error))
-            self._warning(str(error))
-            return
-        self._queue_route(self._resolve_unberth(leg))
 
     def _odometry(self, message):
         pose = message.pose.pose
@@ -273,30 +251,8 @@ class RouteNode(Node):
         if location.distance > FULL_ROUTE_OFF_ROUTE_WARNING:
             self._warning(f'{reason}，超过 {FULL_ROUTE_OFF_ROUTE_WARNING:g} 米，0255 可能不可靠')
 
-    # 离泊：决策保持船的当前艏向平移到离泊点，再原地转到服务请求里的泊位艏向（在泊位里先转艏可能碰码头）。
-    # 报文给了 berthHeading 就用它作离泊后的艏向；不给时填船的当前艏向，到点不转。不带泊位中心时以当前船位为泊位，
-    # 离泊点须在平移距离内。需要船位却没有新鲜船位、或离泊点不在平移距离内时退回单点航路，开到离泊点，并给出告警。
-    def _resolve_unberth(self, leg):
-        berth = getattr(leg, 'berth', None)
-        if berth is None or berth.operation != 'UNBERTH' or not (berth.at_vessel or berth.yaw is None):
-            return leg
-        pose = self.vessel_pose
-        if pose is None or time.monotonic() - self.vessel_pose_at > VESSEL_POSE_FRESHNESS:
-            reason = '没有新鲜的船位'
-        else:
-            x, y = (pose[0], pose[1]) if berth.at_vessel else (berth.x, berth.y)
-            point = leg.points[0]
-            distance = math.hypot(point.x - x, point.y - y)
-            low, high = UNBERTH_TRANSLATION_RANGE
-            # 给了泊位中心时距离由决策的靠离泊服务校验，这里只检查以船位为泊位的情况。
-            if not berth.at_vessel or low <= distance <= high:
-                yaw = pose[2] if berth.yaw is None else berth.yaw
-                return replace(leg, berth=replace(berth, x=x, y=y, yaw=yaw, at_vessel=False))
-            reason = f'离泊点离船 {distance:.1f} 米，不在平移的 {low:g}～{high:g} 米内'
-        return replace(leg, berth=None, warnings=leg.warnings + (f'离泊不平移：{reason}，按单点航路开到离泊点',))
-
     def _queue_route(self, leg):
-        """把 0211/0212 任务排进同一条执行队列，后到的合法包替换未完成的执行。"""
+        """把 0211 任务排进执行队列，后到的合法包替换未完成的执行。"""
         protocol = getattr(leg, 'protocol', '0211')
         # Each legal packet is a new execution. Even identical content is an
         # explicit restart, while service retries retain their request_id.
@@ -462,7 +418,7 @@ class RouteNode(Node):
         if self.cancel_required:
             self._cancel_previous(session)
             return
-        if not self._client_for(waiting.leg).service_is_ready():
+        if not self.client.service_is_ready():
             self._notice('WAITING_NAVIGATION', 'Navigation service unavailable', waiting)
             return
         self.stop_record = None
@@ -543,41 +499,16 @@ class RouteNode(Node):
         self.navigation_status = dict(self.navigation_status, goal=None)
         self._advance()
 
-    # 带泊位位姿的 0212 用靠离泊服务，其余用航路服务。
-    def _client_for(self, leg):
-        return self.berth_client if getattr(leg, 'berth', None) is not None else self.client
-
-    # 靠离泊请求：泊位位姿取自 berthCenter/berthHeading，泊前点（离泊点）和航渡航速取自 outBerth 这个航路点。
-    def _berth_request(self, record):
-        leg = record.leg
-        request = Berth.Request()
-        request.request_id = record.request_id
-        request.header.frame_id = self.frame
-        request.header.stamp = self.get_clock().now().to_msg()
-        berthing = leg.berth.operation == 'BERTH'
-        request.operation = Berth.Request.BERTH if berthing else Berth.Request.UNBERTH
-        request.berth.x, request.berth.y, request.berth.theta = leg.berth.x, leg.berth.y, leg.berth.yaw
-        request.approach.x, request.approach.y = leg.points[0].x, leg.points[0].y
-        request.desired_speed_mps = leg.points[0].speed_mps if berthing else 0.0
-        return request
-
     def _submit(self, record):
         try:
             generation = self.book.begin_submission(record.request_id)
         except ValueError:
-            return
-        if getattr(record.leg, 'berth', None) is not None:
-            self._call(self.berth_client, self._berth_request(record), record, generation)
             return
         request = NavigateRoute.Request()
         request.request_id = record.request_id
         request.header.frame_id = self.frame
         request.header.stamp = self.get_clock().now().to_msg()
         request.waypoint_radius = self.waypoint_radius
-        request.guard_on_arrival = getattr(record.leg, 'guard_on_arrival', False)
-        guard_heading = getattr(record.leg, 'guard_heading', None)
-        request.guard_heading_enabled = guard_heading is not None
-        request.guard_heading = 0.0 if guard_heading is None else guard_heading
         for point in record.leg.points:
             waypoint = RouteWaypointMessage()
             waypoint.pose.x = point.x
@@ -672,7 +603,7 @@ class RouteNode(Node):
         if (record is not None and record.state == 'RETRY_PENDING'
                 and record.planner_session == session
                 and self.navigation_status_serial > self.retry_after_status_serial
-                and self._client_for(record.leg).service_is_ready()
+                and self.client.service_is_ready()
                 and not (self.waiting_record is not None and record.task_id >= 0)):
             self._submit(record)
         self._advance()
@@ -705,7 +636,6 @@ class RouteNode(Node):
 
     def _report_arrival(self, record):
         # 0052 业务对象在这里仍是裸 JSON。发到 LaDDS 前由 usv_ladds_tx 套 head/content。
-        # A guard route reports arrival but keeps holding.
         # 0053 的终点进度先于 0052 发出，使 taskIndex 在完成回报前已等于 count。
         self._report_progress(record)
         self.tx.publish(String(data=json.dumps(make_completion(record.leg), ensure_ascii=False)))
