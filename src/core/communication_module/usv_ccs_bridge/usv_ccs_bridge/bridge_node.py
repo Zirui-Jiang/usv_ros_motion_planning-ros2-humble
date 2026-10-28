@@ -135,10 +135,13 @@ PARAMETERS = {
     "avoidance_arrive_distance": 60.0,
     # 终端里每隔这么多秒打印一行中文状态摘要（与 ccs/status 话题同一份内容）；0 为不打印。
     "console_status_period": 5.0,
-    # 舵令和车钟由谁算：ccs 为交付的救援艇控制器（纵向 PI + 改进 ADRC + 喷水推进分配，见 jet_control.py）；
+    # 舵令和车钟由谁算：ccs 为交付的救援艇控制器（纵向 PI + 改进 ADRC + 推力分配，见 jet_control.py）；
     # ladrc 为同样的纵向 PI 和推力分配、艏向环换成带 ESO 的模型辅助线性 ADRC（见 ladrc.py）；
-    # simple 为早先的简化舵令车钟（艏向误差比例舵令 + 速度表前馈车钟，见 helm.py），留作对照。
+    # simple 为早先的简化舵令车钟（艏向误差比例舵令 + 速度表前馈车钟，两台同令，见 helm.py），留作对照。
     "controller": "ccs",
+    # ccs、ladrc 的推力分配：differential 为交付的 ThrustAllocator 模式 0（左右动力差转艏，方位角恒发 0）；
+    # nozzle 为两台同动力、两个喷口同角度偏转转艏（之前的做法）。
+    "jet_allocation": "differential",
     # 各控制器共用：舵令（$OSJET 方位角，度；协议允许到 45，控制器按 35 调过）和车钟（$OSJET 动力，%）上限；
     # 平台没给速度表时 100% 对应的航速（节）。
     "rudder_limit": 35,
@@ -150,7 +153,7 @@ PARAMETERS = {
     "jet_nozzle_lever": 5.5,
     "jet_min_effective_speed": 2.0,
     "jet_reference_speed_knots": 16.0,
-    # 舵效推力的取法：thrust（喷水推进，默认）或 speed（舵效只随航速，平台实测转角偏大时改用），见 jet_control.py。
+    # nozzle 分配的舵效推力取法：thrust（喷水推进，默认）或 speed（舵效只随航速，平台实测转角偏大时改用），见 jet_control.py。
     "jet_steering_basis": "thrust",
     "pi_k_p_speed": 2000.0,
     "pi_k_i_speed": 150.0,
@@ -307,7 +310,16 @@ class CcsBridgeNode(Node):
                     f"$OSJET {task}")
         log = f"回执逐条记入 {self.replies.path}" if self.replies.path else "回执日志文件没打开，只在终端提示"
         self.get_logger().info(f"CCS 适配节点：平台 {self.p['host']}:{self.p['port']}，状态来源 {self.source}：{state}；"
-                               f"{flow}；控制器 {self.p['controller']}；{log}")
+                               f"{flow}；控制器 {self._controller_text()}；{log}")
+
+    # 终端提示用的控制器说明：ccs、ladrc 带上推力分配方式（simple 总是两台同令、喷口转向）。
+    def _controller_text(self):
+        name = self.p["controller"]
+        if name == "simple":
+            return name
+        allocation = self.p["jet_allocation"]
+        how = "左右动力差转艏、方位角 0" if allocation == "differential" else "两台同动力、喷口同角度偏转"
+        return f"{name}，推力分配 {allocation}（{how}）"
 
     # 回执日志文件：放在 reply_log_dir（空为 ROS 日志目录），打不开时只计数、不写文件。
     def _open_reply_log(self):
@@ -579,7 +591,7 @@ class CcsBridgeNode(Node):
     def _start_scenario(self, scene, why):
         self._reset_control()
         wait = "；收到航线任务（0211）后才发舵令和车钟" if self.p["wait_for_task"] else ""
-        self.get_logger().info(f"场景 {scene} 开始（{why}），控制器 {self.p['controller']}{wait}")
+        self.get_logger().info(f"场景 {scene} 开始（{why}），控制器 {self._controller_text()}{wait}")
 
     # 场景标为进行中，重建车钟和救援艇控制器（有平台速度表用速度表，没有时按 fallback_max_knots 线性兜底；
     # 不握手时总是没有），清掉避让上报状态。
@@ -617,7 +629,7 @@ class CcsBridgeNode(Node):
                                 rudder_limit=int(p["rudder_limit"]), telegraph_limit=int(p["telegraph_limit"]),
                                 min_effective_speed=p["jet_min_effective_speed"],
                                 reference_speed=p["jet_reference_speed_knots"] * KNOT,
-                                steering_basis=p["jet_steering_basis"], pi=pi, adrc=adrc,
+                                allocation=p["jet_allocation"], steering_basis=p["jet_steering_basis"], pi=pi, adrc=adrc,
                                 heading_controller="ladrc" if p["controller"] == "ladrc" else "delivered",
                                 ladrc=ladrc)
 
@@ -752,7 +764,8 @@ class CcsBridgeNode(Node):
         self.last_steer_wall = now
         self._steer(*self.odom_state, dt)
 
-    # 按参考轨迹求期望艏向和航速，发一条 $OSJET：两台喷泵同动力（车钟）、同方位角（舵令），翻斗置 0；heading 为真北顺时针度。
+    # 按参考轨迹求期望艏向和航速，发一条 $OSJET：两台喷泵的动力和方位角由控制器给出（差速分配时动力不同、方位角为 0；
+    # nozzle 分配和 simple 时两台同令），翻斗置 0；heading 为真北顺时针度。
     def _steer(self, x, y, heading, knots_now, dt):
         s = self.scenario
         speed = knots_now * KNOT
@@ -778,14 +791,16 @@ class CcsBridgeNode(Node):
             fallback = self.p["default_speed_knots"]
         knots = desired_knots(guidance, fallback)
         if self.jet is not None:
-            rudder, telegraph = self.jet.update(s.hold_heading, heading, knots * KNOT, speed, dt)
+            orders = self.jet.update(s.hold_heading, heading, knots * KNOT, speed, dt)
         else:
             rudder = rudder_order(s.hold_heading, heading, speed, self.helm)
             telegraph = self.telegraph.update(knots, knots_now, dt)
-        self._send(protocol.encode_jet(telegraph, rudder, telegraph, rudder))
+            orders = (telegraph, rudder, telegraph, rudder)
+        self._send(protocol.encode_jet(*orders))
         task = "tracking" if guidance is not None else ("stopped" if s.guided else "holding")
-        self.orders = dict(controller=self.p["controller"], task=task, rudder=rudder, telegraph=telegraph,
-                           heading=round(s.hold_heading, 1), knots=round(knots, 1), guided=guidance is not None,
+        self.orders = dict(controller=self.p["controller"], task=task, power=[orders[0], orders[2]],
+                           azimuth=[orders[1], orders[3]], heading=round(s.hold_heading, 1), knots=round(knots, 1),
+                           guided=guidance is not None,
                            **(self.jet.last if self.jet is not None else {}))
         self._task_changed(task)
 
@@ -801,7 +816,7 @@ class CcsBridgeNode(Node):
         elif task == "tracking":
             text = f"收到航线任务，开始跟踪：期望艏向 {o['heading']:.1f}°，航速 {o['knots']:.1f} 节"
         elif task == "stopped":
-            text = f"参考轨迹结束（到达终点、任务取消或无路可走），停船：车钟 0，保持艏向 {o['heading']:.1f}°"
+            text = f"参考轨迹结束（到达终点、任务取消或无路可走），停船：纵向推力 0，保持艏向 {o['heading']:.1f}°"
         else:
             text = f"还没有航线任务，按 {o['knots']:.1f} 节保持艏向 {o['heading']:.1f}°（wait_for_task 为 false）"
         self.get_logger().info(text)

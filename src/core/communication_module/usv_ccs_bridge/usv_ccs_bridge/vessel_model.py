@@ -21,6 +21,14 @@ with a short lag, its thrust is taken as the drag it sustains at its table speed
 thrust needed at the current speed. At a steady speed both modes agree; with the
 telegraph at zero a jet keeps only ``jet_residual`` of its steering, and with a
 high telegraph at low speed it steers harder.
+
+``step_jets`` takes the two jets' orders separately (``step`` gives both the
+same). The nozzles act as one rudder at the mean azimuth, and the speed follows
+the mean jet thrust (astern from the table's astern entries). A power
+difference turns the boat as well: half of ``jet_spacing`` times the thrust
+difference is a yaw moment, entered as the deflection that would make the same
+moment at ``nozzle_lever`` with the thrust needed for the current speed; below
+``min_steer_speed`` it acts as at that speed, so the boat still pivots.
 """
 from dataclasses import dataclass
 import math
@@ -48,7 +56,7 @@ def table_speed_knots(entries, percent):
 # 转向方式、喷泵停车时剩下的舵效比例、喷泵推力跟随车钟的时间常数（秒）、算舵效比例时的最低航速（米/秒）；
 # 恒定转艏扰动，折算成等效舵角（度，右正，模拟偏流、偏风等：直航要压这么多反舵）；
 # 转艏时间常数随航速的变化：speed 为转动惯量不变、转艏阻尼与航速成正比（时间常数与航速成反比，在 time_constant_speed
-# 下等于 yaw_time_constant），constant 为各航速同一个时间常数。
+# 下等于 yaw_time_constant），constant 为各航速同一个时间常数；两台喷泵的横向间距和喷口到重心的距离（米，推力差折算舵角用）。
 @dataclass(frozen=True)
 class VesselParams:
     rudder_gain_per_speed: float = 0.0275
@@ -63,6 +71,8 @@ class VesselParams:
     rudder_bias: float = 0.0
     yaw_scaling: str = "speed"
     time_constant_speed: float = 16.0 * KNOT
+    jet_spacing: float = 1.6
+    nozzle_lever: float = 5.5
 
     def __post_init__(self):
         if self.steering not in STEERING_MODES:
@@ -71,7 +81,7 @@ class VesselParams:
             raise ValueError(f"yaw_scaling must be one of {YAW_SCALINGS}")
 
 
-# 本船状态与积分；step 按舵令和车钟令推进 dt 秒（内部 0.1 秒子步）。
+# 本船状态与积分；step 按舵令和车钟令、step_jets 按两台喷泵各自的动力和方位角推进 dt 秒（内部 0.1 秒子步）。
 class NomotoVessel:
     """First-order Nomoto yaw plus first-order speed response."""
 
@@ -81,8 +91,9 @@ class NomotoVessel:
         self.rudder = 0.0
         self.speed_table = tuple(speed_table)
         self.params = params
-        # 喷泵当前的车钟（滞后于车钟令）；从与初始航速匹配的稳态开始。
+        # 两台喷泵当前的车钟（滞后于车钟令）及其平均；从与初始航速匹配的稳态开始。
         self.jet = self._percent_for_speed(self.speed / KNOT)
+        self.jets = (self.jet, self.jet)
 
     def _percent_for_speed(self, knots):
         ahead = sorted((float(p), float(k)) for p, k in self.speed_table if p > 0 and k > 0)
@@ -93,13 +104,25 @@ class NomotoVessel:
             previous = (p, k)
         return ahead[-1][0] if ahead else 0.0
 
-    # 舵效比例：rudder 恒为 1；jet 为喷泵推力与当前航速所需推力之比，不低于 jet_residual。
+    # 一台喷泵在该车钟下的稳态推力，以阻力系数为单位：表上航速平方的一半（两台合计即航速平方），倒车为负。
+    def _jet_thrust(self, percent):
+        speed = table_speed_knots(self.speed_table, percent) * KNOT
+        return 0.5 * math.copysign(speed * speed, speed)
+
+    # 舵效比例：rudder 恒为 1；jet 为两台喷泵合计推力与当前航速所需推力之比，不低于 jet_residual。
     def steering_factor(self):
         p = self.params
         if p.steering == "rudder":
             return 1.0
-        jet_speed = max(table_speed_knots(self.speed_table, self.jet), 0.0) * KNOT
-        return max((jet_speed / max(abs(self.speed), p.min_steer_speed)) ** 2, p.jet_residual)
+        thrust = sum(self._jet_thrust(jet) for jet in self.jets)
+        return max(thrust / max(abs(self.speed), p.min_steer_speed) ** 2, p.jet_residual)
+
+    # 推力差折成的等效舵角（度，右正）：左侧推力大于右侧时向右转。
+    def differential_rudder(self):
+        p = self.params
+        left, right = (self._jet_thrust(jet) for jet in self.jets)
+        needed = max(abs(self.speed), p.min_steer_speed) ** 2
+        return math.degrees(0.5 * p.jet_spacing * (left - right) / (p.nozzle_lever * needed))
 
     # 当前航速下的转艏时间常数（秒）。
     def yaw_time_constant(self):
@@ -109,17 +132,26 @@ class NomotoVessel:
         return p.yaw_time_constant * p.time_constant_speed / max(abs(self.speed), p.min_steer_speed)
 
     def step(self, dt, rudder_order, telegraph_percent, substep=0.1):
+        self.step_jets(dt, telegraph_percent, rudder_order, telegraph_percent, rudder_order, substep)
+
+    # 两台喷泵各自的动力（%）和方位角（度，右正）：喷口按两侧方位角平均转向，航速跟两台合计推力，推力差另产生转艏。
+    def step_jets(self, dt, left_power, left_azimuth, right_power, right_azimuth, substep=0.1):
         p = self.params
-        target_speed = table_speed_knots(self.speed_table, telegraph_percent) * KNOT
+        rudder_order = 0.5 * (left_azimuth + right_azimuth)
+        powers = (float(left_power), float(right_power))
+        thrust = sum(self._jet_thrust(power) for power in powers)
+        target_speed = math.copysign(math.sqrt(abs(thrust)), thrust)
         remaining = float(dt)
         while remaining > 1e-9:
             h = min(substep, remaining)
             remaining -= h
             change = max(-p.rudder_rate * h, min(p.rudder_rate * h, rudder_order - self.rudder))
             self.rudder += change
-            self.jet += (telegraph_percent - self.jet) * h / p.jet_time_constant
-            gain = p.rudder_gain_per_speed * abs(self.speed) * self.steering_factor()
-            steady = p.max_rot * math.tanh(gain * (self.rudder + p.rudder_bias) / p.max_rot)
+            self.jets = tuple(jet + (power - jet) * h / p.jet_time_constant for jet, power in zip(self.jets, powers))
+            self.jet = 0.5 * sum(self.jets)
+            nozzle = abs(self.speed) * self.steering_factor() * (self.rudder + p.rudder_bias)
+            differential = max(abs(self.speed), p.min_steer_speed) * self.differential_rudder()
+            steady = p.max_rot * math.tanh(p.rudder_gain_per_speed * (nozzle + differential) / p.max_rot)
             self.rot += (steady - self.rot) * min(h / self.yaw_time_constant(), 1.0)
             self.heading = (self.heading + self.rot * h) % 360.0
             self.speed += (target_speed - self.speed) * h / p.speed_time_constant

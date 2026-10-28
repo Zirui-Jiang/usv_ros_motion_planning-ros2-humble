@@ -39,9 +39,12 @@
     avoidance_arrive_distance: 60.0
     # 终端里每隔这么多秒打印一行中文状态摘要（平台、场景、本船、任务、舵令车钟、避碰）；0 为不打印。
     console_status_period: 5.0
-    # 舵令车钟由谁算：ccs 为交付的救援艇控制器（纵向 PI + 改进 ADRC + 喷水推进分配）；ladrc 为艏向环换成带 ESO 的线性 ADRC；
-    # simple 为早先的简化版，留作对照。
+    # 舵令车钟由谁算：ccs 为交付的救援艇控制器（纵向 PI + 改进 ADRC + 推力分配）；ladrc 为艏向环换成带 ESO 的线性 ADRC；
+    # simple 为早先的简化版（两台同令、喷口转向），留作对照。
     controller: "ccs"
+    # ccs、ladrc 的推力分配：differential 为交付的 ThrustAllocator 模式 0（左右动力差转艏，方位角恒发 0，急转时一台可能倒车）；
+    # nozzle 为两台同动力、两个喷口同角度偏转（之前的做法）。
+    jet_allocation: "differential"
     # 舵令即 $OSJET 方位角（度，协议允许到 45，控制器增益按 35 调过）；车钟即 $OSJET 动力（%）。
     rudder_limit: 35
     telegraph_limit: 100
@@ -51,6 +54,7 @@
     jet_nozzle_lever: 5.5
     jet_min_effective_speed: 2.0
     jet_reference_speed_knots: 16.0
+    # 只用于 nozzle 分配。
     jet_steering_basis: "thrust"
     pi_k_p_speed: 2000.0
     pi_k_i_speed: 150.0

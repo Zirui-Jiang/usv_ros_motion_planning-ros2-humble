@@ -34,6 +34,17 @@ def rudder_text(degrees):
     return f"{'右' if degrees > 0 else '左'} {abs(degrees):.1f}°"
 
 
+# $OSJET 指令：两台相同时只写一份（"动力 57%，方位角 右 3.0°"），不同时分左右舷（"动力 左舷 62%、右舷 51%，方位角 0°"）。
+def command_text(orders):
+    """``orders['power']`` and ``orders['azimuth']`` ([left, right]) as Chinese text."""
+    left, right = (int(value) for value in orders.get("power") or (0, 0))
+    port, starboard = (round(float(value), 1) for value in orders.get("azimuth") or (0.0, 0.0))
+    power = f"{left}%" if left == right else f"左舷 {left}%、右舷 {right}%"
+    azimuth = (rudder_text(port) if port == starboard
+               else f"左舷 {rudder_text(port)}、右舷 {rudder_text(starboard)}")
+    return f"动力 {power}，方位角 {azimuth}"
+
+
 # $COLTYP 的条目：(编号, 类型) → "1 号交叉"。
 def encounter_text(items):
     """``[(number, kind), ...]`` as Chinese text."""
@@ -187,7 +198,7 @@ def _task(status):
     task = orders.get("task")
     if task == "waiting":
         return "任务：等待航线任务（前端下发 0211），不发舵令车钟"
-    command = f"动力 {int(orders.get('telegraph', 0))}%，方位角 {rudder_text(orders.get('rudder', 0))}"
+    command = command_text(orders)
     if task == "tracking":
         return (f"任务：跟踪航线，期望艏向 {orders.get('heading', 0.0):.1f}° 航速 {orders.get('knots', 0.0):.1f} 节"
                 f" | 指令：{command}")

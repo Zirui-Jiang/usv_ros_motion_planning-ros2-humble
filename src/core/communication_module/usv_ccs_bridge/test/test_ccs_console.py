@@ -1,7 +1,7 @@
 # 验证适配节点终端里的中文提示：舵令方向、会遇类型、避让上报说明、机动描述和一行状态摘要。
 """Chinese console text of the CCS adapter."""
-from usv_ccs_bridge.console import (encounter_detail_text, encounter_short_text, encounter_text, maneuver_text,
-                                    report_text, review_failure_text, rudder_text, status_line)
+from usv_ccs_bridge.console import (command_text, encounter_detail_text, encounter_short_text, encounter_text,
+                                    maneuver_text, report_text, review_failure_text, rudder_text, status_line)
 
 # 2026-10-26 联调时决策日志里的会遇记录。
 STAND_ON = dict(id="b1", situation="CROSSING_STAND_ON", role="STAND_ON", since=1793000604.6, bearing_deg=111.9,
@@ -14,6 +14,15 @@ def test_rudder_sides():
     assert rudder_text(-12.4) == "左 12.4°"
     assert rudder_text(0) == "0°"
     assert rudder_text(-0.04) == "0°"
+
+
+# $OSJET 指令：两台同令只写一份；差速分配时动力分左右舷写，方位角为 0。
+def test_command_text():
+    assert command_text(dict(power=[62, 62], azimuth=[3.0, 3.0])) == "动力 62%，方位角 右 3.0°"
+    assert command_text(dict(power=[62, 51], azimuth=[0.0, 0.0])) == "动力 左舷 62%、右舷 51%，方位角 0°"
+    assert command_text(dict(power=[10, -12], azimuth=[-2.0, 1.5])) == \
+        "动力 左舷 10%、右舷 -12%，方位角 左舷 左 2.0°、右舷 右 1.5°"
+    assert command_text(dict()) == "动力 0%，方位角 0°"
 
 
 # 会遇类型用平台编号译成中文，未知类型原样保留。
@@ -48,7 +57,7 @@ def test_maneuver_descriptions():
 def _status(**changes):
     status = dict(connected=True, platform="127.0.0.1:13145", ready_pending=False, state_source="dds", scene=1,
                   started=True, ended=False, own=dict(x=0.0, y=0.0, heading=87.0, knots=15.9), odom_age=0.4,
-                  orders=dict(task="tracking", rudder=3, telegraph=62, heading=90.0, knots=16.0),
+                  orders=dict(task="tracking", power=[62, 62], azimuth=[3.0, 3.0], heading=90.0, knots=16.0),
                   avoidance=dict(phase="NN"), reply_errors=0, last_error="", odom_timeout=3.0,
                   require_scenario_start=True)
     status.update(changes)

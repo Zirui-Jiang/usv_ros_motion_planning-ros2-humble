@@ -10,8 +10,8 @@ with the first ``$OSJET``. With ``handshake`` it plays the whole 109 flow:
 waits for ``$READY``, sends scenario, own-ship, control, speed-table, route
 and target messages, ``@WTREQ,COLTYP`` (waiting for ``$COLTYP``), ``@BGNSC``,
 one DATA100/DATA101/DATA200 batch per simulated second and ``@ENDSC``. The own
-ship is the simplified NomotoVessel driven by ``$OSJET`` (power as the
-telegraph, nozzle azimuth as the rudder, both averaged over the two jets);
+ship is the simplified NomotoVessel driven by ``$OSJET`` (each jet's power,
+the mean nozzle azimuth as the rudder, a power difference turning the boat);
 targets keep course and speed. Message order and replies follow the 109
 document; the real platform may differ in details the document leaves open.
 
@@ -166,8 +166,8 @@ class FakeCcsServer:
         self.geo = GeoReference(origin[0], origin[1], 0.0)
         self.coltyp_timeout = coltyp_timeout
         self.speed_table = tuple(speed_table)
-        self.rudder_order = 0
-        self.telegraph = 0
+        # 最近一条 $OSJET：(左动力, 左方位角, 右动力, 右方位角)。
+        self.jet_orders = (0, 0.0, 0, 0.0)
         self.received = []
         # 收到的 $OSBHV、$OSCA（场景秒, 报文）与本场景各目标的最近距离（米）及其时刻（秒）。
         self.reports = []
@@ -254,13 +254,13 @@ class FakeCcsServer:
             self.ready.set()
             return
         if kind == "OSJET":
-            # 左动力、左方位角、左翻斗（-1、0、1）、右动力、右方位角、右翻斗；船模只有一套推进，取两侧平均，翻斗不模拟。
+            # 左动力、左方位角、左翻斗（-1、0、1）、右动力、右方位角、右翻斗；船模两台喷泵各按自己的动力出力（推力差转艏），
+            # 喷口只有一套、取两侧方位角平均，翻斗不模拟。
             ok = (len(fields) == 6 and all(_bounded(fields[i], POWER_LIMIT) for i in (0, 3))
                   and all(_angle(fields[i], AZIMUTH_LIMIT) for i in (1, 4))
                   and all(_bounded(fields[i], 1) for i in (2, 5)))
             if ok:
-                self.telegraph = (int(fields[0]) + int(fields[3])) / 2.0
-                self.rudder_order = (float(fields[1]) + float(fields[4])) / 2.0
+                self.jet_orders = (int(fields[0]), float(fields[1]), int(fields[3]), float(fields[4]))
                 self.controlled.set()
         elif kind == "COLTYP":
             ok = len(fields) >= 1 and fields[0].isdigit() and len(fields) == 1 + 2 * int(fields[0])
@@ -338,8 +338,8 @@ class FakeCcsServer:
             self._send(f"@BGNSC,{s.scene}")
             self._push("0211", route_payload(s.scene, route, s.speed_knots))
             # 场景开始时车钟按初始航速摆好，与平台给出的初始对地航速一致。
-            self.telegraph = _percent_for(self.speed_table, s.speed_knots)
-            self.rudder_order = 0.0
+            percent = _percent_for(self.speed_table, s.speed_knots)
+            self.jet_orders = (percent, 0.0, percent, 0.0)
         else:
             # 握手由其他系统负责：不给用户程序发场景报文；航线（0211）直接下发，本船和目标停在初始状态，
             # 等第一条 $OSJET（导航栈有了航线任务）再开始计时，车钟、方位角就用它。
@@ -359,17 +359,19 @@ class FakeCcsServer:
                 self._summary(s)
                 return
             time.sleep(1.0 / self.speedup)
-            vessel.step(1.0, self.rudder_order, self.telegraph)
+            vessel.step_jets(1.0, *self.jet_orders)
             stamp = second * 1000
             lat, lon = self._geo(vessel.x, vessel.y)
             rot = vessel.rot * 60.0
-            rudder, order, telegraph = vessel.rudder, round(self.rudder_order, 1), int(round(self.telegraph))
+            left_power, left_order, right_power, right_order = self.jet_orders
+            left, right = int(round(left_power)), int(round(right_power))
+            rudder, order, telegraph = vessel.rudder, round(0.5 * (left_order + right_order), 1), (left + right) / 2
             # 动态数据只在握手时发给用户程序（不握手时归其他系统）。
             if self.handshake:
                 self._send(f"@DATA100,{stamp},{lat},{lon},{vessel.heading:.1f},{vessel.heading:.1f},"
                            f"{vessel.speed / KNOT:.1f},{rot:.2f}")
-                self._send(f"@DATA101,{stamp},FU,0.0,{order:.1f},{rudder:.1f},{order:.1f},{rudder:.1f},{telegraph},"
-                           f"{telegraph * 23.0:.1f},1.00,{telegraph},{telegraph * 23.0:.1f},1.00,0,0")
+                self._send(f"@DATA101,{stamp},FU,0.0,{left_order:.1f},{rudder:.1f},{right_order:.1f},{rudder:.1f},"
+                           f"{left},{left * 23.0:.1f},1.00,{right},{right * 23.0:.1f},1.00,0,0")
             own_velocity = _velocity(vessel.heading, vessel.speed)
             for target in s.targets:
                 position = targets[target.number]
@@ -388,8 +390,8 @@ class FakeCcsServer:
             self._push_state(vessel, [(t, targets[t.number]) for t in s.targets])
             if writer is not None:
                 writer.writerow([s.scene, second, f"{vessel.x:.2f}", f"{vessel.y:.2f}", f"{vessel.heading:.2f}",
-                                 f"{vessel.speed / KNOT:.2f}", f"{order:.1f}", f"{rudder:.2f}", telegraph,
-                                 f"{vessel.rot:.3f}"])
+                                 f"{vessel.speed / KNOT:.2f}", f"{order:.1f}", f"{rudder:.2f}", f"{telegraph:g}",
+                                 f"{vessel.rot:.3f}", left, right])
         if self.handshake:
             self._send(f"@ENDSC,{s.scene}")
         self._summary(s)
@@ -418,7 +420,7 @@ class FakeCcsServer:
             writer = csv.writer(log) if log else None
             if writer is not None:
                 writer.writerow(["scene", "second", "x", "y", "heading", "speed_knots", "rudder_order", "rudder",
-                                 "telegraph", "rot_deg_s"])
+                                 "telegraph", "rot_deg_s", "left_power", "right_power"])
             if self.handshake and not self.ready.wait(ready_timeout):
                 return
             for scenario in self.scenarios:

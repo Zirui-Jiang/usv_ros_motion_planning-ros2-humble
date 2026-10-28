@@ -1,4 +1,5 @@
-# 验证带 ESO 的线性 ADRC：观测器增益与极点，简化船模上的改向、舵效偏弱时的改向、跟转向参考与抗恒定扰动（与交付 ADRC 对比）。
+# 验证带 ESO 的线性 ADRC：观测器增益与极点，简化船模上的改向、舵效偏弱时的改向、跟转向参考与抗恒定扰动（与交付 ADRC 对比），
+# 以及换成差速分配后的改向与抗扰。
 import math
 
 import pytest
@@ -33,15 +34,19 @@ def test_eso_gains_place_the_observer_poles(damping):
     assert _char_poly(error) == pytest.approx((3 * beta, 3 * beta ** 2, beta ** 3), abs=1e-9)
 
 
-def _hold(controller_name, bias=0.0, desired=90.0, knots=16.0, seconds=150, step=0.0, steering=1.0):
+# 下面的指标是在喷口偏转分配（nozzle）下调出来的，除最后一项外都按 nozzle 跑；差速分配另见最后一项。
+def _hold(controller_name, bias=0.0, desired=90.0, knots=16.0, seconds=150, step=0.0, steering=1.0,
+          allocation="nozzle"):
     params = VesselParams(rudder_bias=bias, rudder_gain_per_speed=VesselParams().rudder_gain_per_speed * steering)
     vessel = NomotoVessel(0.0, 0.0, 90.0, knots * KNOT, SPEED_TABLE, params)
-    controller = RescueJetController(SPEED_TABLE, JetControlConfig(heading_controller=controller_name))
-    rudder, telegraph, errors = 0, int(round(vessel.jet)), []
+    controller = RescueJetController(SPEED_TABLE, JetControlConfig(heading_controller=controller_name,
+                                                                   allocation=allocation))
+    power, errors = int(round(vessel.jet)), []
+    orders = (power, 0.0, power, 0.0)
     for _ in range(seconds):
-        vessel.step(1.0, rudder, telegraph)
-        rudder, telegraph = controller.update(desired + step, round(vessel.heading, 1), knots * KNOT,
-                                              round(vessel.speed / KNOT, 1) * KNOT, 1.0)
+        vessel.step_jets(1.0, *orders)
+        orders = controller.update(desired + step, round(vessel.heading, 1), knots * KNOT,
+                                   round(vessel.speed / KNOT, 1) * KNOT, 1.0)
         errors.append(wrap_degrees(desired + step - vessel.heading))
     return errors, controller
 
@@ -66,13 +71,14 @@ def test_ladrc_weak_steering(knots):
 # （控制器带宽 0.1 时滞后约 22 度，端到端转角会偏出航线 80 米）。
 def test_ladrc_follows_a_turning_reference():
     vessel = NomotoVessel(0.0, 0.0, 90.0, 16.0 * KNOT, SPEED_TABLE, VesselParams())
-    controller = RescueJetController(SPEED_TABLE, JetControlConfig(heading_controller="ladrc"))
-    rudder, telegraph, errors = 0, int(round(vessel.jet)), []
+    controller = RescueJetController(SPEED_TABLE, JetControlConfig(heading_controller="ladrc", allocation="nozzle"))
+    power, errors = int(round(vessel.jet)), []
+    orders = (power, 0.0, power, 0.0)
     for t in range(90):
-        vessel.step(1.0, rudder, telegraph)
+        vessel.step_jets(1.0, *orders)
         desired = 90.0 + min(2.0 * t, 60.0)
-        rudder, telegraph = controller.update(desired, round(vessel.heading, 1), 16.0 * KNOT,
-                                              round(vessel.speed / KNOT, 1) * KNOT, 1.0)
+        orders = controller.update(desired, round(vessel.heading, 1), 16.0 * KNOT,
+                                   round(vessel.speed / KNOT, 1) * KNOT, 1.0)
         errors.append(wrap_degrees(desired - vessel.heading))
     assert max(abs(e) for e in errors[:30]) < 11.0
     assert all(abs(e) < 1.0 for e in errors[60:])
@@ -82,5 +88,17 @@ def test_ladrc_follows_a_turning_reference():
 def test_ladrc_rejects_a_steady_disturbance():
     ladrc, _ = _hold("ladrc", bias=3.0, seconds=120)
     delivered, _ = _hold("delivered", bias=3.0, seconds=120)
+    assert max(abs(e) for e in ladrc[60:]) < 0.3
+    assert max(abs(e) for e in ladrc[60:]) < max(abs(e) for e in delivered[60:])
+
+
+# 差速分配（交付分配器）下：改向 60 度超调不到 3 度、60 秒后在 0.5 度以内；恒定扰动仍被 ESO 抵消，比交付 ADRC 好。
+# 比 nozzle 差一些：替身船模倒车推力比正车小，急转时一台倒车会让船加速。
+def test_ladrc_with_the_differential_allocation():
+    errors, _ = _hold("ladrc", step=60.0, allocation="differential")
+    assert -min(errors) < 3.0
+    assert all(abs(e) < 0.5 for e in errors[60:])
+    ladrc, _ = _hold("ladrc", bias=3.0, seconds=120, allocation="differential")
+    delivered, _ = _hold("delivered", bias=3.0, seconds=120, allocation="differential")
     assert max(abs(e) for e in ladrc[60:]) < 0.3
     assert max(abs(e) for e in ladrc[60:]) < max(abs(e) for e in delivered[60:])

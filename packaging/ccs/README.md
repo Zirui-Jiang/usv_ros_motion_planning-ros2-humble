@@ -2,7 +2,8 @@
 
 本包是无人艇导航系统接北京 CCS 测试平台（《测试平台用户程序通信协议》109 版）用的那一部分代码：感知、决策（含动态避碰）
 和 CCS 适配节点 `usv_ccs_bridge`。平台负责本船（救助艇模型）和目标船的运动；本系统按后端转来的本船、目标和航线算出跟踪与
-避让参考，由适配节点换成 waterjet 控制 `$OSJET`（动力即车钟、方位角即舵令，左右两组一条报文）经 TCP 13145 发给平台，
+避让参考，由适配节点换成 waterjet 控制 `$OSJET`（动力即车钟、方位角即舵令，左右两组一条报文；默认按交付的推力分配，
+左右动力不同、方位角 0）经 TCP 13145 发给平台，
 并上报会遇态势 `$COLTYP`、避让 `$OSCA`、`$OSBHV`；平台对每条报文的 `@` 回执（成功、失败）都记进回执日志。
 协议里的握手（`$READY`、`@SCINFO`、`@SCOS` 等）和场景数据由其他系统负责，本系统不处理。
 不需要 Gazebo，也不起航控。
@@ -46,8 +47,8 @@ pytest.ini, conftest.py   源码测试入口
 包的路径不能有中文（ROS 的接口生成器不认），所以先复制到 WSL 主目录再构建：
 
 ```bash
-cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261027 ~/
-cd ~/usv_ccs_sim_20261027
+cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261028 ~/
+cd ~/usv_ccs_sim_20261028
 bash scripts/build_ccs.bash
 ```
 
@@ -62,7 +63,7 @@ bash scripts/build_ccs.bash
 终端 1（仿冒平台）：
 
 ```bash
-cd ~/usv_ccs_sim_20261027
+cd ~/usv_ccs_sim_20261028
 source /opt/ros/humble/setup.bash && source install/setup.bash
 ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.5 \
     --route "0,0;12000,0" --targets "1,2500,-1500,0,10;2,9000,0,270,12,100,18"
@@ -71,7 +72,7 @@ ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.
 终端 2（导航栈，另开一个新终端）：
 
 ```bash
-cd ~/usv_ccs_sim_20261027
+cd ~/usv_ccs_sim_20261028
 bash scripts/start_ccs.bash --relay-host 127.0.0.1 --origin 30.5,114.4 --sda-nm 0.5
 ```
 
@@ -119,7 +120,7 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 1. Windows（PowerShell），在本包的 Windows 副本里起 LaDDS 中继（窗口保持打开）：
 
    ```powershell
-   cd E:\CCS仿真交付\usv_ccs_sim_20261027
+   cd E:\CCS仿真交付\usv_ccs_sim_20261028
    powershell -ExecutionPolicy Bypass -File scripts\start_ladds_route_relay.ps1
    ```
 
@@ -128,7 +129,7 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 2. WSL：
 
    ```bash
-   cd ~/usv_ccs_sim_20261027
+   cd ~/usv_ccs_sim_20261028
    bash scripts/start_ccs.bash --host <平台 IP> --origin <场景附近的纬度,经度>
    ```
 
@@ -143,17 +144,20 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
    决策判出新的会遇局面时发 `$COLTYP`，避让时上报 `$OSCA`、`$OSBHV`。任务结束或取消后发停船指令（动力 0）。
    平台对每条报文的 `@` 回执（成功、失败）都写进回执日志，见"观察"。
 
-对端若是同事自写的简化测试工具（2026-10-26 现场那种：船加不起速），用下面的命令生成一份改过一项的适配节点参数再启动：
+推力分配默认是交付的分配器（`jet_allocation: "differential"`：左右动力差转艏、方位角恒 0），对端不用改参数。
+若改回喷口偏转（`jet_allocation: "nozzle"`：两台同动力、喷口同角度偏转），而对端是同事自写的简化测试工具
+（2026-10-26 现场那种：船加不起速），用下面的命令生成一份改过两项的适配节点参数再启动：
 
 ```bash
-cd ~/usv_ccs_sim_20261027
-sed -e 's/jet_steering_basis: "thrust"/jet_steering_basis: "speed"/' \
+cd ~/usv_ccs_sim_20261028
+sed -e 's/jet_allocation: "differential"/jet_allocation: "nozzle"/' \
+    -e 's/jet_steering_basis: "thrust"/jet_steering_basis: "speed"/' \
     install/usv_ccs_bridge/share/usv_ccs_bridge/config/ccs_bridge.yaml > ~/ccs_bridge_test_tool.yaml
 bash scripts/start_ccs.bash --host <测试工具 IP> --origin <纬度,经度> --bridge-params ~/ccs_bridge_test_tool.yaml
 ```
 
-- `jet_steering_basis: "speed"`：舵效按实际航速估算。平台不给速度表（握手归其他系统后本系统一律收不到）、船也加不起速时，
-  默认的 `"thrust"`（按车钟推力估算）会以为 1° 舵就够，结果舵令只在 0、1 之间跳，船不转。
+- `jet_steering_basis: "speed"`（只对 nozzle 分配有效）：舵效按实际航速估算。平台不给速度表（握手归其他系统后本系统一律收不到）、
+  船也加不起速时，默认的 `"thrust"`（按车钟推力估算）会以为 1° 舵就够，结果舵令只在 0、1 之间跳，船不转。
 - 以前的 `require_scenario_start: false` 只在适配节点自己握手（`handshake: true`）时有用，现在不用改。
 - 测试工具对 `$OSCA`、`$OSBHV` 回 `ERR_NA` 是对方不支持避让上报，不影响舵令车钟。
 
@@ -186,7 +190,7 @@ bash scripts/start_ccs.bash --host <测试工具 IP> --origin <纬度,经度> --
 并每 5 秒一行状态摘要，例如：
 
 ```text
-状态 | 平台：已连接 | 本船：艏向 99.9° 航速 15.9 节（0411 0.9 秒前） | 任务：跟踪航线，期望艏向 115.7° 航速 15.9 节 | 指令：动力 57%，方位角 右 13.0° | 避碰：目标 2 条，存在碰撞危险，会遇：b1 交叉（本船让路）、b2 对遇（双方右转），避让中：向右偏出航线 1190 米（改向 55°） | 回执（成功/失败）：COLTYP 1/0、OSBHV 1/0、OSCA 1/0、OSJET 120/0
+状态 | 平台：已连接 | 本船：艏向 99.9° 航速 15.9 节（0411 0.9 秒前） | 任务：跟踪航线，期望艏向 115.7° 航速 15.9 节 | 指令：动力 左舷 66%、右舷 45%，方位角 0° | 避碰：目标 2 条，存在碰撞危险，会遇：b1 交叉（本船让路）、b2 对遇（双方右转），避让中：向右偏出航线 1190 米（改向 55°） | 回执（成功/失败）：COLTYP 1/0、OSBHV 1/0、OSCA 1/0、OSJET 120/0
 ```
 
 间隔由适配节点参数 `console_status_period` 定（0 为不打印）。终端里其他节点的英文日志很多，可以只看这些行。
@@ -195,7 +199,7 @@ bash scripts/start_ccs.bash --host <测试工具 IP> --origin <纬度,经度> --
 时沿用已设的值；观察终端必须与它一致，否则什么都看不到）：
 
 ```bash
-source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261027/install/setup.bash
+source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261028/install/setup.bash
 export ROS_DOMAIN_ID=45 ROS_LOCALHOST_ONLY=1
 ros2 topic echo /wamv/ccs/status
 ```
@@ -225,7 +229,8 @@ ros2 topic echo /wamv/ccs/status
 
 - 适配节点：`src/core/communication_module/usv_ccs_bridge/config/ccs_bridge.yaml`，每个键都有注释，含义见
   `usv_ccs_bridge/bridge_node.py` 的 `PARAMETERS`。常改的：`controller`（`ccs` 交付的救援艇控制器，默认；`ladrc` 艏向环
-  换成带扩张状态观测器的线性 ADRC；`simple` 简化版）、`wait_for_task`、`require_scenario_start`、`waypoint_radius`
+  换成带扩张状态观测器的线性 ADRC；`simple` 简化版）、`jet_allocation`（`differential` 交付的推力分配：左右动力差、
+  方位角 0，默认；`nozzle` 两台同令、喷口偏转）、`wait_for_task`、`require_scenario_start`、`waypoint_radius`
   （航点到达半径，决定转角）、`default_speed_knots`、`console_status_period`（终端中文状态摘要的间隔，秒；0 为不打印）。
 - 导航与避碰：`usv_ccs_bridge/config/navigation_overrides.yaml`（船体尺寸、最大航速、转艏率、代价地图，以及
   `planner.collision_avoidance` 段的避碰参数）。
@@ -241,7 +246,7 @@ ros2 topic echo /wamv/ccs/status
 ## 运行源码测试（可选）
 
 ```bash
-cd ~/usv_ccs_sim_20261027
+cd ~/usv_ccs_sim_20261028
 source /opt/ros/humble/setup.bash && source install/setup.bash
 export ROS_DOMAIN_ID=194 ROS_LOCALHOST_ONLY=1
 python3 -m pytest -q
@@ -258,7 +263,9 @@ python3 -m pytest -q
   现在按平台新的 waterjet 控制发 `$OSJET,<左动力>,<左方位角>,0,<右动力>,<右方位角>,0`，还没在对方那边试过。
 - 握手归其他系统之后，`$COLTYP` 改为决策判出新会遇时发、只报进了会遇判定的目标、编号取 0141 的批号；平台是否认这种发法、
   `$OSJET` 回执是不是 `@OSJET,<成功>,<错误码>`，都还要和平台方核对。平台不给速度表，车钟按 100% = 38 节线性兜底。
-- 救助艇的总推力、喷口力臂是估算值，控制器增益是在仿冒平台的简化船模上调的；到平台上先看 `/wamv/ccs/status` 和平台回传的实际舵角再调。
+- 救助艇的总推力、喷口力臂是估算值，控制器增益是在仿冒平台的简化船模上调的；到平台上先看 `/wamv/ccs/status` 和平台回传的实际动力、舵角再调。
+- 默认的差速分配要求平台按两台动力分别出力、推力差能转艏；平台若基本不响应推力差（船转不动），改回 `jet_allocation: "nozzle"`。
+  急转时一台会倒车（动力为负）。
 - 动态避碰在航线转向点附近放不下改向时，只能沿航线降速。
 - 其余未完成项见 `docs/ccs-platform.md` 的"还没做"。该文档和避碰文档是开发记录，其中提到的工作树路径、
   `build_ladds_route.bash` 等属于完整仓库；在本包里构建、启动以本说明为准。
