@@ -33,6 +33,45 @@ FULL_ROUTE_POSE_WAIT = 10.0
 FULL_ROUTE_OFF_ROUTE_WARNING = 100.0
 # 前进速度不低于该值（米/秒）时才用艏向区分往返航线的去程和返程；低速、倒车时艏向不代表航迹方向。
 FULL_ROUTE_HEADING_SPEED = 0.5
+# 控制台状态日志：状态的中文说明；问题类状态用 warning。
+STATE_TEXT = {
+    'PENDING': '已收到，排队等待执行',
+    'SUBMITTING': '已提交给决策（NavigateRoute），等待受理',
+    'RETRY_PENDING': '提交没有回音，等导航状态更新后重试',
+    'SUBMIT_UNKNOWN': '提交结果未知',
+    'ACTIVE': '决策已受理，开始航行',
+    'REJECTED': '决策拒绝了这条航线',
+    'ABORTED': '执行中止',
+    'COMPLETED': '已到达终点',
+    'INVALID_TASK': '报文无效，已丢弃',
+    'INVALID_FULL_ROUTE': '报文无效，已丢弃',
+    'FULL_ROUTE_UNANSWERED': '没有回 0255',
+    'SEGMENT_REPORTED': '已回 0255 当前航段',
+    'UNAPPLIED_CONSTRAINT': '有约束没有执行',
+    'INVALID_STOP': '报文无效，已丢弃',
+    'WAITING_NAVIGATION': '等待决策（导航状态或航线服务）',
+    'WAITING_PREVIOUS_ACCEPTANCE': '等上一条航线的受理结果',
+    'WAITING_CANCEL': '等待取消上一条航线',
+    'CANCELLING': '正在取消上一条航线（等零推力确认）',
+    'CANCEL_UNKNOWN': '取消上一条航线的结果未知',
+    'WAITING_STOP': '等待刹停完成',
+    'STOP_REQUESTED': '已请求主动刹停',
+    'STOP_REJECTED': '主动刹停被拒绝',
+    'STOP_UNKNOWN': '主动刹停结果未知',
+    'STOPPING': '正在刹停',
+    'STOPPED': '已停船',
+}
+WARNING_STATES = {'SUBMIT_UNKNOWN', 'REJECTED', 'ABORTED', 'INVALID_TASK', 'INVALID_FULL_ROUTE',
+                  'UNAPPLIED_CONSTRAINT', 'INVALID_STOP', 'CANCEL_UNKNOWN',
+                  'STOP_REJECTED', 'STOP_UNKNOWN'}
+# 发生处已用整句中文告警（_warning）的状态，控制台状态日志不再重复。
+SELF_LOGGED_STATES = {'FULL_ROUTE_UNANSWERED'}
+# 这些状态的原因只是英文的固定说明（或导航状态里频繁变化的字段），控制台不显示。
+REASONLESS_STATES = {'PENDING', 'SUBMITTING', 'ACTIVE', 'COMPLETED'}
+# 同一执行同一状态（含原因）不再重复打；等待类状态每这么多秒重复提醒一次。
+NOTICE_REPEAT_SEC = 30.0
+ONCE_STATES = {'PENDING', 'SUBMITTING', 'ACTIVE', 'COMPLETED', 'ABORTED', 'REJECTED',
+               'STOPPING', 'STOPPED', 'STOP_REQUESTED'}
 
 
 # 0211 航路适配：把完整 points 提交到 NavigateRoute。
@@ -109,13 +148,13 @@ class RouteNode(Node):
         self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(.5, self._tick, clock=self.steady_clock)
         self.last_warning = ('', 0.)
+        # 控制台状态日志去重：执行（或报文类别）→ ((状态, 原因), 打出时刻)。
+        self.notice_log = {}
         self.get_logger().info(
-            f'0211 route adapter: ENU origin {self.origin.latitude}, '
-            f'{self.origin.longitude}; frame={self.frame}; speed unit=knots; '
-            f'waypoint radius={self.waypoint_radius} m; '
-            'configure DDS receive=0211+0331+0254 and send=0052+0053+0255; '
-            '0254 is answered once with 0255 from the current pose and starts no navigation; '
-            'each received 0211 starts a new execution, so send once per execution')
+            f'0211 航路适配节点已启动：地图原点 {self.origin.latitude}, {self.origin.longitude}，'
+            f'坐标系 {self.frame}，航速单位节，航点到达半径 {self.waypoint_radius:g} 米；'
+            '收 0211 航线、0331 停船、0254 完整航路，发 0052 完成、0053 进度、0255 航段；'
+            '每收到一包 0211 就重新执行一次（同一任务只发一次）；0254 只按当前船位回一次 0255，不启动航行')
 
     def _notice(self, state, reason='', record=None):
         data = dict(state=state, reason=reason)
@@ -153,6 +192,35 @@ class RouteNode(Node):
                         planner_session=self.stop_record.planner_session,
                         task_id=self.stop_record.task_id)
         self.status_pub.publish(String(data=json.dumps(data, ensure_ascii=False)))
+        self._log_notice(state, reason, record)
+
+    # 控制台状态日志：同一执行的状态或原因变了才打一行；等待类状态每 NOTICE_REPEAT_SEC 秒重复提醒。
+    def _log_notice(self, state, reason, record):
+        if state in SELF_LOGGED_STATES:
+            return
+        if record is not None:
+            leg = record.leg
+            protocol = getattr(leg, 'protocol', '0211')
+            key = ('record', record.request_id)
+            subject = f'{protocol} 航线 travelId={leg.travel_id}（{len(leg.points)} 个航点）'
+        elif 'FULL_ROUTE' in state or state == 'SEGMENT_REPORTED':
+            key, subject = ('0254',), '0254 完整航路'
+        elif 'STOP' in state:
+            key, subject = ('0331',), '0331 停船'
+        else:
+            key, subject = ('0211',), '0211 航线'
+        shown = '' if state in REASONLESS_STATES else str(reason or '')
+        now = time.monotonic()
+        last = self.notice_log.get(key)
+        if last is not None and last[0] == (state, shown):
+            if state in ONCE_STATES or now - last[1] < NOTICE_REPEAT_SEC:
+                return
+        self.notice_log[key] = ((state, shown), now)
+        line = f'{subject}：{STATE_TEXT.get(state, state)}' + (f'（{shown}）' if shown else '')
+        if state in WARNING_STATES:
+            self.get_logger().warning(line)
+        else:
+            self.get_logger().info(line)
 
     # 最新导航状态属于这次执行时才返回它，航点进度只能取自同一会话、请求和任务。
     def _correlated_status(self, record):
@@ -187,6 +255,9 @@ class RouteNode(Node):
         # 裸 JSON，发到 LaDDS 0053 前由 usv_ladds_tx 套 head/content。
         self.progress_tx.publish(String(
             data=json.dumps(make_progress(record.leg, index), ensure_ascii=False)))
+        self.get_logger().info(
+            f'发 0053 航线进度：travelId={record.leg.travel_id}，'
+            f'taskIndex={index}（已到达 {index}/{len(record.leg.points)} 个航点）')
 
     def _warning(self, text):
         now = time.monotonic()
@@ -199,7 +270,6 @@ class RouteNode(Node):
             leg = parse_route(message.data, self.origin)
         except (ValueError, TypeError) as error:
             self._notice('INVALID_TASK', str(error))
-            self._warning(str(error))
             return
         self._queue_route(leg)
 
@@ -219,7 +289,6 @@ class RouteNode(Node):
             route = parse_full_route(message.data, self.origin)
         except (ValueError, TypeError) as error:
             self._notice('INVALID_FULL_ROUTE', str(error))
-            self._warning(str(error))
             return
         self.pending_full_route = (route, time.monotonic())
         self._answer_full_route()
@@ -263,7 +332,6 @@ class RouteNode(Node):
             self._notice(previous.state, previous.reason, previous)
         self.waiting_record = self.book.prepare(leg)
         for warning in leg.warnings:
-            self._warning(warning)
             self._notice('UNAPPLIED_CONSTRAINT', warning, self.waiting_record)
         if self.book.active is not None:
             self.cancel_required = True
@@ -276,7 +344,6 @@ class RouteNode(Node):
             warnings = parse_stop(message.data)
         except (ValueError, TypeError) as error:
             self._notice('INVALID_STOP', str(error))
-            self._warning(str(error))
             return
         for warning in warnings:
             self._warning(warning)
@@ -639,6 +706,7 @@ class RouteNode(Node):
         # 0053 的终点进度先于 0052 发出，使 taskIndex 在完成回报前已等于 count。
         self._report_progress(record)
         self.tx.publish(String(data=json.dumps(make_completion(record.leg), ensure_ascii=False)))
+        self.get_logger().info(f'发 0052 航线完成：travelId={record.leg.travel_id}')
         self._notice(record.state, record.reason, record)
 
     def _tick(self):

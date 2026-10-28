@@ -28,6 +28,10 @@ from common.geodesy import GeoReference
 
 
 _PARAMETER_DEFAULTS: Dict[str, Any] = asdict(BridgeConfig())
+# 收到过 0411 后断流多少秒告警（后端按 1 Hz 发）。
+OWNSHIP_STALE_SEC = 5.0
+# 收包持续失败时（如中继断线）重复提示的间隔，秒。
+RECEIVE_FAILURE_LOG_SEC = 30.0
 
 
 class LaDDSInboundNode(Node):
@@ -44,6 +48,7 @@ class LaDDSInboundNode(Node):
         self.client: Optional[Any] = None
         self.header_cache = header_cache or HeaderCache()
         self._receive_failures = 0
+        self._receive_failure_logged_at = 0.0
         self._utf8_decode_failures = 0
         self._last_dropped_messages = 0
         self._last_dropped_warning = 0
@@ -52,6 +57,9 @@ class LaDDSInboundNode(Node):
         self._obstacle_target_warnings = 0
         # 最新 0411 船位（地图坐标），作为障碍栅格窗口的中心。
         self._ownship_xy: Optional[tuple[float, float]] = None
+        # 最近一包有效 0411 的时刻（单调时钟）与是否已报过断流。
+        self._ownship_at: Optional[float] = None
+        self._ownship_stale = False
         self._last_obstacle_at: Optional[float] = None
         self._grid_publisher = None
 
@@ -136,14 +144,13 @@ class LaDDSInboundNode(Node):
                     clock=Clock(clock_type=ClockType.STEADY_TIME),
                 )
             self.get_logger().info(
-                f"0141 obstacle grid: {config.obstacle_grid_topic} in "
-                f"{config.obstacle_grid_frame}, resolution {config.obstacle_grid_resolution:g} m, "
-                f"default radius {config.obstacle_default_radius:g} m, "
-                f"threatingRadius scale {config.obstacle_radius_scale:g}, "
+                f"0141 障碍栅格：{config.obstacle_grid_topic}（坐标系 {config.obstacle_grid_frame}），"
+                f"分辨率 {config.obstacle_grid_resolution:g} 米，默认半径 {config.obstacle_default_radius:g} 米，"
+                f"threatingRadius 倍数 {config.obstacle_radius_scale:g}，"
                 + (
-                    f"cleared after {config.obstacle_timeout_sec:g} s without 0141"
+                    f"{config.obstacle_timeout_sec:g} 秒没收到 0141 就清空"
                     if config.obstacle_timeout_sec > 0.0
-                    else "kept until the next 0141"
+                    else "保持到下一包 0141"
                 )
             )
         if config.ownship_json_topic:
@@ -166,21 +173,20 @@ class LaDDSInboundNode(Node):
         )
 
     def _log_start(self, config: BridgeConfig) -> None:
-        version = self.client.version if self.client is not None else "unknown"
-        version = version or "unknown"
+        version = self.client.version if self.client is not None else "未知"
+        version = version or "未知"
         if config.backend == "tcp":
             self.get_logger().info(
-                "LaDDS bridge started "
-                f"(rx; TCP relay {config.relay_host}:{config.relay_port}, "
-                f"version {version}); subscribe 0211/0331/0411/0141, "
-                f"full route {config.full_route_receive_topic or '-'}"
+                f"LaDDS 桥（接收）已启动：已连上 Windows 中继 {config.relay_host}:{config.relay_port}"
+                f"（SDK {version}）；航线 {config.receive_topic}，停船 {config.stop_receive_topic or '-'}，"
+                f"完整航路 {config.full_route_receive_topic or '-'}，本船 {config.ownship_receive_topic}，"
+                f"目标 {config.obstacle_receive_topic}；等第一包 0411 本船数据"
             )
         else:
             self.get_logger().info(
-                f"LaDDS bridge started (rx; native SDK {version}, "
-                f"domain {config.domain_id}, receive {config.receive_topic}, "
-                f"full route {config.full_route_receive_topic or '-'}, "
-                f"ownship {config.ownship_receive_topic}, QoS {config.qos})"
+                f"LaDDS 桥（接收）已启动：本机 SDK {version}，数据域 {config.domain_id}，"
+                f"航线 {config.receive_topic}，完整航路 {config.full_route_receive_topic or '-'}，"
+                f"本船 {config.ownship_receive_topic}，QoS {config.qos}；等第一包 0411 本船数据"
             )
 
     def _on_ownship_json(self, message: String) -> None:
@@ -201,9 +207,20 @@ class LaDDSInboundNode(Node):
             self._ownship_decode_failures += 1
             if _should_log_count(self._ownship_decode_failures):
                 self.get_logger().warning(
-                    f"drop invalid 0411 for odometry: {exc}"
+                    f"0411 本船数据无效，已丢弃（第 {self._ownship_decode_failures} 次）：{exc}"
                 )
             return
+        if self._ownship_at is None:
+            self.get_logger().info(
+                f"收到第一包 0411 本船数据：地图坐标 ({state.x:.1f}, {state.y:.1f}) 米，"
+                f"航速 {state.speed_mps:.2f} 米/秒"
+            )
+        elif self._ownship_stale:
+            self.get_logger().info(
+                f"0411 本船数据恢复：地图坐标 ({state.x:.1f}, {state.y:.1f}) 米"
+            )
+        self._ownship_at = time.monotonic()
+        self._ownship_stale = False
         self._ownship_xy = (state.x, state.y)
         message = Odometry()
         cached = self.header_cache.load() if use_cached_header else None
@@ -233,7 +250,9 @@ class LaDDSInboundNode(Node):
         except (AttributeError, TypeError, ValueError, UnicodeError) as exc:
             self._obstacle_decode_failures += 1
             if _should_log_count(self._obstacle_decode_failures):
-                self.get_logger().warning(f"drop invalid 0141 JSON: {exc}")
+                self.get_logger().warning(
+                    f"0141 目标数据无效，已丢弃（第 {self._obstacle_decode_failures} 次）：{exc}"
+                )
             return
         if self._targets_publisher is not None:
             message = String()
@@ -259,8 +278,8 @@ class LaDDSInboundNode(Node):
             self._obstacle_target_warnings += 1
             if _should_log_count(self._obstacle_target_warnings):
                 self.get_logger().warning(
-                    f"0141 targets not drawn: {skipped} without valid latitude/longitude, "
-                    f"{dropped} outside the {config.obstacle_grid_max_size:g} m grid window"
+                    f"0141 有目标没画进障碍栅格：{skipped} 个没有有效经纬度，"
+                    f"{dropped} 个在 {config.obstacle_grid_max_size:g} 米窗口外"
                 )
 
     # 生成一张完整的障碍栅格并替换上一张；返回因超出窗口没有画出的目标数。
@@ -295,21 +314,41 @@ class LaDDSInboundNode(Node):
             return
         self._last_obstacle_at = None
         self._publish_obstacle_grid(())
-        self.get_logger().warning(f"no 0141 for {timeout:g} s; obstacle grid cleared")
+        self.get_logger().warning(f"{timeout:g} 秒没收到 0141，已清空障碍栅格")
+
+    # 收到过 0411 后断流超过 OWNSHIP_STALE_SEC 秒告警一次，恢复时由 _publish_odometry 提示。
+    def _check_ownship_stale(self) -> None:
+        last = self._ownship_at
+        if last is None or self._ownship_stale or time.monotonic() - last <= OWNSHIP_STALE_SEC:
+            return
+        self._ownship_stale = True
+        self.get_logger().warning(
+            f"已 {OWNSHIP_STALE_SEC:g} 秒没收到 0411 本船数据：导航用的船位停在上一包，"
+            "查后端是否还在发、Windows 中继是否还连着"
+        )
 
     def _poll_received(self) -> None:
         client = self.client
         if client is None:
             return
         config = self.bridge_config
+        self._check_ownship_stale()
         try:
             packets = drain_received(client, self._receive_limit)
         except Exception as exc:
+            # 连接断了会每个轮询周期都失败：第一次立刻提示，之后按时间限流。
             self._receive_failures += 1
-            if _should_log_count(self._receive_failures):
+            now = time.monotonic()
+            if (self._receive_failures == 1
+                    or now - self._receive_failure_logged_at >= RECEIVE_FAILURE_LOG_SEC):
+                self._receive_failure_logged_at = now
+                hint = (
+                    "；与 Windows 中继的连接断开后本桥不会自动重连：确认中继在运行后重启导航栈（如 start_ccs.bash）"
+                    if config.backend == "tcp" else ""
+                )
                 self.get_logger().error(
-                    "LaDDS receive failed "
-                    f"(failure {self._receive_failures}): {_short_error(exc)}"
+                    f"从 LaDDS 收包失败（累计 {self._receive_failures} 次，"
+                    f"之后每 {RECEIVE_FAILURE_LOG_SEC:g} 秒提示一次）：{_short_error(exc)}{hint}"
                 )
             return
         finally:
@@ -329,8 +368,8 @@ class LaDDSInboundNode(Node):
                 self._utf8_decode_failures += 1
                 if _should_log_count(self._utf8_decode_failures):
                     self.get_logger().warning(
-                        "LaDDS packet is not valid UTF-8; published on /ladds/rx_bytes only "
-                        f"(decode failure {self._utf8_decode_failures})"
+                        f"收到的 LaDDS {packet.topic} 报文不是 UTF-8 文本，只发到 /ladds/rx_bytes"
+                        f"（第 {self._utf8_decode_failures} 次）"
                     )
                 continue
 
@@ -345,10 +384,13 @@ class LaDDSInboundNode(Node):
                 config.full_route_receive_topic,
             )
             if channel == "stop":
+                self._log_task_packet(packet, "停船指令")
                 self._stop_rx_publisher.publish(text_message)
             elif channel == "full_route":
+                self._log_task_packet(packet, "完整航路")
                 self._full_route_rx_publisher.publish(text_message)
             elif channel == "route":
+                self._log_task_packet(packet, "航线任务")
                 self._text_rx_publisher.publish(text_message)
             elif channel == "ownship":
                 self._publish_odometry(decoded, use_cached_header=False)
@@ -356,8 +398,15 @@ class LaDDSInboundNode(Node):
                 self._publish_targets(decoded)
             else:
                 self.get_logger().warning(
-                    f"Ignoring unconfigured DDS text topic: {packet.topic!r}"
+                    f"收到没有配置的 LaDDS 主题 {packet.topic!r}，忽略"
                 )
+
+    # 任务类报文（航线、停船、完整航路）很少，每包记一行，便于对照后端是否发到了。
+    def _log_task_packet(self, packet: Any, kind: str) -> None:
+        text = " ".join(packet.payload[:600].decode("utf-8", errors="replace").split())[:160]
+        self.get_logger().info(
+            f"收到 {packet.topic} {kind}（{len(packet.payload)} 字节），交给航路适配节点：{text}"
+        )
 
     def _report_dropped_messages(self, client: Any) -> None:
         try:
@@ -371,8 +420,7 @@ class LaDDSInboundNode(Node):
         if self._last_dropped_warning == 0 or dropped - self._last_dropped_warning >= 100:
             increase = dropped - self._last_dropped_warning
             self.get_logger().warning(
-                f"LaDDS receive queue dropped {increase} additional message(s); "
-                f"total dropped: {dropped}"
+                f"LaDDS 接收队列满，又丢了 {increase} 包，累计丢 {dropped} 包"
             )
             self._last_dropped_warning = dropped
 
@@ -384,7 +432,7 @@ class LaDDSInboundNode(Node):
         try:
             client.close()
         except Exception as exc:
-            self.get_logger().error(f"LaDDS close failed: {_short_error(exc)}")
+            self.get_logger().error(f"关闭 LaDDS 连接失败：{_short_error(exc)}")
 
 
 def _create_client(

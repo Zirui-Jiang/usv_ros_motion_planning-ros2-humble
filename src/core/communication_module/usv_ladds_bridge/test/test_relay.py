@@ -449,10 +449,58 @@ def test_packet_log_skips_quiet_topics_and_records_drops(tmp_path):
 
     lines = stream.getvalue().splitlines()
     assert len(lines) == 2
-    assert "rx topic=0254 domain=1 len=48 src=3 dst=4 queued: " in lines[0]
+    assert lines[0].startswith("[中继 ")
+    assert "收到 0254（数据域 1，48 字节，信源 3，信宿 4），已排队转给 WSL：" in lines[0]
     assert lines[0].endswith('{ "content": { "travelId": 5 } }')
-    assert "rx topic=0211" in lines[1] and "DROPPED (relay receive queue full)" in lines[1]
+    assert "收到 0211" in lines[1] and "中继接收队列已满，丢弃" in lines[1]
     assert path.read_text(encoding="utf-8").splitlines() == lines
+
+
+# 发出的包：成功的高频主题只计数，其余每包一行；失败的一律记；周期汇总列出各主题收发包数和丢包，取完清零。
+def test_packet_log_records_sends_and_periodic_summary():
+    import io
+    from usv_ladds_bridge.relay import PacketLog
+
+    stream = io.StringIO()
+    log = PacketLog(("0411", "0051"), stream=stream, preview=40)
+    log.observe(ReceivedPacket(1, "0411", b"{}", 0, 0), True)
+    log.observe(ReceivedPacket(1, "0411", b"{}", 0, 0), False)
+    log.observe(ReceivedPacket(1, "0211", b'{"travelId":3}', 0, 0), True)
+    log.sent("0051", b'{"state":1}')
+    log.sent("0053", b'{"travelId":3,"taskIndex":1}')
+    log.sent("0052", b'{"travelId":3}', "SDK SendEx returned 0")
+    log.summary(30.0, connected=True)
+    log.summary(30.0, connected=False)
+
+    lines = [line.split("] ", 1)[1] for line in stream.getvalue().splitlines()]
+    assert lines == [
+        '收到 0211（数据域 1，14 字节，信源 0，信宿 0），已排队转给 WSL：{"travelId":3}',
+        '发出 0053（28 字节）：{"travelId":3,"taskIndex":1}',
+        '发出 0052 失败：SDK SendEx returned 0；报文：{"travelId":3}',
+        "近 30 秒：收 0211×1、0411×2；发 0051×1、0053×1；接收队列满丢弃 1 包；WSL 侧 LaDDS 桥已连接",
+        "近 30 秒：收 无；发 无；WSL 侧 LaDDS 桥未连接（等它连入）",
+    ]
+
+
+# 中继把桥发来的包交给 SDK 后记一行；没指定主题时记默认发布主题；SDK 失败也记。
+def test_relay_logs_forwarded_sends(relay_pair):
+    import io
+    from usv_ladds_bridge.relay import PacketLog
+
+    dds, server, client = relay_pair
+    stream = io.StringIO()
+    server._log = PacketLog(stream=stream)
+    dds.send_topics = ("0052", "0053")
+    client.send(b'{"travelId":7}')
+    client.send(b'{"taskIndex":1}', topic="0053")
+    dds.send_error = LaDDSError("SDK SendEx returned 0")
+    with pytest.raises(LaDDSError):
+        client.send(b'{"travelId":8}', topic="0052")
+
+    text = stream.getvalue()
+    assert '发出 0052（14 字节）：{"travelId":7}' in text
+    assert '发出 0053（15 字节）：{"taskIndex":1}' in text
+    assert '发出 0052 失败：SDK SendEx returned 0' in text
 
 
 # 桥连上、断开各记一行，方便对照收包时中继有没有连着桥。
@@ -471,22 +519,45 @@ def test_relay_logs_bridge_connect_and_disconnect():
         client.start()
         client.close()
         deadline = time.monotonic() + 1.0
-        while "ROS bridge disconnected" not in stream.getvalue() and time.monotonic() < deadline:
+        while "LaDDS 桥已断开" not in stream.getvalue() and time.monotonic() < deadline:
             time.sleep(0.01)
     finally:
         server.close()
         thread.join(timeout=1)
 
     text = stream.getvalue()
-    assert "ROS bridge connected from 127.0.0.1:" in text
-    assert "ROS bridge disconnected" in text
+    assert "WSL 侧 LaDDS 桥已连接：127.0.0.1:" in text
+    assert "WSL 侧 LaDDS 桥已断开，继续等它重新连入" in text
+
+
+# 设了汇总周期时，没有桥连着也按周期打汇总行。
+def test_relay_prints_periodic_summary_while_waiting_for_bridge():
+    import io
+    from usv_ladds_bridge.relay import PacketLog
+
+    stream = io.StringIO()
+    server = RelayServer(FakeDDS(), listen_host="127.0.0.1", port=0, io_timeout=0.02,
+                         log=PacketLog(stream=stream), summary_period=0.05)
+    server.start()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 1.0
+        while "近 0.05 秒" not in stream.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        server.close()
+        thread.join(timeout=1)
+
+    assert "近 0.05 秒：收 无；发 无；WSL 侧 LaDDS 桥未连接（等它连入）" in stream.getvalue()
 
 
 def test_relay_packet_log_arguments_default_to_console_and_quiet_high_rate_topics():
     from usv_ladds_bridge.relay import _parser
 
     parsed = _parser().parse_args(["--library", "LaDDS.dll"])
-    assert parsed.packet_log == "" and parsed.quiet_topics == "0411,0141"
+    assert parsed.packet_log == "" and parsed.quiet_topics == "0411,0141,0051"
+    assert parsed.summary_period == 30.0
 
 
 def test_relay_thrust_topic_argument_is_optional():

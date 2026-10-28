@@ -43,9 +43,9 @@ def main(
     except Exception as exc:
         logger = inbound.get_logger() if inbound is not None else None
         if logger is not None:
-            logger.fatal(f"LaDDS bridge stopped: {_short_error(exc)}")
+            logger.fatal(f"LaDDS 桥停止：{_short_error(exc)}")
         else:
-            print(f"LaDDS bridge failed to start: {exc}", file=sys.stderr)
+            print(f"LaDDS 桥启动失败：{exc}", file=sys.stderr)
         raise
     finally:
         if executor is not None:

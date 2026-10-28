@@ -92,12 +92,13 @@ class LaDDSOutboundNode(Node):
             clock=Clock(clock_type=ClockType.STEADY_TIME),
         )
         self.get_logger().info(
-            "LaDDS tx started "
-            f"(0411 from {config.ownship_input_topic or 'disabled'}, "
-            f"0141 from {config.obstacle_input_topic or 'disabled'}, "
-            f"0051 module status from {config.heartbeat_input_topic}, "
-            f"{config.progress_send_topic} route progress from /ladds/progress_tx, "
-            f"{config.segment_send_topic or 'no'} segment reply from /ladds/segment_tx)"
+            "LaDDS 桥（发送）已启动："
+            f"0411 本船{'取自 ' + config.ownship_input_topic if config.ownship_input_topic else '不发'}，"
+            f"0141 目标{'取自 ' + config.obstacle_input_topic if config.obstacle_input_topic else '不发'}，"
+            f"0051 模块状态取自 {config.heartbeat_input_topic}，"
+            f"{config.progress_send_topic} 航线进度取自 /ladds/progress_tx，"
+            + (f"{config.segment_send_topic} 航段回执取自 /ladds/segment_tx"
+               if config.segment_send_topic else "不回航段")
         )
 
     # 0255 回执主题启用时：订阅航路适配节点给出的裸 JSON，发送前补 head。
@@ -106,9 +107,9 @@ class LaDDSOutboundNode(Node):
         registered = getattr(self._client, "send_topics", None)
         if registered is not None and config.segment_send_topic not in registered:
             self.get_logger().error(
-                f"segment reply topic {config.segment_send_topic} is not registered by the relay "
-                f"(registered: {', '.join(registered) or '-'}); restart the relay with "
-                f"-SegmentSendTopic '{config.segment_send_topic}' or 0254 queries get no reply"
+                f"Windows 中继没有登记航段回执主题 {config.segment_send_topic}"
+                f"（已登记：{', '.join(registered) or '-'}），收到 0254 时 0255 发不出去；"
+                f"请用 -SegmentSendTopic '{config.segment_send_topic}' 重启中继"
             )
         self._envelope_topics = self._envelope_topics | {config.segment_send_topic}
         self.create_subscription(
@@ -157,7 +158,7 @@ class LaDDSOutboundNode(Node):
                 json_message.data = encoded
                 self._ownship_json_publisher.publish(json_message)
         except (AttributeError, TypeError, ValueError, ArithmeticError) as exc:
-            self.get_logger().warning(f"drop invalid odometry for LaDDS 0411: {exc}")
+            self.get_logger().warning(f"本船 odom 无效，没发 LaDDS 0411：{exc}")
 
     def _on_obstacle(self, message: String) -> None:
         """校验 0141 JSON 后发到 LaDDS，并发布给接收节点订阅。"""
@@ -173,7 +174,7 @@ class LaDDSOutboundNode(Node):
                 self._obstacle_json_publisher.publish(message)
         except (AttributeError, TypeError, ValueError, UnicodeError) as exc:
             self.get_logger().warning(
-                f"drop invalid obstacle JSON for LaDDS {self._config.obstacle_send_topic}: {exc}"
+                f"目标 JSON 无效，没发 LaDDS {self._config.obstacle_send_topic}：{exc}"
             )
 
     # 新鲜且 ready 的心跳报 1，未出现、超时或未就绪报 0；三个模块各自一条 0051。
@@ -217,10 +218,10 @@ class LaDDSOutboundNode(Node):
         except (UnicodeError, ValueError) as exc:
             self._send_failures += 1
             self._last_send_error = _short_error(exc)
-            if not quiet:
+            if not quiet and _should_log_count(self._send_failures):
                 self.get_logger().error(
-                    f"LaDDS send dropped from {source_topic} "
-                    f"(failure {self._send_failures}): {self._last_send_error}"
+                    f"{source_topic} 来的报文打包失败，没发到 LaDDS {topic}"
+                    f"（累计第 {self._send_failures} 次失败）：{self._last_send_error}"
                 )
             return False
         try:
@@ -233,13 +234,18 @@ class LaDDSOutboundNode(Node):
         except Exception as exc:
             self._send_failures += 1
             self._last_send_error = _short_error(exc)
-            if not quiet:
+            if not quiet and _should_log_count(self._send_failures):
                 self.get_logger().error(
-                    f"LaDDS send failed from {source_topic} "
-                    f"(failure {self._send_failures}): {self._last_send_error}"
+                    f"{source_topic} 来的报文发到 LaDDS {topic} 失败"
+                    f"（累计第 {self._send_failures} 次失败，之后每 100 次提示一次）：{self._last_send_error}"
                 )
             return False
         return True
+
+
+# 连续失败时只在第 1 次和每第 100 次打日志，免得中继断线时每秒刷屏。
+def _should_log_count(count: int) -> bool:
+    return count == 1 or count % 100 == 0
 
 
 def _short_error(error: Exception, limit: int = 300) -> str:

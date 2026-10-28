@@ -3,42 +3,76 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from datetime import datetime
 import select
 import socket
 import sys
 import threading
+import time
 from typing import Iterable, Optional
 
-from .ladds_client import LaDDSClient
+from .ladds_client import LaDDSClient, LaDDSError
 from .wire import FrameReader, WireProtocolError, encode_frame, max_frame_bytes
 
 
-# 中继逐包日志：高频主题（默认 0411/0141）不记，其余收到的每包记一行时间、主题、长度、是否入队和报文开头，
-# 同时写到窗口和可选的日志文件，用来判断报文有没有到中继；桥连上、断开也各记一行。
+# 中继逐包日志：高频主题（默认 0411/0141/0051）不逐包记，其余收到、发出的每包记一行时间、主题、长度、
+# 去向和报文开头，同时写到窗口和可选的日志文件，用来判断报文有没有到中继、有没有发出去；
+# 桥连上、断开各记一行；所有主题（含高频的）按周期汇总收发包数。
 class PacketLog:
     """Thread-safe per-packet relay log; called from the SDK callback thread."""
 
-    def __init__(self, quiet_topics: Iterable[str] = ("0411", "0141"), path: str = "",
+    def __init__(self, quiet_topics: Iterable[str] = ("0411", "0141", "0051"), path: str = "",
                  stream=None, preview: int = 160) -> None:
         self._quiet = frozenset(quiet_topics)
         self._stream = sys.stdout if stream is None else stream
         self._file = open(path, "a", encoding="utf-8") if path else None
         self._preview = preview
         self._lock = threading.Lock()
+        self._received: Counter = Counter()
+        self._sent: Counter = Counter()
+        self._dropped = 0
 
     def observe(self, packet, queued: bool) -> None:
+        with self._lock:
+            self._received[packet.topic] += 1
+            self._dropped += 0 if queued else 1
         if packet.topic in self._quiet:
             return
-        text = packet.payload[: self._preview * 4].decode("utf-8", errors="replace")
-        text = " ".join(text.split())[: self._preview]
-        state = "queued" if queued else "DROPPED (relay receive queue full)"
-        self.note(f"rx topic={packet.topic} domain={packet.domain_id} len={len(packet.payload)} "
-                  f"src={packet.src} dst={packet.dst} {state}: {text}")
+        state = "已排队转给 WSL" if queued else "中继接收队列已满，丢弃"
+        self.note(f"收到 {packet.topic}（数据域 {packet.domain_id}，{len(packet.payload)} 字节，"
+                  f"信源 {packet.src}，信宿 {packet.dst}），{state}：{self._text(packet.payload)}")
+
+    # WSL 侧要发的包：成功的高频主题只计数，失败的一律记。
+    def sent(self, topic: str, payload: bytes, error: Optional[str] = None) -> None:
+        if error is None:
+            with self._lock:
+                self._sent[topic] += 1
+            if topic not in self._quiet:
+                self.note(f"发出 {topic}（{len(payload)} 字节）：{self._text(payload)}")
+            return
+        self.note(f"发出 {topic} 失败：{error}；报文：{self._text(payload)}")
+
+    # 周期汇总一行：这段时间各主题收发包数和桥是否连着；取完清零。
+    def summary(self, period: float, connected: bool) -> None:
+        with self._lock:
+            received, sent, dropped = self._received, self._sent, self._dropped
+            self._received, self._sent, self._dropped = Counter(), Counter(), 0
+
+        def counts(counter: Counter) -> str:
+            return "、".join(f"{topic}×{counter[topic]}" for topic in sorted(counter)) or "无"
+
+        bridge = "WSL 侧 LaDDS 桥已连接" if connected else "WSL 侧 LaDDS 桥未连接（等它连入）"
+        lost = f"；接收队列满丢弃 {dropped} 包" if dropped else ""
+        self.note(f"近 {period:g} 秒：收 {counts(received)}；发 {counts(sent)}{lost}；{bridge}")
+
+    def _text(self, payload: bytes) -> str:
+        text = payload[: self._preview * 4].decode("utf-8", errors="replace")
+        return " ".join(text.split())[: self._preview]
 
     def note(self, text: str) -> None:
         moment = datetime.now()
-        line = f"[relay {moment:%Y-%m-%d %H:%M:%S}.{moment.microsecond // 1000:03d}] {text}\n"
+        line = f"[中继 {moment:%Y-%m-%d %H:%M:%S}.{moment.microsecond // 1000:03d}] {text}\n"
         with self._lock:
             for target in (self._stream, self._file):
                 if target is None:
@@ -68,6 +102,7 @@ class RelayServer:
         queue_depth: int = 100,
         io_timeout: float = 0.1,
         log: Optional[PacketLog] = None,
+        summary_period: float = 0.0,
     ) -> None:
         if not isinstance(listen_host, str) or not listen_host:
             raise ValueError("listen_host must be a non-empty string")
@@ -75,6 +110,11 @@ class RelayServer:
             raise ValueError("port must be in [0, 65535]")
         if max_payload_bytes < 1 or queue_depth < 1 or io_timeout <= 0:
             raise ValueError("relay limits and io_timeout must be positive")
+        if summary_period < 0:
+            raise ValueError("summary_period must not be negative")
+        # 收发汇总周期（秒），0 不汇总；需要 log。
+        self._summary_period = float(summary_period)
+        self._summary_due = time.monotonic() + self._summary_period
         self._dds = dds_client
         self._listen_host = listen_host
         self._port = port
@@ -123,6 +163,7 @@ class RelayServer:
             self.start()
         try:
             while not self._stop.is_set():
+                self._maybe_summary()
                 try:
                     connection, peer = self._listener.accept()
                 except socket.timeout:
@@ -130,19 +171,28 @@ class RelayServer:
                 except OSError:
                     break
                 self._connection = connection
-                self._note(f"ROS bridge connected from {peer[0]}:{peer[1]}")
+                self._note(f"WSL 侧 LaDDS 桥已连接：{peer[0]}:{peer[1]}")
                 try:
                     self._serve_client(connection)
                 except (OSError, ConnectionError, WireProtocolError) as exc:
-                    self._note(f"ROS bridge connection ended: {exc}")
+                    self._note(f"与 WSL 侧 LaDDS 桥的连接出错：{exc}")
                     if self._stop.is_set():
                         break
                 finally:
                     self._connection = None
                     connection.close()
-                    self._note("ROS bridge disconnected")
+                    self._note("WSL 侧 LaDDS 桥已断开，继续等它重新连入")
         finally:
             self.close()
+
+    def _maybe_summary(self) -> None:
+        if self._log is None or self._summary_period <= 0:
+            return
+        now = time.monotonic()
+        if now < self._summary_due:
+            return
+        self._summary_due = now + self._summary_period
+        self._log.summary(self._summary_period, self._connection is not None)
 
     def close(self) -> None:
         self._stop.set()
@@ -170,6 +220,7 @@ class RelayServer:
             hello["send_topics"] = list(send_topics)
         self._send_frame(connection, hello)
         while not self._stop.is_set():
+            self._maybe_summary()
             for _ in range(self._queue_depth):
                 packet = self._dds.receive()
                 if packet is None:
@@ -213,16 +264,17 @@ class RelayServer:
             ready, _, _ = select.select([listener], [], [], 0)
             if not ready:
                 return
-            extra, _peer = listener.accept()
+            extra, peer = listener.accept()
         except (OSError, ValueError):
             return  # The listener may have been closed by shutdown.
+        self._note(f"又有一个 LaDDS 桥从 {peer[0]}:{peer[1]} 连入，已拒绝：中继同时只服务一个桥")
         with extra:
             extra.settimeout(self._io_timeout)
             try:
                 self._send_error(
                     extra, None,
-                    "relay busy: another ROS bridge is already connected; "
-                    "stop the existing bridge before starting another one",
+                    "relay busy: another ROS bridge is already connected "
+                    "(中继忙：已有一个 LaDDS 桥连着这个中继，先停掉它再启动新的)",
                 )
             except OSError:
                 pass  # A rejected peer must not interrupt the active client.
@@ -240,14 +292,21 @@ class RelayServer:
         if topic is not None and (not isinstance(topic, str) or not topic):
             self._send_error(connection, request_id, "topic must be a non-empty string")
             return True
+        # 不指定主题时 SDK 发到默认发布主题（登记的第一个）。
+        shown = topic or next(iter(getattr(self._dds, "send_topics", None) or ()), "默认主题")
         try:
             if topic is None:
                 self._dds.send(payload)
             else:
                 self._dds.send(payload, topic=topic)
         except Exception as exc:
-            self._send_error(connection, request_id, str(exc) or type(exc).__name__)
+            error = str(exc) or type(exc).__name__
+            if self._log is not None:
+                self._log.sent(shown, payload, error)
+            self._send_error(connection, request_id, error)
         else:
+            if self._log is not None:
+                self._log.sent(shown, payload)
             self._send_frame(connection, {"type": "sent", "id": request_id})
         return True
 
@@ -318,8 +377,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--quiet-topics",
-        default="0411,0141",
+        default="0411,0141,0051",
         help="comma-separated high-rate topics left out of the per-packet log",
+    )
+    parser.add_argument(
+        "--summary-period",
+        type=float,
+        default=30.0,
+        help="seconds between per-topic receive/send count summaries; 0 disables them",
     )
     parser.add_argument("--src", type=int, default=0)
     parser.add_argument("--dst", type=int, default=0)
@@ -366,18 +431,34 @@ def main() -> None:
         max_payload_bytes=args.max_payload_bytes,
         queue_depth=args.queue_depth,
         log=packet_log,
+        summary_period=args.summary_period,
     )
     try:
-        server.start()
-        print(
-            f"LaDDS relay listening on {server.address[0]}:{server.address[1]} "
-            f"(SDK {dds.version or 'unknown'}; send topics {', '.join(dds.send_topics)}; "
-            f"packet log {args.packet_log or 'console only'}, quiet {', '.join(quiet) or '-'})",
-            flush=True,
-        )
+        try:
+            server.start()
+        except LaDDSError as exc:
+            packet_log.note(f"LaDDS 中继启动失败（加载或初始化 LaDDS SDK 出错）：{exc}")
+            sys.exit(1)
+        except OSError as exc:
+            packet_log.note(f"LaDDS 中继启动失败：监听 {args.listen}:{args.port} 出错"
+                            f"（端口被占用，可能已开着一个中继；或地址不是本机网卡）：{exc}")
+            sys.exit(1)
+        summary = (f"每 {args.summary_period:g} 秒汇总一次收发包数" if args.summary_period > 0
+                   else "不做周期汇总")
+        for line in (
+            f"LaDDS 中继已启动：SDK {dds.version or '未知'}，DLL {args.library}，数据域 {args.domain_id}，"
+            f"QoS {args.qos}，绑定 IP {args.bind_ip or '所有活跃网卡'}",
+            f"  订阅（LaDDS → WSL）：{' '.join(dds.receive_topics)}",
+            f"  发布（WSL → LaDDS）：{' '.join(dds.send_topics)}",
+            f"  逐包日志：窗口{'、' + args.packet_log if args.packet_log else ''}；"
+            f"{'、'.join(quiet) or '无'} 不逐包记，{summary}",
+            f"  等待 WSL 侧 LaDDS 桥（start_ccs.bash 等）连入 {server.address[0]}:{server.address[1]} …",
+        ):
+            packet_log.note(line)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
+            packet_log.note("收到 Ctrl+C，中继退出")
             server.close()
     finally:
         packet_log.close()

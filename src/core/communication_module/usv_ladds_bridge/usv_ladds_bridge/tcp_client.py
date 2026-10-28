@@ -71,16 +71,17 @@ class TcpRelayClient:
             sock = socket.create_connection((self._host, self._port), self._timeout)
         except OSError as exc:
             raise LaDDSError(
-                f"could not connect to relay {self._host}:{self._port}: {exc}"
+                f"could not connect to relay {self._host}:{self._port}"
+                f"（连不上 Windows LaDDS 中继：中继没起、地址或端口不对，或被 Windows 防火墙拦了）: {exc}"
             ) from exc
         sock.settimeout(min(self._timeout, 0.2))
         reader = FrameReader(max_frame_bytes(self._max_payload_bytes))
         try:
             hello, queued = self._read_hello(sock, reader)
             if hello.get("type") == "error":
-                raise LaDDSError(str(hello.get("message", "relay rejected connection")))
+                raise LaDDSError(str(hello.get("message", "relay rejected connection（中继拒绝连接）")))
             if hello.get("type") != "hello":
-                raise LaDDSError("relay did not send a hello frame")
+                raise LaDDSError("relay did not send a hello frame（对端不是 LaDDS 中继？）")
             version = hello.get("version")
             self._version = version if isinstance(version, str) else ""
             topics = hello.get("send_topics")
@@ -90,7 +91,7 @@ class TcpRelayClient:
             sock.close()
             if isinstance(exc, LaDDSError):
                 raise
-            raise LaDDSError(f"relay handshake failed: {exc}") from exc
+            raise LaDDSError(f"relay handshake failed（与中继握手失败）: {exc}") from exc
         self._socket = sock
         for message in queued:
             self._dispatch(message)
@@ -167,11 +168,11 @@ class TcpRelayClient:
             except socket.timeout:
                 continue
             if not data:
-                raise LaDDSError("relay disconnected before hello")
+                raise LaDDSError("relay disconnected before hello（中继握手前就断开了）")
             messages = reader.feed(data)
             if messages:
                 return messages[0], messages[1:]
-        raise LaDDSError("timed out waiting for relay hello")
+        raise LaDDSError("timed out waiting for relay hello（等中继握手超时）")
 
     def _read_loop(self, sock: socket.socket, reader: FrameReader) -> None:
         try:
@@ -181,7 +182,7 @@ class TcpRelayClient:
                 except socket.timeout:
                     continue
                 if not data:
-                    raise ConnectionError("relay closed the connection")
+                    raise ConnectionError("relay closed the connection（中继断开了连接，可能已退出）")
                 for message in reader.feed(data):
                     self._dispatch(message)
         except (OSError, ConnectionError, WireProtocolError) as exc:

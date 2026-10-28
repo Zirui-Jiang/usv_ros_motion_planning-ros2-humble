@@ -68,7 +68,7 @@ try {
     # 在 SDK 所在目录运行。
     Push-Location -LiteralPath (Split-Path -Parent $laddsLibrary)
     try {
-        Write-Host "LaDDS: domain=$DomainId receive=$ReceiveTopic stop=$StopReceiveTopic berth=$BerthReceiveTopic full-route=$FullRouteReceiveTopic ownship-rx=$OwnshipReceiveTopic obstacle-rx=$ObstacleReceiveTopic send=$SendTopic ownship=$OwnshipSendTopic obstacle=$ObstacleSendTopic status=$StatusSendTopic progress=$ProgressSendTopic segment=$SegmentSendTopic thrust=$ThrustSendTopic qos=$Qos; TCP=$ListenAddress`:$Port; packet log=$PacketLog"
+        Write-Host "启动 LaDDS 中继：Python $PythonExe；DLL $laddsLibrary；数据域 $DomainId；WSL 侧连接地址 $ListenAddress`:$Port；逐包日志 $PacketLog（Ctrl+C 退出）"
         $laddsArgs = @('-u', '-m', 'usv_ladds_bridge.relay', '--library', $laddsLibrary,
             '--listen', $ListenAddress, '--port', "$Port", '--domain-id', "$DomainId",
             '--send-topic', $SendTopic, '--ownship-send-topic', $OwnshipSendTopic,
@@ -88,7 +88,7 @@ try {
         # 航控推力 0054 默认登记；传 -ThrustSendTopic '' 不登记（空参数不传给原生命令）。
         if ($ThrustSendTopic) { $laddsArgs += @('--thrust-send-topic', $ThrustSendTopic) }
         & $PythonExe @laddsArgs
-        if ($LASTEXITCODE -ne 0) { throw "LaDDS relay exited: $LASTEXITCODE" }
+        if ($LASTEXITCODE -ne 0) { throw "LaDDS 中继异常退出（退出码 $LASTEXITCODE），原因见上面的输出" }
     } finally { Pop-Location }
 } finally {
     $env:PYTHONPATH = $laddsPreviousPath

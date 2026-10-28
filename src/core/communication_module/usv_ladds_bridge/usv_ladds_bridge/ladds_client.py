@@ -175,6 +175,11 @@ class LaDDSClient:
         """Publication topics registered with LaDDS_RegPubTopic at start()."""
         return tuple(self._send_topics)
 
+    @property
+    def receive_topics(self) -> tuple[str, ...]:
+        """Subscription topics registered with LaDDS_RegSubTopic at start()."""
+        return tuple(topic.decode("utf-8") for topic in self._receive_topics)
+
     def receive(self) -> Optional[ReceivedPacket]:
         try:
             return self._packets.get_nowait()

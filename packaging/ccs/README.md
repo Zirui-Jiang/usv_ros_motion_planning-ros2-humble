@@ -46,8 +46,8 @@ pytest.ini, conftest.py   源码测试入口
 包的路径不能有中文（ROS 的接口生成器不认），所以先复制到 WSL 主目录再构建：
 
 ```bash
-cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261028_v4 ~/
-cd ~/usv_ccs_sim_20261028_v4
+cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261028_v5 ~/
+cd ~/usv_ccs_sim_20261028_v5
 bash scripts/build_ccs.bash
 ```
 
@@ -62,7 +62,7 @@ bash scripts/build_ccs.bash
 终端 1（仿冒平台）：
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v4
+cd ~/usv_ccs_sim_20261028_v5
 source /opt/ros/humble/setup.bash && source install/setup.bash
 ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.5 \
     --route "0,0;12000,0" --targets "1,2500,-1500,0,10;2,9000,0,270,12,100,18"
@@ -71,7 +71,7 @@ ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.
 终端 2（导航栈，另开一个新终端）：
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v4
+cd ~/usv_ccs_sim_20261028_v5
 bash scripts/start_ccs.bash --relay-host 127.0.0.1 --origin 30.5,114.4 --sda-nm 0.5
 ```
 
@@ -118,16 +118,18 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 1. Windows（PowerShell），在本包的 Windows 副本里起 LaDDS 中继（窗口保持打开）：
 
    ```powershell
-   cd E:\CCS仿真交付\usv_ccs_sim_20261028_v4
+   cd E:\CCS仿真交付\usv_ccs_sim_20261028_v5
    powershell -ExecutionPolicy Bypass -File scripts\start_ladds_route_relay.ps1
    ```
 
    中继的 TCP 端自动绑在 WSL 虚拟网卡上；本机有多块网卡、LaDDS 要走指定网卡时加 `-BindIp <该网卡的 IPv4>`。
+   中继窗口里：WSL 侧连上、断开各一行；收到 0211 等任务报文、发出 0052/0053 时各一行；每 30 秒一行各主题收发包数
+   （0411、0141、0051 只计数不逐包打印）。同样的内容追加到 `%LOCALAPPDATA%\usv_ladds\relay_packets.log`。
 
 2. WSL：
 
    ```bash
-   cd ~/usv_ccs_sim_20261028_v4
+   cd ~/usv_ccs_sim_20261028_v5
    bash scripts/start_ccs.bash --host <平台 IP> --origin <场景附近的纬度,经度>
    ```
 
@@ -145,7 +147,7 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 nozzle 分配还要把 `jet_steering_basis` 改成 `"speed"`（舵效按实际航速估算）。生成一份改好的参数再启动：
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v4
+cd ~/usv_ccs_sim_20261028_v5
 sed -e 's/jet_allocation: "differential"/jet_allocation: "nozzle"/' \
     -e 's/jet_steering_basis: "thrust"/jet_steering_basis: "speed"/' \
     install/usv_ccs_bridge/share/usv_ccs_bridge/config/ccs_bridge.yaml > ~/ccs_bridge_nozzle.yaml
@@ -190,7 +192,7 @@ bash scripts/start_ccs.bash --host <平台 IP> --origin <纬度,经度> --bridge
 时沿用已设的值，观察终端必须与它一致，否则什么都看不到）：
 
 ```bash
-source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261028_v4/install/setup.bash
+source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261028_v5/install/setup.bash
 export ROS_DOMAIN_ID=45 ROS_LOCALHOST_ONLY=1
 ros2 topic echo /wamv/ccs/status
 ```
@@ -232,7 +234,7 @@ ros2 topic echo /wamv/ccs/status
 ## 运行源码测试（可选）
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v4
+cd ~/usv_ccs_sim_20261028_v5
 source /opt/ros/humble/setup.bash && source install/setup.bash
 export ROS_DOMAIN_ID=194 ROS_LOCALHOST_ONLY=1
 python3 -m pytest -q

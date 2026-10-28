@@ -46,6 +46,18 @@ class _Clock:
         return _Now()
 
 
+# 控制台日志替身：记下 (级别, 文字)。
+class _Logger:
+    def __init__(self):
+        self.lines = []
+
+    def info(self, text):
+        self.lines.append(("info", text))
+
+    def warning(self, text):
+        self.lines.append(("warning", text))
+
+
 class _Future:
     def __init__(self):
         self.callback = None
@@ -130,6 +142,11 @@ class _Harness:
         self.completions = []
         self.tx = _Publisher()
         self.progress_tx = _Publisher()
+        self.logger = _Logger()
+        self.notice_log = {}
+
+    def get_logger(self):
+        return self.logger
 
     def __getattr__(self, name):
         method = getattr(RouteNode, name, None)
@@ -340,6 +357,33 @@ def test_0053_reports_each_confirmed_waypoint_once_then_final_before_0052():
     node._navigation(_progress_status(record, 3, state='GOAL_REACHED'))
     assert node.progress_tx.messages[-1] == {'travelId': 61, 'taskIndex': 3}
     assert node.tx.messages == [{'travelId': 61, 'taskFinish': 1}]
+    # 每发一包 0053、0052 控制台各记一行，0053 在 0052 之前。
+    sent = [text for _level, text in node.logger.lines if text.startswith('发 005')]
+    assert len(sent) == 5 and sent[-2].startswith('发 0053') and 'taskIndex=3' in sent[-2]
+    assert sent[-1] == '发 0052 航线完成：travelId=61'
+
+
+# 控制台状态日志：同一执行同一状态只打一次；原因变了再打；等待类状态隔 NOTICE_REPEAT_SEC 秒重复提醒；问题类用 warning。
+def test_status_console_log_deduplicates_per_execution():
+    node = _Harness()
+    node.notice_log = {}
+    node._receive(_message(travel_id=61, points=_multi_points()))
+    record = node.book.active
+    for _ in range(3):
+        node._log_notice('ACTIVE', 'NAVIGATING', record)
+    node._log_notice('ACTIVE', 'PLANNING', record)
+    node._log_notice('WAITING_NAVIGATION', 'Navigation service unavailable', None)
+    node._log_notice('WAITING_NAVIGATION', 'Navigation service unavailable', None)
+    node.notice_log[('0211',)] = (node.notice_log[('0211',)][0], time.monotonic() - 31.0)
+    node._log_notice('WAITING_NAVIGATION', 'Navigation service unavailable', None)
+    node._log_notice('REJECTED', 'BUSY', record)
+
+    assert node.logger.lines == [
+        ('info', '0211 航线 travelId=61（3 个航点）：决策已受理，开始航行'),
+        ('info', '0211 航线：等待决策（导航状态或航线服务）（Navigation service unavailable）'),
+        ('info', '0211 航线：等待决策（导航状态或航线服务）（Navigation service unavailable）'),
+        ('warning', '0211 航线 travelId=61（3 个航点）：决策拒绝了这条航线（BUSY）'),
+    ]
 
 
 def test_0053_ignores_status_of_another_request_or_waypoint_count():
