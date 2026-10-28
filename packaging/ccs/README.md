@@ -23,7 +23,7 @@ docs/
   dynamic-collision-avoidance.md
                           动态避碰算法说明：目标预测、会遇局面、风险等级、候选机动与选择、参数
 src/core/...              12 个 ROS 2 包的源码（含测试）
-local/ladds/              放 LaDDS SDK 的位置（本包不带 SDK）
+local/ladds/              放 LaDDS SDK 的 LaDDS.dll 的位置（本包不带 SDK）
 pytest.ini, conftest.py   源码测试入口
 ```
 
@@ -37,16 +37,17 @@ pytest.ini, conftest.py   源码测试入口
       ros-humble-nav2-costmap-2d ros-humble-nav2-util ros-humble-nav2-msgs
   ```
 
-- 只有接真实后端时才需要：Windows 上的 Python 3（`python` 在 PATH 里），以及厂商的 LaDDS SDK（含 `LaDDS.dll` 和授权文件，
-  授权与机器绑定，本包不带），把 SDK 整个目录放进 `local\ladds\`。
+- 只有接真实后端时才需要：Windows 上的 64 位 Python 3（`python` 在 PATH 里），以及厂商的 LaDDS SDK **1.0.5 及以后**
+  （x86-win64 版，不需要授权文件；本包不带）：把 SDK 里的 `lib\LaDDS.dll` 复制到 `local\ladds\`。1.0.5 之前的 SDK
+  调用方式不同，中继会报“旧版 LaDDS SDK”。
 
 ## 第一步：复制到 WSL 并构建
 
 包的路径不能有中文（ROS 的接口生成器不认），所以先复制到 WSL 主目录再构建：
 
 ```bash
-cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261028_v2 ~/
-cd ~/usv_ccs_sim_20261028_v2
+cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261028_v3 ~/
+cd ~/usv_ccs_sim_20261028_v3
 bash scripts/build_ccs.bash
 ```
 
@@ -61,7 +62,7 @@ bash scripts/build_ccs.bash
 终端 1（仿冒平台）：
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v2
+cd ~/usv_ccs_sim_20261028_v3
 source /opt/ros/humble/setup.bash && source install/setup.bash
 ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.5 \
     --route "0,0;12000,0" --targets "1,2500,-1500,0,10;2,9000,0,270,12,100,18"
@@ -70,7 +71,7 @@ ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.
 终端 2（导航栈，另开一个新终端）：
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v2
+cd ~/usv_ccs_sim_20261028_v3
 bash scripts/start_ccs.bash --relay-host 127.0.0.1 --origin 30.5,114.4 --sda-nm 0.5
 ```
 
@@ -117,7 +118,7 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 1. Windows（PowerShell），在本包的 Windows 副本里起 LaDDS 中继（窗口保持打开）：
 
    ```powershell
-   cd E:\CCS仿真交付\usv_ccs_sim_20261028_v2
+   cd E:\CCS仿真交付\usv_ccs_sim_20261028_v3
    powershell -ExecutionPolicy Bypass -File scripts\start_ladds_route_relay.ps1
    ```
 
@@ -126,7 +127,7 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 2. WSL：
 
    ```bash
-   cd ~/usv_ccs_sim_20261028_v2
+   cd ~/usv_ccs_sim_20261028_v3
    bash scripts/start_ccs.bash --host <平台 IP> --origin <场景附近的纬度,经度>
    ```
 
@@ -144,7 +145,7 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 nozzle 分配还要把 `jet_steering_basis` 改成 `"speed"`（舵效按实际航速估算）。生成一份改好的参数再启动：
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v2
+cd ~/usv_ccs_sim_20261028_v3
 sed -e 's/jet_allocation: "differential"/jet_allocation: "nozzle"/' \
     -e 's/jet_steering_basis: "thrust"/jet_steering_basis: "speed"/' \
     install/usv_ccs_bridge/share/usv_ccs_bridge/config/ccs_bridge.yaml > ~/ccs_bridge_nozzle.yaml
@@ -189,7 +190,7 @@ bash scripts/start_ccs.bash --host <平台 IP> --origin <纬度,经度> --bridge
 时沿用已设的值，观察终端必须与它一致，否则什么都看不到）：
 
 ```bash
-source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261028_v2/install/setup.bash
+source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261028_v3/install/setup.bash
 export ROS_DOMAIN_ID=45 ROS_LOCALHOST_ONLY=1
 ros2 topic echo /wamv/ccs/status
 ```
@@ -214,6 +215,8 @@ ros2 topic echo /wamv/ccs/status
 | 本船航速、艏向突然跳变（例如航速一下变成几十节、艏向每秒变十几度） | 多半是平台或后端给的本船数据出了问题（本系统发的指令做不出这种变化）；先查平台那边，再重开场景 |
 | 平台对 `$OSCA`、`$OSBHV` 回 `ERR_NA` | 对端不支持避让上报，不影响 `$OSJET` |
 | 中继报“未找到 LaDDS.dll” | SDK 没放进 `local\ladds\`，见“运行环境” |
+| 中继报“没有 LaDDS_Init，是 1.0.5 之前的旧版 LaDDS SDK” | `local\ladds\` 里是旧版 `LaDDS.dll`，换成 1.0.5 的 |
+| 中继报“无法加载 LaDDS 动态库” | 多半是 Python 是 32 位，或 Windows 缺 Microsoft Visual C++ 2015–2022 运行库（x64），装上再试 |
 
 ## 改参数
 
@@ -229,7 +232,7 @@ ros2 topic echo /wamv/ccs/status
 ## 运行源码测试（可选）
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v2
+cd ~/usv_ccs_sim_20261028_v3
 source /opt/ros/humble/setup.bash && source install/setup.bash
 export ROS_DOMAIN_ID=194 ROS_LOCALHOST_ONLY=1
 python3 -m pytest -q

@@ -199,6 +199,13 @@ class LaDDSClient:
                 "请检查文件路径、位数和依赖库"
             ) from exc
 
+        # 1.0.5 起句柄先无参创建、再 LaDDS_Init 入域；旧版 SDK 没有 LaDDS_Init，直接给出换版提示。
+        if getattr(library, "LaDDS_Init", None) is None:
+            self._release_dll_directory()
+            raise LaDDSError(
+                f"{self._library_path!r} 没有 LaDDS_Init，是 1.0.5 之前的旧版 LaDDS SDK；"
+                "请换用 1.0.5 及以后的 SDK"
+            )
         try:
             self._configure_abi(library)
             version = library.LaDDS_GetVersion()
@@ -215,31 +222,35 @@ class LaDDSClient:
         callback = _RECV_CALLBACK(self._on_receive)
         try:
             try:
-                handle = library.LaDDS_Create(self._domain_id, self._ttl, self._bind_ip)
+                handle = library.LaDDS_Create()
             except Exception as exc:
                 raise LaDDSError(f"LaDDS_Create 调用失败: {exc}") from exc
             if not handle:
-                raise LaDDSError(
-                    "LaDDS_Create 返回空句柄；请检查动态库依赖、运行授权与网络配置"
-                )
+                raise LaDDSError("LaDDS_Create 返回空句柄；请检查 SDK 动态库与依赖库")
 
             try:
                 library.LaDDS_SetRecvCallback(handle, callback)
             except Exception as exc:
                 raise LaDDSError(f"LaDDS_SetRecvCallback 调用失败: {exc}") from exc
-            if self._encryption and not library.LaDDS_EnableEncryption(handle, 1):
+            # TTL、绑定 IP、加密都要在 LaDDS_Init 之前设；主题注册必须在 Init 之后（之前注册 SDK 会访问越界）。
+            library.LaDDS_SetTTL(handle, self._ttl)
+            if self._bind_ip:
+                library.LaDDS_SetBindIp(handle, self._bind_ip)
+            if self._encryption and not _encryption_function(library)(handle, 1):
+                raise LaDDSError("LaDDS 加密设置失败；请检查 SDK 加密支持")
+            if not library.LaDDS_Init(handle, self._domain_id):
                 raise LaDDSError(
-                    "LaDDS_EnableEncryption 失败；请检查 SDK 加密支持与运行授权"
+                    f"LaDDS_Init 数据域 {self._domain_id} 失败；请检查绑定 IP 与网络配置"
                 )
             for send_topic in self._send_topics:
                 if not library.LaDDS_RegPubTopic(handle, send_topic.encode("utf-8"), self._qos):
                     raise LaDDSError(
-                        f"LaDDS_RegPubTopic {send_topic!r} 失败；请检查发布主题、QoS 与运行授权"
+                        f"LaDDS_RegPubTopic {send_topic!r} 失败；请检查发布主题与 QoS"
                     )
             for receive_topic in self._receive_topics:
                 if not library.LaDDS_RegSubTopic(handle, receive_topic, self._qos):
                     raise LaDDSError(
-                        f"LaDDS_RegSubTopic {receive_topic!r} 失败；请检查订阅主题、QoS 与运行授权"
+                        f"LaDDS_RegSubTopic {receive_topic!r} 失败；请检查订阅主题与 QoS"
                     )
         except Exception as exc:
             if handle:
@@ -289,7 +300,7 @@ class LaDDSClient:
                 self._dst,
             )
             if not result:
-                raise LaDDSError("LaDDS_SendEx 失败；请检查主题注册、网络与授权状态")
+                raise LaDDSError("LaDDS_SendEx 失败；请检查主题注册与网络")
 
     def close(self) -> None:
         with self._operation_lock:
@@ -386,12 +397,16 @@ class LaDDSClient:
     def _configure_abi(library: object) -> None:
         library.LaDDS_GetVersion.argtypes = []
         library.LaDDS_GetVersion.restype = ctypes.c_char_p
-        library.LaDDS_Create.argtypes = [ctypes.c_int, ctypes.c_uint8, ctypes.c_char_p]
+        library.LaDDS_Create.argtypes = []
         library.LaDDS_Create.restype = ctypes.c_uint64
+        library.LaDDS_SetTTL.argtypes = [ctypes.c_uint64, ctypes.c_uint8]
+        library.LaDDS_SetTTL.restype = None
+        library.LaDDS_SetBindIp.argtypes = [ctypes.c_uint64, ctypes.c_char_p]
+        library.LaDDS_SetBindIp.restype = None
+        library.LaDDS_Init.argtypes = [ctypes.c_uint64, ctypes.c_int]
+        library.LaDDS_Init.restype = ctypes.c_int
         library.LaDDS_Destroy.argtypes = [ctypes.c_uint64]
         library.LaDDS_Destroy.restype = None
-        library.LaDDS_EnableEncryption.argtypes = [ctypes.c_uint64, ctypes.c_int]
-        library.LaDDS_EnableEncryption.restype = ctypes.c_int
         topic_args = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_int]
         library.LaDDS_RegPubTopic.argtypes = topic_args
         library.LaDDS_RegPubTopic.restype = ctypes.c_int
@@ -408,6 +423,17 @@ class LaDDSClient:
             ctypes.c_uint32,
         ]
         library.LaDDS_SendEx.restype = ctypes.c_int
+
+
+# 加密开关：1.0.5 头文件写 LaDDS_EnableEncryption，DLL 实际导出 LaDDS_SetEncryption，两个名字都认。
+def _encryption_function(library: object) -> Callable[[int, int], int]:
+    for name in ("LaDDS_EnableEncryption", "LaDDS_SetEncryption"):
+        function = getattr(library, name, None)
+        if function is not None:
+            function.argtypes = [ctypes.c_uint64, ctypes.c_int]
+            function.restype = ctypes.c_int
+            return function
+    raise LaDDSError("LaDDS SDK 没有加密接口（LaDDS_EnableEncryption / LaDDS_SetEncryption）")
 
 
 _RECV_CALLBACK = ctypes.CFUNCTYPE(

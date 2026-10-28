@@ -43,7 +43,7 @@ archive() { git -C "$repo" -c core.autocrlf=false archive --format=tar "$commit"
 archive "${paths[@]}" | tar -x -C "$dest"
 archive packaging/ccs | tar -x -C "$dest" --strip-components=2
 mkdir -p -- "$dest/local/ladds"
-printf '%s\n' 'Windows 上起 LaDDS 中继时，把厂商 LaDDS SDK 的整个目录（含 LaDDS.dll 和授权文件）放在这里。' \
+printf '%s\n' 'Windows 上起 LaDDS 中继时，把厂商 LaDDS SDK 1.0.5 及以后版本里的 lib\LaDDS.dll 复制到这里（不需要授权文件）。' \
     > "$dest/local/ladds/README.txt"
 {
     printf 'usv_ccs_sim\n'
