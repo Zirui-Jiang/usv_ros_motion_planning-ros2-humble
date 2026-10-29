@@ -8,6 +8,7 @@ import time
 from typing import Any, Callable, Dict, Optional, Sequence
 
 from rclpy.clock import Clock, ClockType
+from rclpy.logging import get_logging_directory
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from nav_msgs.msg import OccupancyGrid, Odometry
@@ -20,6 +21,13 @@ from .config import (
     drain_received,
     packet_info_json,
     receive_channel,
+)
+from .diagnostics import (
+    REPORT_PERIOD_SEC,
+    ProblemFile,
+    ReceiveReport,
+    bad_target_text,
+    payload_preview,
 )
 from .ladds_client import LaDDSClient
 from .obstacle_grid import ObstacleDisc, parse_obstacle_message, rasterize, target_discs
@@ -49,12 +57,12 @@ class LaDDSInboundNode(Node):
         self.header_cache = header_cache or HeaderCache()
         self._receive_failures = 0
         self._receive_failure_logged_at = 0.0
-        self._utf8_decode_failures = 0
         self._last_dropped_messages = 0
         self._last_dropped_warning = 0
-        self._ownship_decode_failures = 0
-        self._obstacle_decode_failures = 0
         self._obstacle_target_warnings = 0
+        # 收包统计和问题报文记录：解不开、数据不对的包告警，原因和原文写进 ROS 日志目录的问题日志。
+        self._problems = ProblemFile(get_logging_directory(), "usv_ladds_rx", self.get_logger().warning)
+        self._report = ReceiveReport(self._report_log, self._problems)
         # 最新 0411 船位（地图坐标），作为障碍栅格窗口的中心。
         self._ownship_xy: Optional[tuple[float, float]] = None
         # 最近一包有效 0411 的时刻（单调时钟）与是否已报过断流。
@@ -171,6 +179,11 @@ class LaDDSInboundNode(Node):
         self._poll_timer = self.create_timer(
             config.poll_interval_sec, self._poll_received
         )
+        self.create_timer(
+            REPORT_PERIOD_SEC,
+            lambda: self._report.summary(REPORT_PERIOD_SEC),
+            clock=Clock(clock_type=ClockType.STEADY_TIME),
+        )
 
     def _log_start(self, config: BridgeConfig) -> None:
         version = self.client.version if self.client is not None else "未知"
@@ -188,6 +201,15 @@ class LaDDSInboundNode(Node):
                 f"航线 {config.receive_topic}，完整航路 {config.full_route_receive_topic or '-'}，"
                 f"本船 {config.ownship_receive_topic}，QoS {config.qos}；等第一包 0411 本船数据"
             )
+        self.get_logger().info(
+            f"每 {REPORT_PERIOD_SEC:g} 秒汇总一次收到的 LaDDS 报文；解不开或数据不对的报文告警，"
+            f"原因和原文记入 {self._problems.path or '（没有 ROS 日志目录，只在终端提示）'}（有问题时才创建）"
+        )
+
+    # 收包统计的输出：warning 是问题包，info 是正常的周期汇总。
+    def _report_log(self, level: str, text: str) -> None:
+        logger = self.get_logger()
+        (logger.warning if level == "warning" else logger.info)(text)
 
     def _on_ownship_json(self, message: String) -> None:
         """接收节点订 0411 JSON 后解成决策和适配节点使用的 odom。"""
@@ -204,11 +226,11 @@ class LaDDSInboundNode(Node):
             payload = parse_ownship_payload(text)
             state = odometry_from_ownship_payload(payload, self._origin)
         except (AttributeError, TypeError, ValueError, ArithmeticError, KeyError) as exc:
-            self._ownship_decode_failures += 1
-            if _should_log_count(self._ownship_decode_failures):
-                self.get_logger().warning(
-                    f"0411 本船数据无效，已丢弃（第 {self._ownship_decode_failures} 次）：{exc}"
-                )
+            self._report.problem(
+                self.bridge_config.ownship_receive_topic or "0411",
+                f"0411 本船数据无效，已丢弃：{exc}",
+                text,
+            )
             return
         if self._ownship_at is None:
             self.get_logger().info(
@@ -245,15 +267,15 @@ class LaDDSInboundNode(Node):
     def _publish_targets(self, text: str) -> None:
         if self._targets_publisher is None and self._grid_publisher is None:
             return
+        topic = self.bridge_config.obstacle_receive_topic or "0141"
         try:
             content, wrapped = parse_obstacle_message(text)
         except (AttributeError, TypeError, ValueError, UnicodeError) as exc:
-            self._obstacle_decode_failures += 1
-            if _should_log_count(self._obstacle_decode_failures):
-                self.get_logger().warning(
-                    f"0141 目标数据无效，已丢弃（第 {self._obstacle_decode_failures} 次）：{exc}"
-                )
+            self._report.problem(topic, f"0141 目标数据无效，已丢弃：{exc}", text)
             return
+        bad_target = bad_target_text(content)
+        if bad_target:
+            self._report.problem(topic, f"0141 有目标经纬度无效，这些目标被跳过：{bad_target}", text)
         if self._targets_publisher is not None:
             message = String()
             # Bare input is forwarded unchanged; wrapped input exposes only content.
@@ -266,7 +288,7 @@ class LaDDSInboundNode(Node):
         if self._grid_publisher is None:
             return
         config = self.bridge_config
-        discs, skipped = target_discs(
+        discs, _ = target_discs(
             content,
             self._origin,
             default_radius=config.obstacle_default_radius,
@@ -274,12 +296,11 @@ class LaDDSInboundNode(Node):
         )
         dropped = self._publish_obstacle_grid(discs)
         self._last_obstacle_at = time.monotonic()
-        if skipped or dropped:
+        if dropped:
             self._obstacle_target_warnings += 1
             if _should_log_count(self._obstacle_target_warnings):
                 self.get_logger().warning(
-                    f"0141 有目标没画进障碍栅格：{skipped} 个没有有效经纬度，"
-                    f"{dropped} 个在 {config.obstacle_grid_max_size:g} 米窗口外"
+                    f"0141 有 {dropped} 个目标在 {config.obstacle_grid_max_size:g} 米窗口外，没画进障碍栅格"
                 )
 
     # 生成一张完整的障碍栅格并替换上一张；返回因超出窗口没有画出的目标数。
@@ -355,6 +376,7 @@ class LaDDSInboundNode(Node):
             self._report_dropped_messages(client)
 
         for packet in packets:
+            self._report.received(packet.topic)
             bytes_message = UInt8MultiArray()
             bytes_message.data = list(packet.payload)
             self._bytes_rx_publisher.publish(bytes_message)
@@ -365,12 +387,11 @@ class LaDDSInboundNode(Node):
 
             decoded = decode_utf8(packet.payload)
             if decoded is None:
-                self._utf8_decode_failures += 1
-                if _should_log_count(self._utf8_decode_failures):
-                    self.get_logger().warning(
-                        f"收到的 LaDDS {packet.topic} 报文不是 UTF-8 文本，只发到 /ladds/rx_bytes"
-                        f"（第 {self._utf8_decode_failures} 次）"
-                    )
+                self._report.problem(
+                    packet.topic,
+                    f"收到的 LaDDS {packet.topic} 报文不是 UTF-8 文本，只发到 /ladds/rx_bytes",
+                    packet.payload,
+                )
                 continue
 
             text_message = String()
@@ -397,15 +418,15 @@ class LaDDSInboundNode(Node):
             elif channel == "obstacle":
                 self._publish_targets(decoded)
             else:
-                self.get_logger().warning(
-                    f"收到没有配置的 LaDDS 主题 {packet.topic!r}，忽略"
+                self._report.problem(
+                    packet.topic, f"收到没有配置的 LaDDS 主题 {packet.topic!r}，忽略", packet.payload
                 )
 
-    # 任务类报文（航线、停船、完整航路）很少，每包记一行，便于对照后端是否发到了。
+    # 任务类报文（航线、停船、完整航路）很少，每包记一行（带原文），便于对照后端是否发到了。
     def _log_task_packet(self, packet: Any, kind: str) -> None:
-        text = " ".join(packet.payload[:600].decode("utf-8", errors="replace").split())[:160]
         self.get_logger().info(
-            f"收到 {packet.topic} {kind}（{len(packet.payload)} 字节），交给航路适配节点：{text}"
+            f"收到 {packet.topic} {kind}（{len(packet.payload)} 字节），交给航路适配节点："
+            f"{payload_preview(packet.payload)}"
         )
 
     def _report_dropped_messages(self, client: Any) -> None:
@@ -426,6 +447,7 @@ class LaDDSInboundNode(Node):
 
     def close(self) -> None:
         """Release the native transport handle; safe to call more than once."""
+        self._problems.close()
         client, self.client = self.client, None
         if client is None:
             return

@@ -10,6 +10,8 @@ from typing import Any, Mapping
 from common.geodesy import GeoReference, heading_to_yaw
 from common.math_helper import quaternion_yaw
 
+from .diagnostics import coordinate_hint
+
 
 KNOTS_PER_METRE_PER_SECOND = 3600.0 / 1852.0
 METRES_PER_SECOND_PER_KNOT = 1852.0 / 3600.0
@@ -104,7 +106,10 @@ def odometry_from_ownship_payload(
     if not -20.0 <= speed_knots <= 200.0:
         raise ValueError("0411 speed is outside the documented -20..200 knot range")
     if not -180.0 <= longitude <= 180.0 or not -90.0 <= latitude <= 90.0:
-        raise ValueError("0411 coordinates are outside WGS84 ranges")
+        raise ValueError(
+            f"0411 coordinates are outside WGS84 ranges: latitude={latitude!r}, longitude={longitude!r}"
+            f"{coordinate_hint(latitude, longitude)}"
+        )
     x, y, _ = origin.to_local(latitude, longitude)
     yaw = heading_to_yaw(heading)
     half = yaw / 2.0

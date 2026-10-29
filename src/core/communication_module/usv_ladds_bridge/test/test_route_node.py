@@ -58,6 +58,15 @@ class _Logger:
         self.lines.append(("warning", text))
 
 
+# 问题日志替身：记下写入的每一行。
+class _Problems:
+    def __init__(self):
+        self.lines = []
+
+    def write(self, text):
+        self.lines.append(text)
+
+
 class _Future:
     def __init__(self):
         self.callback = None
@@ -144,6 +153,7 @@ class _Harness:
         self.progress_tx = _Publisher()
         self.logger = _Logger()
         self.notice_log = {}
+        self.problems = _Problems()
 
     def get_logger(self):
         return self.logger
@@ -519,6 +529,23 @@ def test_invalid_packet_does_not_interrupt_existing_navigation():
     assert node.book.active is first
     assert node.cancel_client.requests == []
     assert node.notices[-1][0] == 'INVALID_TASK'
+
+
+# 0211 航点填成 Web 墨卡托米：状态原因写出原值和换算出的度，问题日志另记原因和报文原文。
+def test_invalid_packet_reason_and_text_go_to_problem_log():
+    node = _Harness()
+    message = _message(points=[{'type': 1, 'latitude': 3632749.14,
+                                'longitude': 13692297.37, 'speed': 4}])
+
+    node._receive(message)
+
+    state, reason, _ = node.notices[-1]
+    assert state == 'INVALID_TASK'
+    assert 'points[0].latitude must be in [-90, 90], got 3632749.14' in reason
+    assert '纬度 31.000000°、经度 123.000000°' in reason
+    assert node.problems.lines == [
+        f'0211 航线报文无效，已丢弃：{reason}；原文：{message.data}']
+    assert node.client.requests == []
 
 
 def test_cancel_timeout_keeps_same_future_and_waits_for_late_success():

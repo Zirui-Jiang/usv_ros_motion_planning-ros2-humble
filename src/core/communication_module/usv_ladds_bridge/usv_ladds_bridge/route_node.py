@@ -7,6 +7,7 @@ from collections import deque
 
 import rclpy
 from rclpy.clock import Clock, ClockType
+from rclpy.logging import get_logging_directory
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rcl_interfaces.msg import ParameterDescriptor
@@ -17,6 +18,7 @@ from usv_navigation_interfaces.msg import RouteWaypoint as RouteWaypointMessage
 from usv_navigation_interfaces.srv import NavigateRoute, StopNavigation
 from common.geodesy import GeoReference
 
+from .diagnostics import ProblemFile, payload_preview
 from .leg_state import LegBook
 from .route_locate import locate_vessel, make_segment_report, parse_full_route
 from .route_task import parse_route
@@ -150,6 +152,8 @@ class RouteNode(Node):
         self.last_warning = ('', 0.)
         # 控制台状态日志去重：执行（或报文类别）→ ((状态, 原因), 打出时刻)。
         self.notice_log = {}
+        # 无效的 0211/0254/0331 连同原文记进问题日志（与 usv_ladds_rx 同一份文件）。
+        self.problems = ProblemFile(get_logging_directory(), 'usv_ladds_route', self.get_logger().warning)
         self.get_logger().info(
             f'0211 航路适配节点已启动：地图原点 {self.origin.latitude}, {self.origin.longitude}，'
             f'坐标系 {self.frame}，航速单位节，航点到达半径 {self.waypoint_radius:g} 米；'
@@ -265,11 +269,16 @@ class RouteNode(Node):
             self.get_logger().warning(text)
             self.last_warning = (text, now)
 
+    # 无效报文的原因和原文写进问题日志（控制台已由 _notice 提示）。
+    def _record_invalid(self, kind, error, text):
+        self.problems.write(f'{kind}报文无效，已丢弃：{error}；原文：{payload_preview(text)}')
+
     def _receive(self, message):
         try:
             leg = parse_route(message.data, self.origin)
         except (ValueError, TypeError) as error:
             self._notice('INVALID_TASK', str(error))
+            self._record_invalid('0211 航线', error, message.data)
             return
         self._queue_route(leg)
 
@@ -289,6 +298,7 @@ class RouteNode(Node):
             route = parse_full_route(message.data, self.origin)
         except (ValueError, TypeError) as error:
             self._notice('INVALID_FULL_ROUTE', str(error))
+            self._record_invalid('0254 完整航路', error, message.data)
             return
         self.pending_full_route = (route, time.monotonic())
         self._answer_full_route()
@@ -344,6 +354,7 @@ class RouteNode(Node):
             warnings = parse_stop(message.data)
         except (ValueError, TypeError) as error:
             self._notice('INVALID_STOP', str(error))
+            self._record_invalid('0331 停船', error, message.data)
             return
         for warning in warnings:
             self._warning(warning)

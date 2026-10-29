@@ -3,6 +3,7 @@
 import json
 import math
 import time
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -68,8 +69,12 @@ class _Harness:
     _receive_full_route = RouteNode._receive_full_route
     _answer_full_route = RouteNode._answer_full_route
     _odometry = RouteNode._odometry
+    _record_invalid = RouteNode._record_invalid
 
     def __init__(self):
+        # 问题日志替身：write 记下每一行。
+        self.problems = SimpleNamespace(lines=[])
+        self.problems.write = self.problems.lines.append
         self.origin = ORIGIN
         self.waypoint_radius = 3.0
         self.vessel_pose = None
@@ -151,6 +156,8 @@ def test_invalid_0254_is_reported_and_keeps_the_pending_query():
 
     assert node.notices[-1][0] == "INVALID_FULL_ROUTE"
     assert "taskPoints" in node.notices[-1][1]
+    assert node.problems.lines == [
+        f'0254 完整航路报文无效，已丢弃：{node.notices[-1][1]}；原文：{{"content": {{"travelId": 3}}, "head": {{}}}}']
     assert node.pending_full_route is pending
     assert not node.segment_tx.messages
 

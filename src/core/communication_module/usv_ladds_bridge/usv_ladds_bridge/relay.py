@@ -16,14 +16,14 @@ from .ladds_client import LaDDSClient, LaDDSError
 from .wire import FrameReader, WireProtocolError, encode_frame, max_frame_bytes
 
 
-# 中继逐包日志：高频主题（默认 0411/0141/0051）不逐包记，其余收到、发出的每包记一行时间、主题、长度、
-# 去向和报文开头，同时写到窗口和可选的日志文件，用来判断报文有没有到中继、有没有发出去；
-# 桥连上、断开各记一行；所有主题（含高频的）按周期汇总收发包数。
+# 中继逐包日志：收到、发出的每包记一行时间、主题、长度、去向和报文开头，同时写到窗口和可选的日志文件，
+# 用来判断报文有没有到中继、有没有发出去；高频主题（默认 0411/0141/0051）收到时只记第一包，之后每次周期汇总
+# 附上这段时间最近一包的原文；桥连上、断开各记一行；所有主题按周期汇总收发包数。
 class PacketLog:
     """Thread-safe per-packet relay log; called from the SDK callback thread."""
 
     def __init__(self, quiet_topics: Iterable[str] = ("0411", "0141", "0051"), path: str = "",
-                 stream=None, preview: int = 160) -> None:
+                 stream=None, preview: int = 400) -> None:
         self._quiet = frozenset(quiet_topics)
         self._stream = sys.stdout if stream is None else stream
         self._file = open(path, "a", encoding="utf-8") if path else None
@@ -32,16 +32,26 @@ class PacketLog:
         self._received: Counter = Counter()
         self._sent: Counter = Counter()
         self._dropped = 0
+        # 已记过第一包的高频主题；高频主题这段时间收到的最近一包，汇总时显示。
+        self._seen = set()
+        self._latest = {}
 
     def observe(self, packet, queued: bool) -> None:
+        first = False
         with self._lock:
             self._received[packet.topic] += 1
             self._dropped += 0 if queued else 1
-        if packet.topic in self._quiet:
+            if packet.topic in self._quiet:
+                self._latest[packet.topic] = packet
+                first = packet.topic not in self._seen
+                self._seen.add(packet.topic)
+        if packet.topic in self._quiet and not first:
             return
         state = "已排队转给 WSL" if queued else "中继接收队列已满，丢弃"
-        self.note(f"收到 {packet.topic}（数据域 {packet.domain_id}，{len(packet.payload)} 字节，"
-                  f"信源 {packet.src}，信宿 {packet.dst}），{state}：{self._text(packet.payload)}")
+        what = f"{packet.topic} 第一包" if first else packet.topic
+        later = "；之后不逐包记，汇总时显示最近一包" if first else ""
+        self.note(f"收到 {what}（数据域 {packet.domain_id}，{len(packet.payload)} 字节，"
+                  f"信源 {packet.src}，信宿 {packet.dst}），{state}：{self._text(packet.payload)}{later}")
 
     # WSL 侧要发的包：成功的高频主题只计数，失败的一律记。
     def sent(self, topic: str, payload: bytes, error: Optional[str] = None) -> None:
@@ -53,11 +63,12 @@ class PacketLog:
             return
         self.note(f"发出 {topic} 失败：{error}；报文：{self._text(payload)}")
 
-    # 周期汇总一行：这段时间各主题收发包数和桥是否连着；取完清零。
+    # 周期汇总：一行这段时间各主题收发包数和桥是否连着，再每个高频主题一行最近一包的原文；取完清零。
     def summary(self, period: float, connected: bool) -> None:
         with self._lock:
             received, sent, dropped = self._received, self._sent, self._dropped
             self._received, self._sent, self._dropped = Counter(), Counter(), 0
+            latest, self._latest = self._latest, {}
 
         def counts(counter: Counter) -> str:
             return "、".join(f"{topic}×{counter[topic]}" for topic in sorted(counter)) or "无"
@@ -65,6 +76,10 @@ class PacketLog:
         bridge = "WSL 侧 LaDDS 桥已连接" if connected else "WSL 侧 LaDDS 桥未连接（等它连入）"
         lost = f"；接收队列满丢弃 {dropped} 包" if dropped else ""
         self.note(f"近 {period:g} 秒：收 {counts(received)}；发 {counts(sent)}{lost}；{bridge}")
+        for topic in sorted(latest):
+            packet = latest[topic]
+            self.note(f"  最近一包 {topic}（数据域 {packet.domain_id}，{len(packet.payload)} 字节）："
+                      f"{self._text(packet.payload)}")
 
     def _text(self, payload: bytes) -> str:
         text = payload[: self._preview * 4].decode("utf-8", errors="replace")
@@ -443,15 +458,15 @@ def main() -> None:
             packet_log.note(f"LaDDS 中继启动失败：监听 {args.listen}:{args.port} 出错"
                             f"（端口被占用，可能已开着一个中继；或地址不是本机网卡）：{exc}")
             sys.exit(1)
-        summary = (f"每 {args.summary_period:g} 秒汇总一次收发包数" if args.summary_period > 0
-                   else "不做周期汇总")
+        summary = (f"每 {args.summary_period:g} 秒汇总一次收发包数，并显示这些主题收到的最近一包"
+                   if args.summary_period > 0 else "不做周期汇总")
         for line in (
             f"LaDDS 中继已启动：SDK {dds.version or '未知'}，DLL {args.library}，数据域 {args.domain_id}，"
             f"QoS {args.qos}，绑定 IP {args.bind_ip or '所有活跃网卡'}",
             f"  订阅（LaDDS → WSL）：{' '.join(dds.receive_topics)}",
             f"  发布（WSL → LaDDS）：{' '.join(dds.send_topics)}",
             f"  逐包日志：窗口{'、' + args.packet_log if args.packet_log else ''}；"
-            f"{'、'.join(quiet) or '无'} 不逐包记，{summary}",
+            f"{'、'.join(quiet) or '无'} 收到时只记第一包，{summary}",
             f"  等待 WSL 侧 LaDDS 桥（start_ccs.bash 等）连入 {server.address[0]}:{server.address[1]} …",
         ):
             packet_log.note(line)

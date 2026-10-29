@@ -10,7 +10,7 @@ import pytest
 
 rclpy = pytest.importorskip("rclpy")
 
-from nav_msgs.msg import OccupancyGrid  # noqa: E402
+from nav_msgs.msg import OccupancyGrid, Odometry  # noqa: E402
 from rclpy.executors import SingleThreadedExecutor  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
@@ -138,6 +138,53 @@ def test_0141_packets_replace_the_obstacle_grid(ros, prefix):
         clients[0].incoming.append(Packet(1, "0141", b'{"count":2,"targets":[]}'))
         spin_until(executor, lambda: False, timeout=0.3)
         assert len(grids) == 3
+    finally:
+        executor.shutdown()
+        driver.destroy_node()
+        node.close()
+        node.destroy_node()
+
+
+# 0411 坐标填成 Web 墨卡托米：不发 odom，问题日志记下原因（含换算出的度）和原文；之后的有效 0411 照常发 odom。
+def test_invalid_0411_is_recorded_with_reason_and_text(ros, prefix, ros_log_dir):
+    clients = []
+
+    def factory(**settings):
+        clients.append(FakeClient(**settings))
+        return clients[-1]
+
+    node = LaDDSInboundNode(tcp_client_factory=factory)
+    driver = rclpy.create_node("rx_ownship_driver_" + uuid.uuid4().hex[:8])
+    odoms = []
+    driver.create_subscription(Odometry, prefix + "/odom", odoms.append,
+                               QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(driver)
+    head = {"packageSeq": 1, "sendPlatform": 1000, "recvPlatform": 1001}
+
+    def problem_files():
+        return list(ros_log_dir.glob("ladds_rx_problems_*.log"))
+
+    try:
+        bad = {"content": {"longitude": 13692297.37, "latitude": 3632749.14, "speed": 3.0,
+                           "heading": 45.0, "angularZ": 0.0}, "head": head}
+        clients[0].incoming.append(Packet(1, "0411", json.dumps(bad).encode("utf-8")))
+        assert spin_until(executor, problem_files)
+        text = problem_files()[0].read_text(encoding="utf-8")
+        assert ("[usv_ladds_rx] 0411 本船数据无效，已丢弃：0411 coordinates are outside WGS84 ranges: "
+                "latitude=3632749.14, longitude=13692297.37") in text
+        assert "纬度 31.000000°、经度 123.000000°" in text
+        assert '原文：{"content": {"longitude": 13692297.37, "latitude": 3632749.14' in text
+        assert odoms == []
+
+        latitude, longitude, _ = ORIGIN.to_geographic(10.0, 20.0)
+        good = {"content": {"longitude": longitude, "latitude": latitude, "speed": 3.0,
+                            "heading": 45.0, "angularZ": 0.0}, "head": head}
+        clients[0].incoming.append(Packet(1, "0411", json.dumps(good).encode("utf-8")))
+        assert spin_until(executor, lambda: odoms)
+        assert odoms[-1].pose.pose.position.x == pytest.approx(10.0, abs=1e-3)
+        assert odoms[-1].pose.pose.position.y == pytest.approx(20.0, abs=1e-3)
     finally:
         executor.shutdown()
         driver.destroy_node()

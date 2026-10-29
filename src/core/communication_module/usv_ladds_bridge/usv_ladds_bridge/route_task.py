@@ -10,6 +10,7 @@ from typing import Optional, Tuple
 
 from common.geodesy import GeoReference
 
+from .diagnostics import coordinate_hint
 from .single_leg import (
     KNOT_TO_METRES_PER_SECOND,
     _required,
@@ -133,10 +134,11 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         speed_knots = _require_finite_number(
             f"{label}.speed", _required_point(point, "speed", label)
         )
+        hint = coordinate_hint(latitude, longitude)
         if not -90.0 <= latitude <= 90.0:
-            raise ValueError(f"{label}.latitude must be in [-90, 90]")
+            raise ValueError(f"{label}.latitude must be in [-90, 90], got {latitude!r}{hint}")
         if not -180.0 <= longitude <= 180.0:
-            raise ValueError(f"{label}.longitude must be in [-180, 180]")
+            raise ValueError(f"{label}.longitude must be in [-180, 180], got {longitude!r}{hint}")
         if speed_knots <= 0.0:
             raise ValueError(f"{label}.speed must be positive")
         normalized.append((latitude, longitude, speed_knots, point_type))

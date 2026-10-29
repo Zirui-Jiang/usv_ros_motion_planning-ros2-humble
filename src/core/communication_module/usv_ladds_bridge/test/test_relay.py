@@ -433,7 +433,7 @@ def test_older_relay_hello_without_topics_is_unknown(relay_pair):
     assert client.send_topics is None
 
 
-# 逐包日志：高频主题不记；其余每包一行（主题、长度、是否入队、压掉空白的报文开头），窗口和文件各一份。
+# 逐包日志：高频主题只记第一包；其余每包一行（主题、长度、是否入队、压掉空白的报文开头），窗口和文件各一份。
 def test_packet_log_skips_quiet_topics_and_records_drops(tmp_path):
     import io
     from usv_ladds_bridge.relay import PacketLog
@@ -442,21 +442,25 @@ def test_packet_log_skips_quiet_topics_and_records_drops(tmp_path):
     path = tmp_path / "relay_packets.log"
     log = PacketLog(("0411", "0141"), str(path), stream=stream, preview=40)
     log.observe(ReceivedPacket(1, "0411", b'{"latitude": 1}', 0, 0), True)
+    log.observe(ReceivedPacket(1, "0411", b'{"latitude": 2}', 0, 0), True)
     log.observe(ReceivedPacket(1, "0254", b'{\n    "content": {\n        "travelId": 5\n    }\n}', 3, 4),
                 True)
     log.observe(ReceivedPacket(1, "0211", b"\xff\xfe", 0, 0), False)
     log.close()
 
     lines = stream.getvalue().splitlines()
-    assert len(lines) == 2
+    assert len(lines) == 3
     assert lines[0].startswith("[中继 ")
-    assert "收到 0254（数据域 1，48 字节，信源 3，信宿 4），已排队转给 WSL：" in lines[0]
-    assert lines[0].endswith('{ "content": { "travelId": 5 } }')
-    assert "收到 0211" in lines[1] and "中继接收队列已满，丢弃" in lines[1]
+    assert lines[0].endswith('收到 0411 第一包（数据域 1，15 字节，信源 0，信宿 0），已排队转给 WSL：'
+                             '{"latitude": 1}；之后不逐包记，汇总时显示最近一包')
+    assert "收到 0254（数据域 1，48 字节，信源 3，信宿 4），已排队转给 WSL：" in lines[1]
+    assert lines[1].endswith('{ "content": { "travelId": 5 } }')
+    assert "收到 0211" in lines[2] and "中继接收队列已满，丢弃" in lines[2]
     assert path.read_text(encoding="utf-8").splitlines() == lines
 
 
-# 发出的包：成功的高频主题只计数，其余每包一行；失败的一律记；周期汇总列出各主题收发包数和丢包，取完清零。
+# 发出的包：成功的高频主题只计数，其余每包一行；失败的一律记；周期汇总列出各主题收发包数和丢包，
+# 再附高频主题这段时间收到的最近一包，取完清零。
 def test_packet_log_records_sends_and_periodic_summary():
     import io
     from usv_ladds_bridge.relay import PacketLog
@@ -464,7 +468,7 @@ def test_packet_log_records_sends_and_periodic_summary():
     stream = io.StringIO()
     log = PacketLog(("0411", "0051"), stream=stream, preview=40)
     log.observe(ReceivedPacket(1, "0411", b"{}", 0, 0), True)
-    log.observe(ReceivedPacket(1, "0411", b"{}", 0, 0), False)
+    log.observe(ReceivedPacket(1, "0411", b'{"latitude": 3632749.14}', 0, 0), False)
     log.observe(ReceivedPacket(1, "0211", b'{"travelId":3}', 0, 0), True)
     log.sent("0051", b'{"state":1}')
     log.sent("0053", b'{"travelId":3,"taskIndex":1}')
@@ -474,10 +478,12 @@ def test_packet_log_records_sends_and_periodic_summary():
 
     lines = [line.split("] ", 1)[1] for line in stream.getvalue().splitlines()]
     assert lines == [
+        "收到 0411 第一包（数据域 1，2 字节，信源 0，信宿 0），已排队转给 WSL：{}；之后不逐包记，汇总时显示最近一包",
         '收到 0211（数据域 1，14 字节，信源 0，信宿 0），已排队转给 WSL：{"travelId":3}',
         '发出 0053（28 字节）：{"travelId":3,"taskIndex":1}',
         '发出 0052 失败：SDK SendEx returned 0；报文：{"travelId":3}',
         "近 30 秒：收 0211×1、0411×2；发 0051×1、0053×1；接收队列满丢弃 1 包；WSL 侧 LaDDS 桥已连接",
+        '  最近一包 0411（数据域 1，24 字节）：{"latitude": 3632749.14}',
         "近 30 秒：收 无；发 无；WSL 侧 LaDDS 桥未连接（等它连入）",
     ]
 

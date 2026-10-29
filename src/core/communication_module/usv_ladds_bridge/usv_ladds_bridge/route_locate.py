@@ -9,6 +9,7 @@ from typing import Optional, Tuple
 
 from common.geodesy import GeoReference
 
+from .diagnostics import coordinate_hint
 from .route_task import _required_point
 from .single_leg import _required, _require_exact_integer, _require_finite_number
 
@@ -101,10 +102,11 @@ def parse_full_route(text: str, origin: GeoReference) -> FullRoute:
             longitude = _require_finite_number(
                 f"{point_label}.longitude", _required_point(point, "longitude", point_label)
             )
+            hint = coordinate_hint(latitude, longitude)
             if not -90.0 <= latitude <= 90.0:
-                raise ValueError(f"{point_label}.latitude must be in [-90, 90]")
+                raise ValueError(f"{point_label}.latitude must be in [-90, 90], got {latitude!r}{hint}")
             if not -180.0 <= longitude <= 180.0:
-                raise ValueError(f"{point_label}.longitude must be in [-180, 180]")
+                raise ValueError(f"{point_label}.longitude must be in [-180, 180], got {longitude!r}{hint}")
             points.append((latitude, longitude))
         normalized.append((task_no, points))
     if len({task_no for task_no, _ in normalized}) != len(normalized):
