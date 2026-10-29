@@ -34,6 +34,8 @@
     lookahead_time: 6.0
     lookahead_min: 30.0
     reference_timeout: 5.0
+    # 0331 刹停：动力、方位角归零，船速降到这么多节以下算停住，向决策回报。
+    brake_stop_knots: 0.5
     # 动态避碰：按决策的避让机动上报 $OSCA 和 $OSBHV（CA/RV）；离回归起点不到这么多米即报复航。
     report_avoidance: true
     avoidance_arrive_distance: 60.0

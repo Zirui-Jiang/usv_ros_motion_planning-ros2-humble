@@ -46,8 +46,8 @@ pytest.ini, conftest.py   源码测试入口
 包的路径不能有中文（ROS 的接口生成器不认），所以先复制到 WSL 主目录再构建：
 
 ```bash
-cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261028_v5 ~/
-cd ~/usv_ccs_sim_20261028_v5
+cp -r /mnt/e/CCS仿真交付/usv_ccs_sim_20261029_v6 ~/
+cd ~/usv_ccs_sim_20261029_v6
 bash scripts/build_ccs.bash
 ```
 
@@ -62,7 +62,7 @@ bash scripts/build_ccs.bash
 终端 1（仿冒平台）：
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v5
+cd ~/usv_ccs_sim_20261029_v6
 source /opt/ros/humble/setup.bash && source install/setup.bash
 ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.5 \
     --route "0,0;12000,0" --targets "1,2500,-1500,0,10;2,9000,0,270,12,100,18"
@@ -71,7 +71,7 @@ ros2 run usv_ccs_bridge fake_ccs_server --relay-port 17880 --minutes 12 --sda 0.
 终端 2（导航栈，另开一个新终端）：
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v5
+cd ~/usv_ccs_sim_20261029_v6
 bash scripts/start_ccs.bash --relay-host 127.0.0.1 --origin 30.5,114.4 --sda-nm 0.5
 ```
 
@@ -118,7 +118,7 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 1. Windows（PowerShell），在本包的 Windows 副本里起 LaDDS 中继（窗口保持打开）：
 
    ```powershell
-   cd E:\CCS仿真交付\usv_ccs_sim_20261028_v5
+   cd E:\CCS仿真交付\usv_ccs_sim_20261029_v6
    powershell -ExecutionPolicy Bypass -File scripts\start_ladds_route_relay.ps1
    ```
 
@@ -130,7 +130,7 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 2. WSL：
 
    ```bash
-   cd ~/usv_ccs_sim_20261028_v5
+   cd ~/usv_ccs_sim_20261029_v6
    bash scripts/start_ccs.bash --host <平台 IP> --origin <场景附近的纬度,经度>
    ```
 
@@ -141,14 +141,21 @@ ROS 域、平台端口和中继端口（仿冒平台 `--port`、`--relay-port`�
 
 3. 流程：适配节点只连上平台，收到的握手、场景数据报文只提示一次、不处理。连上**不会开船**：要等后端下发航线任务
    （用户在前端画线、下发 0211），决策给出参考轨迹后适配节点才开始每秒发 `$OSJET`，决策判出新的会遇局面时发 `$COLTYP`，
-   避让时上报 `$OSCA`、`$OSBHV`。任务结束、取消或收到 0331 后发停船指令（纵向推力 0）。
+   避让时上报 `$OSCA`、`$OSBHV`。任务的结束方式：
+   - 到达：最后一个航点进入终点判定半径（20 米）即算完成，发 0052；之后停船（纵向推力 0）并保持艏向。
+   - 换航线：执行中收到新的 0211，先取消旧航线：动力、方位角立即归零（不再保持艏向），新航线一两秒内接上。
+   - 0331：动力、方位角立即归零，船靠阻力减速（不倒车，也不保持艏向：喷泵倒车推力比正车弱得多，差速保艏向会推着船
+     一直往前走）；船速降到 0.5 节（`brake_stop_knots`）以下算停住，不发 0052。
+
+   CCS 包不启动航控节点 `usv_control`，由适配节点代替它向决策报到（control 心跳）并回报实际发出的动力；
+   决策靠这份回报确认取消、到达和停住。
 
 推力分配默认是交付的分配器（`jet_allocation: "differential"`：左右动力差转艏、方位角恒 0），对端不用改参数。平台若对推力差
 几乎不响应（船转不动），改用喷口偏转（`jet_allocation: "nozzle"`：两台同动力、喷口同角度偏转）。平台不给速度表、船又加不起速时，
 nozzle 分配还要把 `jet_steering_basis` 改成 `"speed"`（舵效按实际航速估算）。生成一份改好的参数再启动：
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v5
+cd ~/usv_ccs_sim_20261029_v6
 sed -e 's/jet_allocation: "differential"/jet_allocation: "nozzle"/' \
     -e 's/jet_steering_basis: "thrust"/jet_steering_basis: "speed"/' \
     install/usv_ccs_bridge/share/usv_ccs_bridge/config/ccs_bridge.yaml > ~/ccs_bridge_nozzle.yaml
@@ -206,7 +213,7 @@ bash scripts/start_ccs.bash --host <平台 IP> --origin <纬度,经度> --bridge
 时沿用已设的值，观察终端必须与它一致，否则什么都看不到）：
 
 ```bash
-source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261028_v5/install/setup.bash
+source /opt/ros/humble/setup.bash && source ~/usv_ccs_sim_20261029_v6/install/setup.bash
 export ROS_DOMAIN_ID=45 ROS_LOCALHOST_ONLY=1
 ros2 topic echo /wamv/ccs/status
 ```
@@ -226,6 +233,7 @@ ros2 topic echo /wamv/ccs/status
 | 提示 `收到平台 @SCINFO：握手和场景数据由其他系统负责，本节点不处理` | 正常：平台把握手报文也发到了本连接，按分工不处理，每种只提示一次 |
 | 回执日志里 `$OSJET` 一直失败（如 `ERR_FIELD`） | 平台不接受这条控制，记下错误码与平台方核对格式；终端每 5 秒提示一次 |
 | 代价地图打印 `Timed out waiting for transform` | 收到第一包 0411 之前都会这样，正常 |
+| 下发第二条航线后一直交替打印“正在取消上一条航线（等零推力确认）”“等待取消上一条航线（… acknowledgement timed out）”，旧航线到终点也不发 0052 | 20261028 的 v5 及更早的包的问题：适配节点没向决策回报动力，决策等不到“已零推力”。换用新包；旧包只能每条新航线前重启 `start_ccs.bash` 再让后端重发 0211 |
 | `ros2 topic echo` 什么都没有 | 观察终端的 `ROS_DOMAIN_ID`、`ROS_LOCALHOST_ONLY` 与导航栈不一致 |
 | 一开场就一直“紧急处置，请求人工接管”，船沿原航线直开 | 找不到能在安全会遇距离外通过的机动。最常见是航线太短：避让后要在**下一个航点之前**回到航线，0.2 海里时偏出加回归就要约 1 千米航线，0.5 海里时要两三千米；中间的航点即使在同一条直线上也算。测会遇场景时把航线画成一条够长的直线（越过预计会遇点两三千米以上）、中间不放航点，目标开在安全会遇距离几倍以外 |
 | 目标已经很近时状态显示“紧迫局面”并请求人工接管 | 目标已进入安全会遇距离，任何机动都保不住这个距离，按设计请求人工接管；目标驶过让清后自动解除 |
@@ -241,7 +249,7 @@ ros2 topic echo /wamv/ccs/status
   `usv_ccs_bridge/bridge_node.py` 的 `PARAMETERS`。常改的：`controller`（`ccs` 交付的救援艇控制器，默认；`ladrc` 艏向环
   换成带扩张状态观测器的线性 ADRC；`simple` 简化版）、`jet_allocation`（`differential` 交付的推力分配，默认；`nozzle`
   两台同令、喷口偏转）、`wait_for_task`、`waypoint_radius`（航点到达半径，决定转角）、`default_speed_knots`、
-  `console_status_period`。
+  `brake_stop_knots`（0331 刹停时船速降到多少节以下算停住）、`console_status_period`。
 - 导航与避碰：`usv_ccs_bridge/config/navigation_overrides.yaml`（船体尺寸、最大航速、转艏率、代价地图，以及
   `planner.collision_avoidance` 段的避碰参数）。各参数的意义见 `docs/ccs-platform.md` 和 `docs/dynamic-collision-avoidance.md`。
 - 改包里的 YAML 后重新 `bash scripts/build_ccs.bash`；只改适配节点参数时也可以复制一份改好后用 `--bridge-params` 指定，不用重建。
@@ -249,13 +257,13 @@ ros2 topic echo /wamv/ccs/status
 ## 运行源码测试（可选）
 
 ```bash
-cd ~/usv_ccs_sim_20261028_v5
+cd ~/usv_ccs_sim_20261029_v6
 source /opt/ros/humble/setup.bash && source install/setup.bash
 export ROS_DOMAIN_ID=194 ROS_LOCALHOST_ONLY=1
 python3 -m pytest -q
 ```
 
-本机实测 872 项全部通过。不 `source install/setup.bash` 也能跑，但 ROS 相关的测试会跳过，跳过不算通过。
+本机实测 880 项全部通过。不 `source install/setup.bash` 也能跑，但 ROS 相关的测试会跳过，跳过不算通过。
 
 ## 验证情况与限制
 

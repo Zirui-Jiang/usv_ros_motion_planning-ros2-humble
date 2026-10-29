@@ -17,7 +17,7 @@
 | `usv_ladds_radar` | `usv_ladds_bridge` | 激光聚类转 0141；平台场景没有激光，空转 |
 | `mapping`、`costmap`、`usv_perception` | `usv_perception` | 建图（空转）、Nav2 滚动代价地图（0141 障碍层 + 膨胀层）、感知心跳 |
 | `usv_simulation` | `usv_decision` | 决策：全局规划、LOS 参考轨迹、动态避碰 |
-| `ccs_bridge` | `usv_ccs_bridge` | 适配节点：直连平台 TCP 13145，按决策参考发 `$OSJET`，上报 `$COLTYP`、`$OSCA`、`$OSBHV`，记回执 |
+| `ccs_bridge` | `usv_ccs_bridge` | 适配节点：直连平台 TCP 13145，按决策参考发 `$OSJET`，上报 `$COLTYP`、`$OSCA`、`$OSBHV`，记回执；顶替航控 `usv_control` 发 control 心跳和 `navigation/control_report` |
 
 导航参数以 WAM-V 的配置为底稿，`start_ccs.bash` 按 `usv_ccs_bridge/config/navigation_overrides.yaml` 逐键覆盖成救助艇参数
 后写成运行时副本（覆盖了底稿里没有的键会报错）；LaDDS 桥参数取 `usv_ladds_bridge` 的 `route.yaml`（话题换成 `/wamv`），
@@ -55,7 +55,18 @@ CCS 平台 ◀──(TCP 13145)── usv_ccs_bridge
 ## 4. 适配节点
 
 **何时发 `$OSJET`**：连着平台、0411 不过期（`odom_timeout` 3 秒）、并且已有航线任务（`wait_for_task: true`，决策发出了有效参考）
-时，每秒一条。断线或 0411 中断时停发，恢复后控制器从头接着算。任务结束、取消或收到 0331 停船时发停船指令（纵向推力 0、保持艏向）。
+时，每秒一条。断线或 0411 中断时停发，恢复后控制器从头接着算。
+
+**顶替航控**：CCS 包不起 `usv_control`，决策取消任务要等航控回报“实际输出为零”，到达和 0331 刹停完成也只认航控的回报，
+所以适配节点自己发 control 心跳（0.2 秒一次，0051 的航控模块状态也看它）和 `navigation/control_report`：带当前参考的任务号、
+序号和最近一条发成功的 `$OSJET` 动力（归一到 ±1）。任务的几种结束（代码见 `navigation_link.py`）：
+
+- 到达：最后一段进入执行端终点判定半径（`controller.goal_distance_tolerance`，20 米）即回报完成，不等停稳；决策判 GOAL_REACHED、
+  航路节点发 0052。之后停船：纵向推力 0、保持艏向。
+- 取消（换航线前、模块重启等）：决策撤销任务的参考一到，马上发一条动力、方位角全为 0 的 `$OSJET` 并回报，决策确认零输出后
+  新航线一两秒内接上。之后每秒照发零动力，直到新任务。
+- 0331 刹停：动力、方位角归零（不保持艏向：喷泵倒车推力远小于正车，差速保艏向的一正一负合起来仍向前推，船停不下来），
+  船速降到 `brake_stop_knots`（0.5 节）以下回报停住，决策判 STOPPED，不发 0052。
 
 **跟踪参考**：取决策参考轨迹上前视距离 `max(lookahead_min, lookahead_time × 航速)`（默认 30 米、6 秒）处的点，纯追踪求期望艏向；
 期望航速取参考轨迹的速度。参考超过 `reference_timeout`（5 秒）没更新就不用。

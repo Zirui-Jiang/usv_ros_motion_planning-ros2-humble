@@ -34,6 +34,12 @@ platform       Self-contained test against the stand-in platform: @SCOS and
                navigation/navigate_route request. Each scenario has its own map
                origin, the own-ship position in @SCOS.
 
+The CCS package runs no usv_control, so the adapter is the decision's control
+peer: it publishes a ``control`` heartbeat and ``navigation/control_report``
+with the power it actually sent. A cancelled task gets zero power at once, so
+the decision can confirm the cancellation and a new route can replace the old
+one; reaching the final goal and stopping under 0331 are reported as finished.
+
 Everything runs on the wall clock. The socket is read on a background thread;
 all protocol handling and ROS calls happen on the executor thread.
 """
@@ -49,6 +55,7 @@ import uuid
 import rclpy
 from geometry_msgs.msg import Pose2D, TransformStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.logging import get_logging_directory
 from rclpy.node import Node
@@ -59,7 +66,8 @@ from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
 from common.geodesy import GeoReference, heading_to_yaw
 from usv_ladds_bridge.obstacle_grid import ObstacleDisc, rasterize
-from usv_navigation_interfaces.msg import NavigationReference, RouteWaypoint
+from usv_navigation.heartbeat import HEARTBEAT_PERIOD
+from usv_navigation_interfaces.msg import ControlReport, ModuleHeartbeat, NavigationReference, RouteWaypoint
 from usv_navigation_interfaces.srv import NavigateRoute
 
 from . import protocol
@@ -70,7 +78,8 @@ from .encounter import classify_colregs, coltyp_items
 from .helm import HelmConfig, Telegraph, compass_from_yaw, desired_knots, pursue, rudder_order
 from .jet_control import JetControlConfig, RescueJetController, _adrc_defaults, _pi_defaults
 from .ladrc import LadrcConfig
-from .protocol import KNOT, NAUTICAL_MILE
+from .navigation_link import ReferenceLink, goal_tolerance
+from .protocol import KNOT, NAUTICAL_MILE, POWER_LIMIT
 from .reply_log import ReplyLog
 
 STATE_SOURCES = ("dds", "platform")
@@ -129,6 +138,8 @@ PARAMETERS = {
     "lookahead_time": 6.0,
     "lookahead_min": 30.0,
     "reference_timeout": 5.0,
+    # 0331 刹停：动力、方位角归零，船速降到这么多节以下算停住，向决策回报。
+    "brake_stop_knots": 0.5,
     # 按决策状态里的避碰机动上报 $OSCA（避让时机、改向角、复航时机）和 $OSBHV（CA、RV）；离回归起点不到
     # avoidance_arrive_distance（米）即报复航。
     "report_avoidance": True,
@@ -259,6 +270,17 @@ class CcsBridgeNode(Node):
         self.emergency = False
         self.route_client = self.create_client(NavigateRoute, "navigation/navigate_route")
         self.cancel_client = self.create_client(Trigger, "cancel_navigation")
+        # CCS 包不起航控 usv_control，本节点顶替它：发 control 心跳，回报最近一条发出去的 $OSJET 动力（左、右，%），
+        # 决策据此确认取消（换航线前）、到达终点和 0331 刹停完成。
+        self.session = uuid.uuid4().hex
+        self.link = ReferenceLink()
+        self.goal_tolerance = None
+        self.sent_power = (0, 0)
+        self.heartbeat_sequence = 0
+        self.heartbeat_pub = self.create_publisher(ModuleHeartbeat, "navigation/heartbeat", 10)
+        self.report_pub = self.create_publisher(ControlReport, "navigation/control_report", QoSProfile(
+            depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE))
+        self.create_timer(HEARTBEAT_PERIOD, self._heartbeat, clock=Clock(clock_type=ClockType.STEADY_TIME))
 
         self.scenario = ScenarioState()
         self.telegraph = None
@@ -768,7 +790,23 @@ class CcsBridgeNode(Node):
     # nozzle 分配和 simple 时两台同令），翻斗置 0；heading 为真北顺时针度。
     def _steer(self, x, y, heading, knots_now, dt):
         s = self.scenario
+        link = self.link
         speed = knots_now * KNOT
+        # 先判当前任务是否已到达终点、0331 刹停是否已停住：判到就不再跟踪，回报随本拍发出。
+        distance = link.reach(x, y, self.goal_tolerance)
+        if distance is not None:
+            self.reference = None
+            self.get_logger().info(f"到达终点：离终点 {distance:.0f} 米，不超过判定半径 {self.goal_tolerance:g} 米，"
+                                   "向决策回报任务完成；之后停船并保持艏向")
+        if link.stop_reached(knots_now, self.p["brake_stop_knots"]):
+            self.get_logger().info(f"0331 刹停：船速 {knots_now:.1f} 节，不超过 {self.p['brake_stop_knots']:g} 节，"
+                                   "算停住，向决策回报")
+        if link.zero_output or link.braking:
+            # 撤销的任务和 0331 刹停都是动力、方位角归零。刹停不保持艏向：喷泵倒车推力比正车弱得多，
+            # 差速保艏向的一正一负合起来仍向前推，船会一直以一节多的速度往前走、停不下来。
+            self._send_zero("idle" if link.zero_output else "braking")
+            self._publish_report()
+            return
         guidance = None
         if self.reference is not None and time.monotonic() - self.reference_wall <= self.p["reference_timeout"]:
             lookahead = max(self.p["lookahead_min"], self.p["lookahead_time"] * speed)
@@ -796,13 +834,52 @@ class CcsBridgeNode(Node):
             rudder = rudder_order(s.hold_heading, heading, speed, self.helm)
             telegraph = self.telegraph.update(knots, knots_now, dt)
             orders = (telegraph, rudder, telegraph, rudder)
-        self._send(protocol.encode_jet(*orders))
+        self._send_jet(orders)
         task = "tracking" if guidance is not None else ("stopped" if s.guided else "holding")
         self.orders = dict(controller=self.p["controller"], task=task, power=[orders[0], orders[2]],
                            azimuth=[orders[1], orders[3]], heading=round(s.hold_heading, 1), knots=round(knots, 1),
                            guided=guidance is not None,
                            **(self.jet.last if self.jet is not None else {}))
         self._task_changed(task)
+        self._publish_report()
+
+    # 发一条 $OSJET；发成功才记为平台正在执行的动力（回报给决策的就是它）。
+    def _send_jet(self, orders):
+        if self._send(protocol.encode_jet(*orders)):
+            self.sent_power = (orders[0], orders[2])
+
+    # 动力、方位角都归零（不保持艏向）：task 为 idle（决策撤销了任务，确认零输出后才接新航线）或 braking（0331 刹停）。
+    def _send_zero(self, task):
+        self._send_jet((0, 0.0, 0, 0.0))
+        heading = self.orders.get("heading", 0.0) if self.orders else 0.0
+        self.orders = dict(controller=self.p["controller"], task=task, power=[0, 0], azimuth=[0.0, 0.0],
+                           heading=heading, knots=0.0, guided=False)
+        self._task_changed(task)
+
+    # control 心跳（0.2 秒一次，决策和 0051 模块状态都看它），顺带补发一次控制回报。
+    def _heartbeat(self):
+        self.heartbeat_sequence += 1
+        self.heartbeat_pub.publish(ModuleHeartbeat(module="control", session=self.session,
+                                                   sequence=self.heartbeat_sequence, ready=True))
+        self._publish_report()
+
+    # 控制回报：当前参考的任务号和序号、本节点的结论，以及最近发出去的动力（归一到 ±1）；没收到过参考时不发。
+    def _publish_report(self):
+        link = self.link
+        if not link.planner_session:
+            return
+        tracking = bool(self.orders) and self.orders.get("task") == "tracking"
+        message = ControlReport()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.control_session, message.planner_session = self.session, link.planner_session
+        message.task_id, message.reference_sequence = link.task_id, link.sequence
+        message.state = link.report_state(tracking)
+        message.task_finished = link.finished is not None
+        message.left = self.sent_power[0] / POWER_LIMIT
+        message.right = self.sent_power[1] / POWER_LIMIT
+        message.lateral = 0.0
+        message.metrics_json = message.counters_json = message.process_json = "{}"
+        self.report_pub.publish(message)
 
     # 任务状态变化时在终端提示一次：等任务、开始跟踪、参考结束停船、没有任务时保持初始艏向。
     def _task_changed(self, task):
@@ -816,14 +893,32 @@ class CcsBridgeNode(Node):
         elif task == "tracking":
             text = f"收到航线任务，开始跟踪：期望艏向 {o['heading']:.1f}°，航速 {o['knots']:.1f} 节"
         elif task == "stopped":
-            text = f"参考轨迹结束（到达终点、任务取消或无路可走），停船：纵向推力 0，保持艏向 {o['heading']:.1f}°"
+            text = f"参考轨迹结束（到达终点或无路可走），停船：纵向推力 0，保持艏向 {o['heading']:.1f}°"
+        elif task == "braking":
+            text = f"0331 刹停：动力、方位角归零，船速降到 {self.p['brake_stop_knots']:g} 节以下算停住"
+        elif task == "idle":
+            text = "决策撤销了任务（换新航线前的取消、刹停完成等），动力、方位角归零，等下一条航线"
         else:
             text = f"还没有航线任务，按 {o['knots']:.1f} 节保持艏向 {o['heading']:.1f}°（wait_for_task 为 false）"
         self.get_logger().info(text)
 
-    # 只用当前任务的普通导航参考；非活动或刹停参考都视为没有参考。
+    # 每条参考都记下任务身份（取消确认要对上它）；只跟踪当前任务的普通导航参考，非活动、刹停或已判到达都视为没有参考。
+    # 决策撤销任务时马上发零动力并回报，不等下一拍，决策两秒内等不到零输出就判取消失败。
     def _on_reference(self, message):
-        if not message.active or message.motion_mode != "NAVIGATE" or not message.points:
+        was_zero = self.link.zero_output
+        change = self.link.observe(message)
+        if change is None:
+            return
+        if change == "task":
+            self.goal_tolerance = goal_tolerance(message.parameters_json)
+        if self.link.zero_output:
+            self.reference = None
+            if not was_zero or change == "task":
+                if self.scenario.started:
+                    self._send_zero("idle")
+                self._publish_report()
+            return
+        if not self.link.navigating or not message.points:
             self.reference = None
             return
         if message.trajectory_frame and message.trajectory_frame != self.map_frame:

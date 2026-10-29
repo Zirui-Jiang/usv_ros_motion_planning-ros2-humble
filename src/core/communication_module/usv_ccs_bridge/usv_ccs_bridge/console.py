@@ -204,6 +204,10 @@ def _task(status):
                 f" | 指令：{command}")
     if task == "stopped":
         return f"任务：参考轨迹已结束，停船并保持艏向 {orders.get('heading', 0.0):.1f}° | 指令：{command}"
+    if task == "braking":
+        return f"任务：0331 刹停，动力归零，等船速降下来 | 指令：{command}"
+    if task == "idle":
+        return f"任务：已撤销（取消或刹停完成），动力归零，等下一条航线 | 指令：{command}"
     if task == "holding":
         return (f"任务：无航线任务，按 {orders.get('knots', 0.0):.1f} 节保持艏向 {orders.get('heading', 0.0):.1f}°"
                 f" | 指令：{command}")
