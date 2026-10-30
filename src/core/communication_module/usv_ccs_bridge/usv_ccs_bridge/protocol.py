@@ -394,14 +394,14 @@ def encode_collision_types(items):
     return _line("COLTYP", len(items), *fields)
 
 
-# waterjet 控制：一条报文 8 个字段，左右各一组 <主机转速>,<动力>,<方位角>,<翻斗>。主机转速即油门，[-100, 100] 的整数
-# 百分比，前进为正，取推力分配给出的值；动力恒发 JET_POWER；方位角即舵角，[-45, 45] 度、1 位小数、左正右负，推力分配给出
+# waterjet 控制：一条报文 8 个字段，左右各一组 <主机转速>,<动力>,<方位角>,<翻斗>。主机转速即油门，[0, 100] 的整数
+# 百分比（平台不收负值：喷泵主机不倒转，倒车靠动力栏的翻斗），取推力分配给出的值；动力恒发 JET_POWER；方位角即舵角，[-45, 45] 度、1 位小数、左正右负，推力分配给出
 # 什么就写什么（喷口偏转分配和 simple 的舵令先乘 AZIMUTH_SIGN 换成这个约定）；名为翻斗的第 4、8 个字段已弃用，恒发 0。
 # 平台的左右方位角是同一个喷口角，后面的右方位角覆盖左方位角；本包的各控制器都是两侧同值。
 def encode_jet(left_throttle, left_azimuth, right_throttle, right_azimuth):
     for value in (left_throttle, right_throttle):
-        if type(value) is not int or abs(value) > POWER_LIMIT:
-            raise ValueError(f"jet throttle must be an integer within ±{POWER_LIMIT}: {value!r}")
+        if type(value) is not int or not 0 <= value <= POWER_LIMIT:
+            raise ValueError(f"jet throttle must be an integer within 0..{POWER_LIMIT}: {value!r}")
     azimuths = []
     for value in (left_azimuth, right_azimuth):
         if type(value) not in (int, float) or not math.isfinite(value) or abs(round(value, 1)) > AZIMUTH_LIMIT:
