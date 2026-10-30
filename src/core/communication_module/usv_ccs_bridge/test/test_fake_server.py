@@ -65,9 +65,9 @@ def test_flow_without_handshake(tmp_path):
     with socket.create_connection(("127.0.0.1", server.port), timeout=5.0) as client:
         time.sleep(0.3)
         assert server.second == 0
-        # 报文左正右负：左方位角写左 30 度，后面的右方位角写右 10 度并覆盖它。
+        # 8 个字段、报文左正右负：左方位角写左 30 度，后面的右方位角写右 10 度并覆盖它；船模用动力栏（第 2、6 个字段）。
         client.sendall(p.encode_collision_types([(1, "cross"), (2, "headon")]) + p.encode_behavior("CA")
-                       + b"$OSJET,57,30.0,0,57,-10.0,0\r\n")
+                       + b"$OSJET,0,57,30.0,0,0,57,-10.0,0\r\n")
         buffer = b""
         while True:
             chunk = client.recv(65536)

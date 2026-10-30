@@ -62,7 +62,7 @@ def test_cancel_is_confirmed_by_zero_power(stack):
     assert spin_until(executor, future.done)
     assert future.result().success, future.result().message
     assert bridge.sent_power == (0, 0)
-    assert sent[-1].startswith(b"$OSJET,0,0.0,0,0,0.0,0")
+    assert sent[-1].startswith(b"$OSJET,0,0,0.0,0,0,0,0.0,0")
     assert bridge.orders["task"] == "idle"
 
 

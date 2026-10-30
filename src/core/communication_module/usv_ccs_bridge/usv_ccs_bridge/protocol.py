@@ -392,10 +392,10 @@ def encode_collision_types(items):
     return _line("COLTYP", len(items), *fields)
 
 
-# waterjet 控制：左右各一组（动力、方位角、翻斗）一条报文同时下发。动力为 [-100, 100] 的整数百分比，前进为正
-# （内容同原无级车钟 $OSVTEL）；方位角为 [-45, 45] 度，1 位小数，参数按本包约定右正（同舵令），报文里乘 AZIMUTH_SIGN
-# 写成平台的左正右负；翻斗取 -1、0、1，目前只占位、发 0。平台的左右方位角是同一个喷口角，后面的右方位角覆盖左方位角，
-# 所以两侧要给同一个值（本包的各控制器都是两侧同值）。
+# waterjet 控制：左右各一组（主机转速、动力、方位角、翻斗）一条报文同时下发，共 8 个字段。主机转速、动力都是 [-100, 100]
+# 的整数百分比，前进为正；本包只有一个动力量（内容同原无级车钟 $OSVTEL），两栏写同一个值。方位角为 [-45, 45] 度，1 位小数，
+# 参数按本包约定右正（同舵令），报文里乘 AZIMUTH_SIGN 写成平台的左正右负；翻斗取 -1、0、1，目前只占位、发 0。
+# 平台的左右方位角是同一个喷口角，后面的右方位角覆盖左方位角，所以两侧要给同一个值（本包的各控制器都是两侧同值）。
 def encode_jet(left_power, left_azimuth, right_power, right_azimuth, left_bucket=0, right_bucket=0):
     for value in (left_power, right_power):
         if type(value) is not int or abs(value) > POWER_LIMIT:
@@ -409,7 +409,8 @@ def encode_jet(left_power, left_azimuth, right_power, right_azimuth, left_bucket
     for value in (left_bucket, right_bucket):
         if type(value) is not int or value not in BUCKET_VALUES:
             raise ValueError(f"jet bucket must be one of {BUCKET_VALUES}: {value!r}")
-    return _line("OSJET", left_power, azimuths[0], left_bucket, right_power, azimuths[1], right_bucket)
+    return _line("OSJET", left_power, left_power, azimuths[0], left_bucket,
+                 right_power, right_power, azimuths[1], right_bucket)
 
 
 # 本船行为：CA 为开始避让，RV 为开始复航。
