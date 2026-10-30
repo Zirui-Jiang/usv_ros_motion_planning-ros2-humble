@@ -88,3 +88,13 @@ def test_flow_without_handshake(tmp_path):
     # 场景从第一条 $OSJET 起跑满 6 个仿真秒，方位角右 10 度使船右转。
     rows = (tmp_path / "track.csv").read_text(encoding="utf-8").splitlines()
     assert len(rows) == 7 and float(rows[-1].split(",")[4]) > 90.0
+
+
+# 同平台：主机转速栏发油门绝对值，翻斗 -100 为倒车，船模按带符号的油门出力；负的主机转速拒收。
+def test_bucket_reverses_a_jet():
+    server = FakeCcsServer((Scenario(minutes=0.1),), port=0)
+    server._send = lambda text: None
+    server._handle(p.encode_jet(83, 0.0, -83, 0.0).decode().strip())
+    assert server.jet_orders == (83, 0.0, -83, 0.0)
+    server._handle("$OSJET,-20,100,0.0,0,20,100,0.0,0")
+    assert server.jet_orders == (83, 0.0, -83, 0.0)

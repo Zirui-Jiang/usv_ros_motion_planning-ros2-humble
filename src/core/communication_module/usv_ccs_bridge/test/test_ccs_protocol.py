@@ -73,15 +73,17 @@ def test_encoders_follow_the_document():
         p.encode_collision_types([(1, "crossing")])
 
 
-# $OSJET：左主机转速（油门）、左动力（恒 100）、左方位角、左翻斗（弃用，恒 0），右侧同样四个；
+# $OSJET：左主机转速（油门绝对值）、左动力（翻斗：前进 100、倒车 -100）、左方位角、左翻斗（弃用，恒 0），右侧同样四个；
 # 方位角已是平台的左正右负，原样写 1 位小数。
 def test_jet_order_encoding():
     assert p.encode_jet(57, 12.34, 20, -45) == b"$OSJET,57,100,12.3,0,20,100,-45.0,0\r\n"
     assert p.encode_jet(0, -0.04, 0, 0.0) == b"$OSJET,0,100,0.0,0,0,100,0.0,0\r\n"
     assert p.encode_jet(100, 45.04, 100, -45.04) == b"$OSJET,100,100,45.0,0,100,100,-45.0,0\r\n"
-    # 平台不收负油门。
+    # 负油门（倒车）：平台不收负的主机转速，发绝对值、该侧翻斗改为 -100。
+    assert p.encode_jet(83, 0.0, -83, 0.0) == b"$OSJET,83,100,0.0,0,83,-100,0.0,0\r\n"
+    assert p.encode_jet(-100, 0.0, 27, 0.0) == b"$OSJET,100,-100,0.0,0,27,100,0.0,0\r\n"
     for bad in (lambda: p.encode_jet(101, 0.0, 0, 0.0), lambda: p.encode_jet(50.0, 0.0, 0, 0.0),
-                lambda: p.encode_jet(-1, 0.0, 0, 0.0), lambda: p.encode_jet(0, 0.0, -20, 0.0),
+                lambda: p.encode_jet(-101, 0.0, 0, 0.0),
                 lambda: p.encode_jet(0, 45.1, 0, 0.0), lambda: p.encode_jet(0, 0.0, 0, float("nan")),
                 lambda: p.encode_jet(0, True, 0, 0.0)):
         with pytest.raises(ValueError):

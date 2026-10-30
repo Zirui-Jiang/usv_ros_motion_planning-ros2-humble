@@ -92,11 +92,11 @@ def test_ladrc_rejects_a_steady_disturbance():
     assert max(abs(e) for e in ladrc[60:]) < max(abs(e) for e in delivered[60:])
 
 
-# 差速分配（交付分配器）下：改向 60 度超调不到 4 度、60 秒后在 0.5 度以内；恒定扰动仍被 ESO 抵消，比交付 ADRC 好。
-# 比 nozzle 差一些：平台不收负油门，内侧一台最多停车，急转时力矩只有一半、外侧加车还会让船加速。
+# 差速分配（交付分配器）下：改向 60 度超调不到 3 度、60 秒后在 0.5 度以内；恒定扰动仍被 ESO 抵消，比交付 ADRC 好。
+# 比 nozzle 差一些：替身船模倒车推力比正车小，急转时一台倒车会让船加速。
 def test_ladrc_with_the_differential_allocation():
     errors, _ = _hold("ladrc", step=60.0, allocation="differential")
-    assert -min(errors) < 4.0
+    assert -min(errors) < 3.0
     assert all(abs(e) < 0.5 for e in errors[60:])
     ladrc, _ = _hold("ladrc", bias=3.0, seconds=120, allocation="differential")
     delivered, _ = _hold("delivered", bias=3.0, seconds=120, allocation="differential")

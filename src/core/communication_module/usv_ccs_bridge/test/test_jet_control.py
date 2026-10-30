@@ -50,14 +50,14 @@ def test_moment_to_rudder_sign_and_limits():
 
 
 # 差速分配就是交付的 ThrustAllocator 模式 0：推力系数重标定到满油门 = 总推力上限的一半，前馈落在速度表上，
-# 逆时针力矩加大右侧油门，方位角恒 0，超出能力时两台各自限幅（内侧停车、不倒车：平台不收负油门），再受车钟上限约束。
+# 逆时针力矩加大右侧油门，方位角恒 0，超出能力时两台各自限幅（含倒车），再受车钟上限约束。
 def test_differential_allocation_is_the_delivered_mode_0():
     allocator = DifferentialAllocator(SPEED_TABLE)
     total = JetControlConfig().total_thrust_max
     assert type(allocator.delivered) is ThrustAllocator
     assert allocator.delivered.compute(total, 0.0, mode=0) == pytest.approx((0.0, 100.0, 0.0, 100.0))
     assert allocator.thrust_for_percent(100.0) == pytest.approx(total)
-    assert allocator.max_moment(0.0) == pytest.approx(0.5 * 1.6 * 0.5 * total)
+    assert allocator.max_moment(0.0) == pytest.approx(1.6 * 0.5 * total)
     for percent, knots in ((43, 10.4), (57, 16.1), (83, 29.5)):
         speed = knots * KNOT
         assert allocator.allocate_jets(allocator.steady_thrust(speed), 0.0, speed)[0] == (percent, 0.0, percent, 0.0)
@@ -71,10 +71,9 @@ def test_differential_allocation_is_the_delivered_mode_0():
     assert (left, right) == (round(expected[1]), round(expected[3]))
     left, _, right, _ = allocator.allocate_jets(thrust, -2000.0, speed)[0]
     assert left > 57 > right
-    assert allocator.allocate_jets(0.0, -1.0e6, speed)[0] == (100, 0.0, 0, 0.0)
-    assert allocator.allocate_jets(0.0, 2000.0, speed)[0][0] == 0
+    assert allocator.allocate_jets(0.0, -1.0e6, speed)[0] == (100, 0.0, -100, 0.0)
     limited = DifferentialAllocator(SPEED_TABLE, JetControlConfig(telegraph_limit=80))
-    assert limited.allocate_jets(0.0, 1.0e6, speed)[0] == (0, 0.0, 80, 0.0)
+    assert limited.allocate_jets(0.0, 1.0e6, speed)[0] == (-80, 0.0, 80, 0.0)
 
 
 # 交付的 PI、ADRC 和分配器原样使用；起步时航速和艏向都对上，两台油门就是速度表值、方位角为零（无扰切入）。
@@ -86,8 +85,9 @@ def test_uses_the_delivered_controllers_and_starts_bumpless():
     # 期望艏向在右舷：左侧油门大于右侧，方位角仍为 0。
     left, left_azimuth, right, right_azimuth = controller.update(120.0, 90.0, 16.1 * KNOT, 16.1 * KNOT, 1.0)
     assert left > right and left_azimuth == right_azimuth == 0.0
-    # 要停船：两台都停（不倒车，单台前进保持艏向会推船前进，所以不保持艏向）。
-    assert controller.update(120.0, 90.0, 0.0, 5.0, 1.0) == (0, 0.0, 0, 0.0)
+    # 要停船：纵向推力归零，两台只剩保持艏向的推力差（一进一退、大小相同）。
+    left, _, right, _ = controller.update(90.0, 90.0, 0.0, 5.0, 1.0)
+    assert left == -right
     # 喷口偏转分配：两台同令，右舷期望艏向要右舵（平台方位角左正右负，为负），停船时车钟归零。
     nozzle = RescueJetController(SPEED_TABLE, NOZZLE)
     assert nozzle.update(90.0, 90.0, 16.1 * KNOT, 16.1 * KNOT, 1.0) == (57, 0, 57, 0)
@@ -132,9 +132,9 @@ def _turn(allocation, steering, knots, step=60.0, seconds=150):
 
 
 # 闭环（1 Hz、指令下一秒生效）：喷水和普通舵两种船模、10/16/30 节下改向 60 度。喷口偏转：超调不到 3 度，60 秒内进 2 度。
-# 差速：超调不到 4.5 度，120 秒内进 2 度——平台不收负油门，内侧一台最多停车，转艏力矩只有一进一退时的一半，
-# 改向中外侧加车会让船加速，低航速时最明显（10 节时超调约 3.9 度、约 110 秒进 2 度），收敛也慢些。
-@pytest.mark.parametrize("allocation,overshoot,settle", [("nozzle", 3.0, 60), ("differential", 4.5, 120)])
+# 差速：超调不到 3.5 度，100 秒内进 2 度——一台满车前进、一台倒车时替身船模的倒车推力比正车小（按速度表），改向中会加速，
+# 低航速时最明显（10 节改向中冲到约 15.6 节），收敛也慢些。
+@pytest.mark.parametrize("allocation,overshoot,settle", [("nozzle", 3.0, 60), ("differential", 3.5, 100)])
 @pytest.mark.parametrize("steering", ["jet", "rudder"])
 @pytest.mark.parametrize("knots", [10.0, 16.0, 30.0])
 def test_closed_loop_heading_change(allocation, overshoot, settle, steering, knots):

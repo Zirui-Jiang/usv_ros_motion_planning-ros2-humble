@@ -2,7 +2,7 @@
 """Helm and telegraph orders for the CCS platform.
 
 The platform's ``$OSJET`` takes azimuth orders (-45..45 degrees, one
-decimal) and integer throttle (engine-speed) orders (0..100 percent); they
+decimal) and integer throttle (engine-speed) orders (0..100 percent, astern by the bucket); they
 play the part of the former rudder and stepless-telegraph orders. Rudder
 orders here are starboard positive like a rudder; the adapter multiplies them
 by ``protocol.AZIMUTH_SIGN`` into the platform's port-positive azimuth. The

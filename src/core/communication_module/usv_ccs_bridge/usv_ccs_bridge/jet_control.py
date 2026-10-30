@@ -16,12 +16,9 @@ allocation          ``"differential"`` (default) is the delivered
                     ``ThrustAllocator`` in mode 0, unchanged: the surge force
                     is split evenly, the yaw moment goes entirely into a power
                     difference over the jet spacing, and both nozzle azimuths
-                    stay at zero. Only its configuration is changed: the
-                    thrust coefficient is recalibrated so that full power is
-                    half of ``total_thrust_max`` per jet, and the minimum
-                    engine speed is zero because the platform rejects negative
-                    throttle (a jet engine does not run astern; going astern
-                    is the bucket's job). The feedforward is the force
+                    stay at zero. Only its thrust coefficient is recalibrated
+                    (by configuration) so that full power is half of
+                    ``total_thrust_max`` per jet; the feedforward is the force
                     that this thrust model turns into the speed table's power.
                     A positive (counter-clockwise) moment raises the starboard
                     jet. ``"nozzle"`` is the earlier allocation: both jets get
@@ -41,7 +38,7 @@ operating limits    Each step the PI's force and integral limits are set to what
                     the jets can still add or take off the feedforward (between
                     zero and full thrust), and the ADRC's moment limits to what
                     the allocation can make (differential: one jet full ahead,
-                    the other stopped; nozzle: full deflection at the
+                    the other full astern; nozzle: full deflection at the
                     current thrust), so the delivered anti-windup sees the real
                     saturation. When the reference speed changes, the PI
                     integral is rescaled with the square of the speed ratio,
@@ -56,9 +53,12 @@ Speeds are m/s. Orders follow the CCS ``$OSJET`` message, as
 engine-speed field) percent as an integer, azimuth degrees with one decimal,
 port positive as on the platform. The differential allocation passes the
 delivered allocator's outputs through; the nozzle allocation turns its
-starboard-positive rudder order into that convention. Both allocations only
-go ahead (0..limit): in a hard turn the differential one stops the inner jet
-instead of reversing it.
+starboard-positive rudder order into that convention. The nozzle
+allocation only goes ahead (0..limit); the differential one may put one jet
+astern in a hard turn, as the delivered allocator does. A negative throttle is
+signed here only: ``protocol.encode_jet`` sends its magnitude as the engine
+speed and reverses that jet's bucket (power field -100), since the platform
+takes no negative engine speed.
 """
 from dataclasses import dataclass, field
 import math
@@ -206,21 +206,19 @@ class WaterjetAllocator:
 
 # 交付的推力分配（ccs_controller/thrust_allocator.py 模式 0，原样调用）：纵向力两台平分，转艏力矩全给左右推力差
 # （力臂为喷泵间距的一半），方位角恒为 0。交付的推力模型满转速约 735 kN/台，这里只用它的配置项把推力系数重标定为
-# "满转速 = 总推力上限的一半"、把转速下限设为 0（平台不收负油门，喷泵主机不倒转），文件不改；速度表、前馈和工况限幅
-# 沿用上面的喷水推进分配。
+# "满转速 = 总推力上限的一半"，文件不改；速度表、前馈和工况限幅沿用上面的喷水推进分配。
 class DifferentialAllocator(WaterjetAllocator):
-    """The delivered ThrustAllocator in mode 0, fitted to the rescue vessel and limited to ahead."""
+    """The delivered ThrustAllocator in mode 0, with its thrust coefficient fitted to the rescue vessel."""
 
     def __init__(self, speed_table_entries, config=JetControlConfig()):
         super().__init__(speed_table_entries, config)
         delivered = ThrustAllocator.DEFAULTS
         self.jet_thrust_max = 0.5 * config.total_thrust_max
-        # 两侧转速上限相同（交付值 2300），按它标定：满转速时单台推力为 jet_thrust_max。
+        # 两侧转速上限相同（交付值 ±2300），按它标定：满转速时单台推力为 jet_thrust_max。
         revolutions = delivered["right_rpm_max"] / 60.0
         coefficient = self.jet_thrust_max / (delivered["water_density"] * delivered["propeller_diameter"] ** 4
                                              * revolutions ** 2)
-        self.delivered = ThrustAllocator({"thrust_coefficient": coefficient, "left_rpm_min": 0.0,
-                                          "right_rpm_min": 0.0})
+        self.delivered = ThrustAllocator({"thrust_coefficient": coefficient})
         self.spacing = self.delivered.config["propeller_spacing"]
 
     # 两台合计推力（牛）与车钟（%）互换按交付的推力模型：推力与转速平方成正比，满车钟为总推力上限。
@@ -234,18 +232,17 @@ class DifferentialAllocator(WaterjetAllocator):
     def steady_thrust(self, speed):
         return self.thrust_for_percent(self.percent_for_speed(abs(speed)))
 
-    # 差速能给的最大转艏力矩：一台满车前进、一台停车（不倒车），力臂为间距的一半。超出时交付分配器逐台限幅
-    # （外侧不超过满车、内侧不低于零），转向时航速随之变化。
+    # 差速能给的最大转艏力矩：一台满车前进、一台满车倒车。力矩超过 间距 ×（单台上限 − 纵向力/2）后，
+    # 交付分配器逐台限幅，多要的力矩从纵向力里扣（转向时减速）。
     def max_moment(self, thrust):
-        return 0.5 * self.spacing * self.jet_thrust_max
+        return self.spacing * self.jet_thrust_max
 
     # 返回 ((左油门, 左方位角, 右油门, 右方位角), 指令推力)，顺序同 $OSJET，交付分配器给出什么就发什么：油门为它的
-    # 转速百分比取整（只前进，0..车钟上限），方位角为它的角度换成度（与平台同为左正右负；模式 0 恒为 0）。
-    # 逆时针力矩加大右侧油门。
+    # 转速百分比取整，方位角为它的角度换成度（与平台同为左正右负；模式 0 恒为 0）。逆时针力矩加大右侧油门。
     def allocate_jets(self, surge_force, yaw_moment, speed):
         limit = float(self.config.telegraph_limit)
         _, left, _, right = self.delivered.compute(surge_force, yaw_moment, mode=0)
-        left, right = (int(round(min(max(p, 0.0), limit))) for p in (left, right))
+        left, right = (int(round(min(max(p, -limit), limit))) for p in (left, right))
         left_azimuth, right_azimuth = (round(math.degrees(angle), 1) + 0.0
                                        for angle in (self.delivered.left_angle, self.delivered.right_angle))
         return (left, left_azimuth, right, right_azimuth), max(surge_force, 0.0)
@@ -308,13 +305,10 @@ class RescueJetController:
         moment_limit = self.allocator.max_moment(self.steering_thrust)
         moment, heading_scale = self._heading_moment(desired_heading, heading, desired_speed, speed, dt, moment_limit)
         if desired_speed <= 0.05:
-            # 要停船：纵向力归零，PI 清零，下次起步重新累积。差速分配不倒车，推力差只能靠一台前进，会把船往前推，
-            # 所以停船时也不出转艏力矩（同 0331 刹停不保持艏向）；喷口偏转分配车钟为零，舵令照常。
+            # 要停船：纵向力归零（差速分配仍用推力差保持艏向），PI 清零，下次起步重新累积。
             self.pi.reset()
             self.last_desired_speed = None
             feedforward = correction = 0.0
-            if cfg.allocation == "differential":
-                moment = 0.0
         else:
             feedforward = self.allocator.steady_thrust(desired_speed)
             if self.last_desired_speed:

@@ -256,16 +256,17 @@ class FakeCcsServer:
             self.ready.set()
             return
         if kind == "OSJET":
-            # 左主机转速（油门）、左动力（翻斗系数）、左方位角、左翻斗（已弃用），右侧同样四个；船模两台喷泵各按自己的油门
-            # 出力（推力差转艏），动力和弃用的翻斗栏只校验范围、不模拟（测试中动力恒为 100）。同平台：左右方位角是同一个
-            # 喷口角，后面的右方位角覆盖左方位角；报文左正右负，换回船模的右正。同平台：油门不收负值。
+            # 左主机转速（油门）、左动力（翻斗系数）、左方位角、左翻斗（已弃用），右侧同样四个；船模两台喷泵各按
+            # 油门 × 翻斗系数出力（翻斗 -100 即倒车，推力差转艏），弃用的翻斗栏只校验范围。同平台：主机转速不收负值；
+            # 左右方位角是同一个喷口角，后面的右方位角覆盖左方位角；报文左正右负，换回船模的右正。
             ok = (len(fields) == 8 and all(_bounded(fields[i], POWER_LIMIT) for i in (0, 1, 4, 5))
                   and all(int(fields[i]) >= 0 for i in (0, 4))
                   and all(_angle(fields[i], AZIMUTH_LIMIT) for i in (2, 6))
                   and all(_bounded(fields[i], 1) for i in (3, 7)))
             if ok:
                 nozzle = AZIMUTH_SIGN * float(fields[6]) + 0.0
-                self.jet_orders = (int(fields[0]), nozzle, int(fields[4]), nozzle)
+                left, right = (int(round(int(fields[i]) * int(fields[i + 1]) / POWER_LIMIT)) for i in (0, 4))
+                self.jet_orders = (left, nozzle, right, nozzle)
                 self.controlled.set()
         elif kind == "COLTYP":
             ok = len(fields) >= 1 and fields[0].isdigit() and len(fields) == 1 + 2 * int(fields[0])

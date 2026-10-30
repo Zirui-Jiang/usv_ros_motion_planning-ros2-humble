@@ -44,8 +44,8 @@
     # 舵令车钟由谁算：ccs 为交付的救援艇控制器（纵向 PI + 改进 ADRC + 推力分配）；ladrc 为艏向环换成带 ESO 的线性 ADRC；
     # simple 为简化版（两台同令、喷口转向），只作对照。
     controller: "ccs"
-    # ccs、ladrc 的推力分配：differential 为交付的 ThrustAllocator 模式 0（左右油门差转艏，方位角恒发 0，油门只发 0..100：平台不收负油门，
-    # 急转时内侧一台停车而不倒车）；
+    # ccs、ladrc 的推力分配：differential 为交付的 ThrustAllocator 模式 0（左右油门差转艏，方位角恒发 0，急转时一台可能倒车：
+    # 平台不收负的主机转速，倒车那台发油门绝对值、翻斗发 -100）；
     # nozzle 为两台同油门、两个喷口同角度偏转（平台不响应推力差时的备选）。
     jet_allocation: "differential"
     # 舵令即 $OSJET 方位角（度，协议允许到 45，控制器增益按 35 调过）；车钟即 $OSJET 油门（%）。
