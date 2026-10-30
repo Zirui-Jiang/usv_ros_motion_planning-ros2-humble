@@ -27,6 +27,10 @@ with LF line endings.
 
 The LaDDS SDK 1.0.5 LaDDS.dll is copied into DEST/local/ladds from
 \$LADDS_DLL, or from local/ladds/LaDDS.dll in this worktree when unset.
+
+When DEST is named usv_ccs_sim_*, COMMIT must already contain that package's
+entry at the top of packaging/ccs/CHANGELOG.md and the package name in
+packaging/ccs/README.md; other names (scratch exports) skip this check.
 EOF
 }
 
@@ -43,6 +47,17 @@ ladds_dll="${LADDS_DLL:-$repo/local/ladds/LaDDS.dll}"
 grep -qa 'LaDDS_Init' -- "$ladds_dll" || fail "not a LaDDS SDK 1.0.5+ DLL (no LaDDS_Init): $ladds_dll"
 if [[ -e "$dest" ]]; then
     [[ -d "$dest" && -z "$(ls -A -- "$dest")" ]] || fail "destination exists and is not an empty directory: $dest"
+fi
+# 正式包（目录名 usv_ccs_sim_ 开头）必须带本包的更新记录，README 里的包名也要先改成本包名。
+package="$(basename -- "$dest")"
+if [[ "$package" == usv_ccs_sim_* ]]; then
+    changelog="$(git -C "$repo" show "$commit:packaging/ccs/CHANGELOG.md" 2>/dev/null)" \
+        || fail "packaging/ccs/CHANGELOG.md is missing at ${commit:0:7}"
+    latest="$(grep -m1 '^## ' <<<"$changelog" || true)"
+    [[ "$latest" == "## $package" || "$latest" == "## $package（"* ]] \
+        || fail "newest CHANGELOG entry is '${latest:3}', not $package: add this package's entry and commit it first"
+    git -C "$repo" show "$commit:packaging/ccs/README.md" | grep -qF -- "$package" \
+        || fail "packaging/ccs/README.md does not name $package: update the package name in README first"
 fi
 mkdir -p -- "$dest"
 

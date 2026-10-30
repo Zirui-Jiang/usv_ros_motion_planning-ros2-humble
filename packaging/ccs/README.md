@@ -6,12 +6,13 @@ CCS 适配节点 `usv_ccs_bridge`。平台负责本船（救助艇模型）和�
 经 TCP 13145 发给平台，并上报会遇态势 `$COLTYP`、避让 `$OSCA`、`$OSBHV`；平台对每条报文的 `@` 回执都记进回执日志。
 协议里的握手（`$READY`、`@SCINFO`、`@SCOS` 等）和场景数据由其他系统负责，本系统不处理。
 
-版本见 `VERSION`（导出自哪个提交）。
+版本见 `VERSION`（导出自哪个提交）；这一包相对上一包改了什么见 `CHANGELOG.md`。
 
 ## 包里有什么
 
 ```text
 README.md                 本说明（从这里开始）
+CHANGELOG.md              各包相对上一包改了什么（最新的在最前面）
 VERSION                   导出自哪个提交
 scripts/
   build_ccs.bash          构建（WSL）
