@@ -25,7 +25,7 @@ PHASE_NAMES = {"NN": "未避让", "CA": "避让中", "RV": "复航中"}
 BEHAVIOR_NAMES = {"CA": "开始避让", "RV": "开始复航", "NN": "正常航行"}
 
 
-# 方位角（舵令）按协议右正、1 位小数：+5 写成"右 5.0°"。
+# 方位角（舵令）按本包约定右正（报文里换成平台的左正右负）、1 位小数：+5 写成"右 5.0°"。
 def rudder_text(degrees):
     """Azimuth (rudder) order as Chinese text; starboard positive."""
     degrees = round(float(degrees), 1)

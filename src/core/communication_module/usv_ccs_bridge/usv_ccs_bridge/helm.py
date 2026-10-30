@@ -1,9 +1,11 @@
 # CCS 平台的本船操纵：从决策参考轨迹取期望艏向和航速，换成 $OSJET 的方位角（舵令）和动力（车钟）；与 ROS 无关。
 """Helm and telegraph orders for the CCS platform.
 
-The platform's ``$OSJET`` takes azimuth orders (-45..45 degrees, starboard
-positive, one decimal) and integer power orders (-100..100 percent); they
-play the part of the former rudder and stepless-telegraph orders. The
+The platform's ``$OSJET`` takes azimuth orders (-45..45 degrees, one
+decimal) and integer power orders (-100..100 percent); they play the part of
+the former rudder and stepless-telegraph orders. Azimuth orders here are
+starboard positive like a rudder; ``protocol.encode_jet`` writes them port
+positive, as the platform reads them. The
 platform reports the vessel once per second, so both loops run at 1 Hz.
 
 Heading uses the steady-state Nomoto gain of the hull: a rudder angle delta

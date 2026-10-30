@@ -74,10 +74,11 @@ def test_encoders_follow_the_document():
 
 
 # $OSJET：左动力、左方位角、左翻斗、右动力、右方位角、右翻斗；方位角 1 位小数，翻斗默认 0。
+# 方位角参数右正（同舵令），报文按平台的左正右负写：右转 12.3 度写成 -12.3。
 def test_jet_order_encoding():
-    assert p.encode_jet(57, 12.34, -20, -45) == b"$OSJET,57,12.3,0,-20,-45.0,0\r\n"
+    assert p.encode_jet(57, 12.34, -20, -45) == b"$OSJET,57,-12.3,0,-20,45.0,0\r\n"
     assert p.encode_jet(0, -0.04, 0, 0.0, -1, 1) == b"$OSJET,0,0.0,-1,0,0.0,1\r\n"
-    assert p.encode_jet(100, 45.04, 100, -45.04) == b"$OSJET,100,45.0,0,100,-45.0,0\r\n"
+    assert p.encode_jet(100, 45.04, 100, -45.04) == b"$OSJET,100,-45.0,0,100,45.0,0\r\n"
     for bad in (lambda: p.encode_jet(101, 0.0, 0, 0.0), lambda: p.encode_jet(50.0, 0.0, 0, 0.0),
                 lambda: p.encode_jet(0, 45.1, 0, 0.0), lambda: p.encode_jet(0, 0.0, 0, float("nan")),
                 lambda: p.encode_jet(0, True, 0, 0.0), lambda: p.encode_jet(0, 0.0, 0, 0.0, 2, 0)):

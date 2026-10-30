@@ -65,8 +65,9 @@ def test_flow_without_handshake(tmp_path):
     with socket.create_connection(("127.0.0.1", server.port), timeout=5.0) as client:
         time.sleep(0.3)
         assert server.second == 0
+        # 报文左正右负：左方位角写左 30 度，后面的右方位角写右 10 度并覆盖它。
         client.sendall(p.encode_collision_types([(1, "cross"), (2, "headon")]) + p.encode_behavior("CA")
-                       + p.encode_jet(57, 10.0, 57, 10.0))
+                       + b"$OSJET,57,30.0,0,57,-10.0,0\r\n")
         buffer = b""
         while True:
             chunk = client.recv(65536)
@@ -76,6 +77,7 @@ def test_flow_without_handshake(tmp_path):
             received += [p.decode(line) for line in lines]
     thread.join(5.0)
     assert [(m.kind, m.ok) for m in received] == [("COLTYP", True), ("OSBHV", True), ("OSJET", True)]
+    assert server.jet_orders == (57, 10.0, 57, 10.0)
     topics = []
     while (packet := server.backend.receive()) is not None:
         topics.append(packet.topic)

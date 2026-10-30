@@ -50,7 +50,8 @@ Headings are degrees from north, clockwise (the platform's convention) and are
 converted to ROS yaw for the ADRC, whose moment is counter-clockwise positive.
 Speeds are m/s. Orders follow the CCS ``$OSJET`` message, as
 ``(left power, left azimuth, right power, right azimuth)``: power percent as an
-integer, azimuth degrees with one decimal, starboard positive. The nozzle
+integer, azimuth degrees with one decimal, starboard positive
+(``protocol.encode_jet`` writes it port positive for the platform). The nozzle
 allocation only goes ahead (0..limit); the differential one may put one jet
 astern in a hard turn, as the delivered allocator does.
 """

@@ -28,6 +28,9 @@ REPLY_KINDS = frozenset({"READY", "SCCNF", "COLTYP", "OSJET", "OSRUD", "OSAP", "
 AZIMUTH_LIMIT = 45
 POWER_LIMIT = 100
 BUCKET_VALUES = (-1, 0, 1)
+# $OSJET 方位角的报文符号：本包的方位角同舵令右正，平台按左正右负（2026-10-30 CCS 测试方反馈，与 109 版文档写的左负右正相反），
+# 报文值 = AZIMUTH_SIGN × 本包的方位角。
+AZIMUTH_SIGN = -1
 
 
 # 一行报文：发送方标记、消息类型和其余字段（保留空字段）。
@@ -390,8 +393,9 @@ def encode_collision_types(items):
 
 
 # waterjet 控制：左右各一组（动力、方位角、翻斗）一条报文同时下发。动力为 [-100, 100] 的整数百分比，前进为正
-# （内容同原无级车钟 $OSVTEL）；方位角为 [-45, 45] 度，左负右正，1 位小数（内容同原手动舵 $OSRUD）；翻斗取 -1、0、1，
-# 目前只占位、发 0。
+# （内容同原无级车钟 $OSVTEL）；方位角为 [-45, 45] 度，1 位小数，参数按本包约定右正（同舵令），报文里乘 AZIMUTH_SIGN
+# 写成平台的左正右负；翻斗取 -1、0、1，目前只占位、发 0。平台的左右方位角是同一个喷口角，后面的右方位角覆盖左方位角，
+# 所以两侧要给同一个值（本包的各控制器都是两侧同值）。
 def encode_jet(left_power, left_azimuth, right_power, right_azimuth, left_bucket=0, right_bucket=0):
     for value in (left_power, right_power):
         if type(value) is not int or abs(value) > POWER_LIMIT:
@@ -400,8 +404,8 @@ def encode_jet(left_power, left_azimuth, right_power, right_azimuth, left_bucket
     for value in (left_azimuth, right_azimuth):
         if type(value) not in (int, float) or not math.isfinite(value) or abs(round(value, 1)) > AZIMUTH_LIMIT:
             raise ValueError(f"jet azimuth must be a finite angle within ±{AZIMUTH_LIMIT} degrees: {value!r}")
-        # 加 0.0 把 -0.0 写成 0.0。
-        azimuths.append(f"{round(float(value), 1) + 0.0:.1f}")
+        # 换成平台符号；加 0.0 把 -0.0 写成 0.0。
+        azimuths.append(f"{AZIMUTH_SIGN * round(float(value), 1) + 0.0:.1f}")
     for value in (left_bucket, right_bucket):
         if type(value) is not int or value not in BUCKET_VALUES:
             raise ValueError(f"jet bucket must be one of {BUCKET_VALUES}: {value!r}")

@@ -220,7 +220,8 @@ ros2 topic echo /wamv/ccs/status
 ```
 
 `/wamv/ccs/status` 每秒一条 JSON：`connected` 是否连上平台，`odom_age` 本船状态多久没更新（秒），
-`orders` 最近的动力和方位角（还没收到任务时是 `waiting_for_task: true`），`avoidance` 避让阶段和最近的上报，
+`orders` 最近的动力和方位角（方位角同舵令右正，和状态行一样按船的转向；`$OSJET` 报文里按平台的左正右负写，符号相反；
+还没收到任务时是 `waiting_for_task: true`），`avoidance` 避让阶段和最近的上报，
 `replies` 各类回执的成功/失败次数，`reply_log` 回执日志路径，`reply_errors`、`last_error` 平台拒收的报文。
 
 ## 常见问题
