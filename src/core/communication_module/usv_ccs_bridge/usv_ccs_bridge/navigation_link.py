@@ -1,4 +1,4 @@
-# 适配节点在 CCS 包里顶替航控 usv_control：跟着决策的每条参考记下任务身份，判断该跟踪、刹停、动力归零还是已经
+# 适配节点在 CCS 包里顶替航控 usv_control：跟着决策的每条参考记下任务身份，判断该跟踪、刹停、油门归零还是已经
 # 到达或停住，并给出 navigation/control_report 里的任务号、参考序号、状态和完成标志。决策取消任务时要等航控回报
 # "实际输出为零"才算取消成功，到达终点和 0331 刹停完成也只认航控的回报。
 """Reference bookkeeping for standing in as the decision's control peer.
@@ -67,7 +67,7 @@ class ReferenceLink:
     def braking(self):
         return self.active and self.motion_mode == "BRAKE" and self.finished is None
 
-    # 动力必须归零：有过任务后决策撤销了它（取消、刹停完成、模块重启等；到达终点除外，到达后仍停船保持艏向），
+    # 油门必须归零：有过任务后决策撤销了它（取消、刹停完成、模块重启等；到达终点除外，到达后仍停船保持艏向），
     # 或本节点已判刹停完成、正等决策收尾。
     @property
     def zero_output(self):

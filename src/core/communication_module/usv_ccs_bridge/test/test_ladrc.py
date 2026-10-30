@@ -44,7 +44,7 @@ def _hold(controller_name, bias=0.0, desired=90.0, knots=16.0, seconds=150, step
     power, errors = int(round(vessel.jet)), []
     orders = (power, 0.0, power, 0.0)
     for _ in range(seconds):
-        vessel.step_jets(1.0, *orders)
+        vessel.step_osjet(1.0, *orders)
         orders = controller.update(desired + step, round(vessel.heading, 1), knots * KNOT,
                                    round(vessel.speed / KNOT, 1) * KNOT, 1.0)
         errors.append(wrap_degrees(desired + step - vessel.heading))
@@ -75,7 +75,7 @@ def test_ladrc_follows_a_turning_reference():
     power, errors = int(round(vessel.jet)), []
     orders = (power, 0.0, power, 0.0)
     for t in range(90):
-        vessel.step_jets(1.0, *orders)
+        vessel.step_osjet(1.0, *orders)
         desired = 90.0 + min(2.0 * t, 60.0)
         orders = controller.update(desired, round(vessel.heading, 1), 16.0 * KNOT,
                                    round(vessel.speed / KNOT, 1) * KNOT, 1.0)

@@ -51,7 +51,7 @@ def start_task(decision, bridge, executor, x=50.0):
     assert spin_until(executor, lambda: bridge.link.navigating and bridge.link.task_id == decision.task_id)
 
 
-# 换航线前的取消：决策撤销任务后适配节点马上发零动力并回报，取消服务返回成功（修复前两秒超时、一直重试）。
+# 换航线前的取消：决策撤销任务后适配节点马上发零油门并回报，取消服务返回成功（修复前两秒超时、一直重试）。
 def test_cancel_is_confirmed_by_zero_power(stack):
     decision, bridge, client, executor, sent = stack
     start_task(decision, bridge, executor)
@@ -62,7 +62,7 @@ def test_cancel_is_confirmed_by_zero_power(stack):
     assert spin_until(executor, future.done)
     assert future.result().success, future.result().message
     assert bridge.sent_power == (0, 0)
-    assert sent[-1].startswith(b"$OSJET,0,0,0.0,0,0,0,0.0,0")
+    assert sent[-1].startswith(b"$OSJET,0,100,0.0,0,0,100,0.0,0")
     assert bridge.orders["task"] == "idle"
 
 
@@ -76,7 +76,7 @@ def test_arrival_is_reported_to_the_decision(stack):
     assert decision.goal is None
 
 
-# 0331 刹停：动力立即归零；船速降到门限以下才回报已停住，决策判 STOPPED。
+# 0331 刹停：油门立即归零；船速降到门限以下才回报已停住，决策判 STOPPED。
 def test_brake_stops_and_is_confirmed(stack):
     decision, bridge, client, executor, sent = stack
     start_task(decision, bridge, executor)

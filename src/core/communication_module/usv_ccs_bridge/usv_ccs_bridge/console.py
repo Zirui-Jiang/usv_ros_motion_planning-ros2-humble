@@ -25,16 +25,16 @@ PHASE_NAMES = {"NN": "未避让", "CA": "避让中", "RV": "复航中"}
 BEHAVIOR_NAMES = {"CA": "开始避让", "RV": "开始复航", "NN": "正常航行"}
 
 
-# 方位角（舵令）按本包约定右正（报文里换成平台的左正右负）、1 位小数：+5 写成"右 5.0°"。
+# 方位角（舵角）同 $OSJET 报文左正右负、1 位小数：+5 写成"左 5.0°"，-5 写成"右 5.0°"。
 def rudder_text(degrees):
-    """Azimuth (rudder) order as Chinese text; starboard positive."""
+    """Azimuth (rudder) order as Chinese text; port positive as in ``$OSJET``."""
     degrees = round(float(degrees), 1)
     if degrees == 0.0:
         return "0°"
-    return f"{'右' if degrees > 0 else '左'} {abs(degrees):.1f}°"
+    return f"{'左' if degrees > 0 else '右'} {abs(degrees):.1f}°"
 
 
-# $OSJET 指令：两台相同时只写一份（"动力 57%，方位角 右 3.0°"），不同时分左右舷（"动力 左舷 62%、右舷 51%，方位角 0°"）。
+# $OSJET 指令：两台相同时只写一份（"油门 57%，方位角 右 3.0°"），不同时分左右舷（"油门 左舷 62%、右舷 51%，方位角 0°"）。
 def command_text(orders):
     """``orders['power']`` and ``orders['azimuth']`` ([left, right]) as Chinese text."""
     left, right = (int(value) for value in orders.get("power") or (0, 0))
@@ -42,7 +42,7 @@ def command_text(orders):
     power = f"{left}%" if left == right else f"左舷 {left}%、右舷 {right}%"
     azimuth = (rudder_text(port) if port == starboard
                else f"左舷 {rudder_text(port)}、右舷 {rudder_text(starboard)}")
-    return f"动力 {power}，方位角 {azimuth}"
+    return f"油门 {power}，方位角 {azimuth}"
 
 
 # $COLTYP 的条目：(编号, 类型) → "1 号交叉"。
@@ -205,9 +205,9 @@ def _task(status):
     if task == "stopped":
         return f"任务：参考轨迹已结束，停船并保持艏向 {orders.get('heading', 0.0):.1f}° | 指令：{command}"
     if task == "braking":
-        return f"任务：0331 刹停，动力归零，等船速降下来 | 指令：{command}"
+        return f"任务：0331 刹停，油门归零，等船速降下来 | 指令：{command}"
     if task == "idle":
-        return f"任务：已撤销（取消或刹停完成），动力归零，等下一条航线 | 指令：{command}"
+        return f"任务：已撤销（取消或刹停完成），油门归零，等下一条航线 | 指令：{command}"
     if task == "holding":
         return (f"任务：无航线任务，按 {orders.get('knots', 0.0):.1f} 节保持艏向 {orders.get('heading', 0.0):.1f}°"
                 f" | 指令：{command}")

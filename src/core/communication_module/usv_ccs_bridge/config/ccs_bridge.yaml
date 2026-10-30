@@ -34,7 +34,7 @@
     lookahead_time: 6.0
     lookahead_min: 30.0
     reference_timeout: 5.0
-    # 0331 刹停：动力、方位角归零，船速降到这么多节以下算停住，向决策回报。
+    # 0331 刹停：油门、方位角归零，船速降到这么多节以下算停住，向决策回报。
     brake_stop_knots: 0.5
     # 动态避碰：按决策的避让机动上报 $OSCA 和 $OSBHV（CA/RV）；离回归起点不到这么多米即报复航。
     report_avoidance: true
@@ -44,10 +44,10 @@
     # 舵令车钟由谁算：ccs 为交付的救援艇控制器（纵向 PI + 改进 ADRC + 推力分配）；ladrc 为艏向环换成带 ESO 的线性 ADRC；
     # simple 为简化版（两台同令、喷口转向），只作对照。
     controller: "ccs"
-    # ccs、ladrc 的推力分配：differential 为交付的 ThrustAllocator 模式 0（左右动力差转艏，方位角恒发 0，急转时一台可能倒车）；
-    # nozzle 为两台同动力、两个喷口同角度偏转（平台不响应推力差时的备选）。
+    # ccs、ladrc 的推力分配：differential 为交付的 ThrustAllocator 模式 0（左右油门差转艏，方位角恒发 0，急转时一台可能倒车）；
+    # nozzle 为两台同油门、两个喷口同角度偏转（平台不响应推力差时的备选）。
     jet_allocation: "differential"
-    # 舵令即 $OSJET 方位角（度，协议允许到 45，控制器增益按 35 调过）；车钟即 $OSJET 动力（%）。
+    # 舵令即 $OSJET 方位角（度，协议允许到 45，控制器增益按 35 调过）；车钟即 $OSJET 油门（%）。
     rudder_limit: 35
     telegraph_limit: 100
     fallback_max_knots: 38.0

@@ -10,9 +10,10 @@ with the first ``$OSJET``. With ``handshake`` it plays the whole 109 flow:
 waits for ``$READY``, sends scenario, own-ship, control, speed-table, route
 and target messages, ``@WTREQ,COLTYP`` (waiting for ``$COLTYP``), ``@BGNSC``,
 one DATA100/DATA101/DATA200 batch per simulated second and ``@ENDSC``. The own
-ship is the simplified NomotoVessel driven by ``$OSJET`` (each jet's power,
-one nozzle azimuth as the rudder, a power difference turning the boat; as on
-the platform the right azimuth overrides the left one and is port positive);
+ship is the simplified NomotoVessel driven by ``$OSJET`` (each jet's throttle,
+one nozzle azimuth as the rudder, a throttle difference turning the boat; as
+on the platform the right azimuth overrides the left one and is port positive;
+the bucket "power" fields are only range-checked);
 targets keep course and speed. Message order and replies follow the 109
 document; the real platform may differ in details the document leaves open.
 
@@ -167,7 +168,7 @@ class FakeCcsServer:
         self.geo = GeoReference(origin[0], origin[1], 0.0)
         self.coltyp_timeout = coltyp_timeout
         self.speed_table = tuple(speed_table)
-        # 最近一条 $OSJET：(左动力, 喷口角, 右动力, 喷口角)，喷口角已换回船模的右正。
+        # 最近一条 $OSJET：(左油门, 喷口角, 右油门, 喷口角)，喷口角已换回船模的右正。
         self.jet_orders = (0, 0.0, 0, 0.0)
         self.received = []
         # 收到的 $OSBHV、$OSCA（场景秒, 报文）与本场景各目标的最近距离（米）及其时刻（秒）。
@@ -255,15 +256,15 @@ class FakeCcsServer:
             self.ready.set()
             return
         if kind == "OSJET":
-            # 左主机转速、左动力、左方位角、左翻斗（-1、0、1），右侧同样四个；船模两台喷泵各按自己的动力出力（推力差转艏），
-            # 主机转速只校验范围，翻斗不模拟。同平台：左右方位角是同一个喷口角，后面的右方位角覆盖左方位角；报文左正右负，
-            # 换回船模的右正。
+            # 左主机转速（油门）、左动力（翻斗系数）、左方位角、左翻斗（已弃用），右侧同样四个；船模两台喷泵各按自己的油门
+            # 出力（推力差转艏），动力和弃用的翻斗栏只校验范围、不模拟（测试中动力恒为 100）。同平台：左右方位角是同一个
+            # 喷口角，后面的右方位角覆盖左方位角；报文左正右负，换回船模的右正。
             ok = (len(fields) == 8 and all(_bounded(fields[i], POWER_LIMIT) for i in (0, 1, 4, 5))
                   and all(_angle(fields[i], AZIMUTH_LIMIT) for i in (2, 6))
                   and all(_bounded(fields[i], 1) for i in (3, 7)))
             if ok:
                 nozzle = AZIMUTH_SIGN * float(fields[6]) + 0.0
-                self.jet_orders = (int(fields[1]), nozzle, int(fields[5]), nozzle)
+                self.jet_orders = (int(fields[0]), nozzle, int(fields[4]), nozzle)
                 self.controlled.set()
         elif kind == "COLTYP":
             ok = len(fields) >= 1 and fields[0].isdigit() and len(fields) == 1 + 2 * int(fields[0])

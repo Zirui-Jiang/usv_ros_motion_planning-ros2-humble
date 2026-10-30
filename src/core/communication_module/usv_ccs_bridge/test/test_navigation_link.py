@@ -1,4 +1,4 @@
-# 适配节点顶替航控时的参考记账：任务身份、动力归零、到达与刹停的判定。
+# 适配节点顶替航控时的参考记账：任务身份、油门归零、到达与刹停的判定。
 import json
 from types import SimpleNamespace
 
@@ -19,7 +19,7 @@ def test_goal_tolerance_comes_from_the_parameter_snapshot():
     assert goal_tolerance("not json") is None
 
 
-# 决策启动时的空闲参考不算撤销任务；有过任务后被取消才要求动力归零，到达终点不要求。
+# 决策启动时的空闲参考不算撤销任务；有过任务后被取消才要求油门归零，到达终点不要求。
 def test_zero_output_only_after_a_task_is_withdrawn():
     link = ReferenceLink()
     assert link.observe(reference(task_id=0, active=False, state="IDLE")) == "task"
@@ -58,7 +58,7 @@ def test_arrival_on_the_final_leg_only():
     assert link.finished is None and link.report_state(True) == "NAVIGATING"
 
 
-# 0331 刹停：降到门限以下判停住并要求动力归零；回报状态依次为 BRAKING、STOPPED。
+# 0331 刹停：降到门限以下判停住并要求油门归零；回报状态依次为 BRAKING、STOPPED。
 def test_braking_reports_stopped_below_the_speed_limit():
     link = ReferenceLink()
     link.observe(reference(motion_mode="BRAKE", state="STOPPING"))

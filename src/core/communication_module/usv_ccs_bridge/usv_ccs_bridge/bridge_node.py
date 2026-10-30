@@ -1,5 +1,5 @@
 # CCS 测试平台适配节点：经 TCP 连平台，发会遇态势 $COLTYP、本船行为 $OSBHV、避让信息 $OSCA，把决策参考轨迹换成
-# waterjet 控制 $OSJET（动力 + 方位角）发给平台，平台对每条 $ 报文的 @ 回执逐条记进日志文件。
+# waterjet 控制 $OSJET（油门 + 方位角）发给平台，平台对每条 $ 报文的 @ 回执逐条记进日志文件。
 # 本船、目标、航线默认走后端转换后的 LaDDS 报文（0411、0141、0211，由 usv_ladds_bridge 接收），平台自己的动态数据不用。
 """ROS 2 adapter between the CCS test platform and the navigation stack.
 
@@ -138,7 +138,7 @@ PARAMETERS = {
     "lookahead_time": 6.0,
     "lookahead_min": 30.0,
     "reference_timeout": 5.0,
-    # 0331 刹停：动力、方位角归零，船速降到这么多节以下算停住，向决策回报。
+    # 0331 刹停：油门、方位角归零，船速降到这么多节以下算停住，向决策回报。
     "brake_stop_knots": 0.5,
     # 按决策状态里的避碰机动上报 $OSCA（避让时机、改向角、复航时机）和 $OSBHV（CA、RV）；离回归起点不到
     # avoidance_arrive_distance（米）即报复航。
@@ -150,10 +150,10 @@ PARAMETERS = {
     # ladrc 为同样的纵向 PI 和推力分配、艏向环换成带 ESO 的模型辅助线性 ADRC（见 ladrc.py）；
     # simple 为早先的简化舵令车钟（艏向误差比例舵令 + 速度表前馈车钟，两台同令，见 helm.py），留作对照。
     "controller": "ccs",
-    # ccs、ladrc 的推力分配：differential 为交付的 ThrustAllocator 模式 0（左右动力差转艏，方位角恒发 0）；
-    # nozzle 为两台同动力、两个喷口同角度偏转转艏（之前的做法）。
+    # ccs、ladrc 的推力分配：differential 为交付的 ThrustAllocator 模式 0（左右油门差转艏，方位角恒发 0）；
+    # nozzle 为两台同油门、两个喷口同角度偏转转艏（之前的做法）。
     "jet_allocation": "differential",
-    # 各控制器共用：舵令（$OSJET 方位角，度；协议允许到 45，控制器按 35 调过）和车钟（$OSJET 动力，%）上限；
+    # 各控制器共用：舵令（$OSJET 方位角，度；协议允许到 45，控制器按 35 调过）和车钟（$OSJET 油门，%）上限；
     # 平台没给速度表时 100% 对应的航速（节）。
     "rudder_limit": 35,
     "telegraph_limit": 100,
@@ -270,7 +270,7 @@ class CcsBridgeNode(Node):
         self.emergency = False
         self.route_client = self.create_client(NavigateRoute, "navigation/navigate_route")
         self.cancel_client = self.create_client(Trigger, "cancel_navigation")
-        # CCS 包不起航控 usv_control，本节点顶替它：发 control 心跳，回报最近一条发出去的 $OSJET 动力（左、右，%），
+        # CCS 包不起航控 usv_control，本节点顶替它：发 control 心跳，回报最近一条发出去的 $OSJET 油门（左、右，%），
         # 决策据此确认取消（换航线前）、到达终点和 0331 刹停完成。
         self.session = uuid.uuid4().hex
         self.link = ReferenceLink()
@@ -340,7 +340,7 @@ class CcsBridgeNode(Node):
         if name == "simple":
             return name
         allocation = self.p["jet_allocation"]
-        how = "左右动力差转艏、方位角 0" if allocation == "differential" else "两台同动力、喷口同角度偏转"
+        how = "左右油门差转艏、方位角 0" if allocation == "differential" else "两台同油门、喷口同角度偏转"
         return f"{name}，推力分配 {allocation}（{how}）"
 
     # 回执日志文件：放在 reply_log_dir（空为 ROS 日志目录），打不开时只计数、不写文件。
@@ -560,7 +560,7 @@ class CcsBridgeNode(Node):
 
     def _on_speed_table(self, table):
         self.scenario.speed_table = table
-        # $OSJET 的动力与原无级车钟同义，两种速度表都按百分比用。
+        # $OSJET 的油门与原无级车钟同义，两种速度表都按百分比用。
         if table.kind not in ("OSJET", "OSVTEL"):
             self.get_logger().warning(f"平台速度表是 {table.kind} 的，不是 OSJET 或 OSVTEL；仍按它用")
 
@@ -786,7 +786,7 @@ class CcsBridgeNode(Node):
         self.last_steer_wall = now
         self._steer(*self.odom_state, dt)
 
-    # 按参考轨迹求期望艏向和航速，发一条 $OSJET：两台喷泵的动力和方位角由控制器给出（差速分配时动力不同、方位角为 0；
+    # 按参考轨迹求期望艏向和航速，发一条 $OSJET：两台喷泵的油门和方位角由控制器给出（差速分配时油门不同、方位角为 0；
     # nozzle 分配和 simple 时两台同令），翻斗置 0；heading 为真北顺时针度。
     def _steer(self, x, y, heading, knots_now, dt):
         s = self.scenario
@@ -802,7 +802,7 @@ class CcsBridgeNode(Node):
             self.get_logger().info(f"0331 刹停：船速 {knots_now:.1f} 节，不超过 {self.p['brake_stop_knots']:g} 节，"
                                    "算停住，向决策回报")
         if link.zero_output or link.braking:
-            # 撤销的任务和 0331 刹停都是动力、方位角归零。刹停不保持艏向：喷泵倒车推力比正车弱得多，
+            # 撤销的任务和 0331 刹停都是油门、方位角归零。刹停不保持艏向：喷泵倒车推力比正车弱得多，
             # 差速保艏向的一正一负合起来仍向前推，船会一直以一节多的速度往前走、停不下来。
             self._send_zero("idle" if link.zero_output else "braking")
             self._publish_report()
@@ -833,7 +833,9 @@ class CcsBridgeNode(Node):
         else:
             rudder = rudder_order(s.hold_heading, heading, speed, self.helm)
             telegraph = self.telegraph.update(knots, knots_now, dt)
-            orders = (telegraph, rudder, telegraph, rudder)
+            # 舵令右正，$OSJET 方位角左正右负。
+            azimuth = protocol.AZIMUTH_SIGN * rudder + 0.0
+            orders = (telegraph, azimuth, telegraph, azimuth)
         self._send_jet(orders)
         task = "tracking" if guidance is not None else ("stopped" if s.guided else "holding")
         self.orders = dict(controller=self.p["controller"], task=task, power=[orders[0], orders[2]],
@@ -843,12 +845,12 @@ class CcsBridgeNode(Node):
         self._task_changed(task)
         self._publish_report()
 
-    # 发一条 $OSJET；发成功才记为平台正在执行的动力（回报给决策的就是它）。
+    # 发一条 $OSJET；发成功才记为平台正在执行的油门（回报给决策的就是它）。
     def _send_jet(self, orders):
         if self._send(protocol.encode_jet(*orders)):
             self.sent_power = (orders[0], orders[2])
 
-    # 动力、方位角都归零（不保持艏向）：task 为 idle（决策撤销了任务，确认零输出后才接新航线）或 braking（0331 刹停）。
+    # 油门、方位角都归零（不保持艏向）：task 为 idle（决策撤销了任务，确认零输出后才接新航线）或 braking（0331 刹停）。
     def _send_zero(self, task):
         self._send_jet((0, 0.0, 0, 0.0))
         heading = self.orders.get("heading", 0.0) if self.orders else 0.0
@@ -863,7 +865,7 @@ class CcsBridgeNode(Node):
                                                    sequence=self.heartbeat_sequence, ready=True))
         self._publish_report()
 
-    # 控制回报：当前参考的任务号和序号、本节点的结论，以及最近发出去的动力（归一到 ±1）；没收到过参考时不发。
+    # 控制回报：当前参考的任务号和序号、本节点的结论，以及最近发出去的油门（归一到 ±1）；没收到过参考时不发。
     def _publish_report(self):
         link = self.link
         if not link.planner_session:
@@ -895,15 +897,15 @@ class CcsBridgeNode(Node):
         elif task == "stopped":
             text = f"参考轨迹结束（到达终点或无路可走），停船：纵向推力 0，保持艏向 {o['heading']:.1f}°"
         elif task == "braking":
-            text = f"0331 刹停：动力、方位角归零，船速降到 {self.p['brake_stop_knots']:g} 节以下算停住"
+            text = f"0331 刹停：油门、方位角归零，船速降到 {self.p['brake_stop_knots']:g} 节以下算停住"
         elif task == "idle":
-            text = "决策撤销了任务（换新航线前的取消、刹停完成等），动力、方位角归零，等下一条航线"
+            text = "决策撤销了任务（换新航线前的取消、刹停完成等），油门、方位角归零，等下一条航线"
         else:
             text = f"还没有航线任务，按 {o['knots']:.1f} 节保持艏向 {o['heading']:.1f}°（wait_for_task 为 false）"
         self.get_logger().info(text)
 
     # 每条参考都记下任务身份（取消确认要对上它）；只跟踪当前任务的普通导航参考，非活动、刹停或已判到达都视为没有参考。
-    # 决策撤销任务时马上发零动力并回报，不等下一拍，决策两秒内等不到零输出就判取消失败。
+    # 决策撤销任务时马上发零油门并回报，不等下一拍，决策两秒内等不到零输出就判取消失败。
     def _on_reference(self, message):
         was_zero = self.link.zero_output
         change = self.link.observe(message)

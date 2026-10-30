@@ -49,9 +49,11 @@ operating limits    Each step the PI's force and integral limits are set to what
 Headings are degrees from north, clockwise (the platform's convention) and are
 converted to ROS yaw for the ADRC, whose moment is counter-clockwise positive.
 Speeds are m/s. Orders follow the CCS ``$OSJET`` message, as
-``(left power, left azimuth, right power, right azimuth)``: power percent as an
-integer, azimuth degrees with one decimal, starboard positive
-(``protocol.encode_jet`` writes it port positive for the platform). The nozzle
+``(left throttle, left azimuth, right throttle, right azimuth)``: throttle (the
+engine-speed field) percent as an integer, azimuth degrees with one decimal,
+port positive as on the platform. The differential allocation passes the
+delivered allocator's outputs through; the nozzle allocation turns its
+starboard-positive rudder order into that convention. The nozzle
 allocation only goes ahead (0..limit); the differential one may put one jet
 astern in a hard turn, as the delivered allocator does.
 """
@@ -64,7 +66,7 @@ from .ccs_controller.adrc_controller import ADRCController
 from .ccs_controller.pi_controller import PIController
 from .ccs_controller.thrust_allocator import ThrustAllocator
 from .ladrc import HeadingLADRC, LadrcConfig
-from .protocol import AZIMUTH_LIMIT, KNOT, POWER_LIMIT
+from .protocol import AZIMUTH_LIMIT, AZIMUTH_SIGN, KNOT, POWER_LIMIT
 
 
 # 纵向 PI 的救援艇参数（参考航速下的增益，运行时按航速缩放）：输出是叠在速度表前馈上的修正力（牛）。
@@ -87,12 +89,12 @@ def _adrc_defaults():
 STEERING_BASES = ("thrust", "speed")
 # 艏向环：delivered 为交付的改进 ADRC（PID + 回归滤波，增益按航速调度）；ladrc 为带 ESO 的模型辅助线性 ADRC（ladrc.py）。
 HEADING_CONTROLLERS = ("delivered", "ladrc")
-# 推力分配：differential 为交付的 ThrustAllocator 模式 0（左右动力差转艏、方位角恒 0）；nozzle 为两车同令、两个喷口同角度偏转。
+# 推力分配：differential 为交付的 ThrustAllocator 模式 0（左右油门差转艏、方位角恒 0）；nozzle 为两车同令、两个喷口同角度偏转。
 ALLOCATIONS = ("differential", "nozzle")
 
 
 # 救援艇参数：两台喷泵满车钟的总推力（牛，按 2 × 331 kW、38 节、推进效率约 0.6 估）、喷口到重心的纵向距离（米）、
-# 舵令（方位角）和车钟（动力）上限、算推力和增益时的最低航速（米/秒）、增益调度的参考航速（米/秒，16 节）与缩放上下限、
+# 舵令（方位角）和车钟（油门）上限、算推力和增益时的最低航速（米/秒）、增益调度的参考航速（米/秒，16 节）与缩放上下限、
 # 推力分配方式、舵效推力的取法（只用于 nozzle）。舵令上限默认仍为 35 度（增益按它调过，力矩限幅随它变）；$OSJET 允许到 45 度。
 @dataclass(frozen=True)
 class JetControlConfig:
@@ -191,10 +193,12 @@ class WaterjetAllocator:
         rudder = round(min(max(angle, -cfg.rudder_limit), cfg.rudder_limit), 1)
         return rudder, telegraph, thrust
 
-    # 返回 ((左动力, 左方位角, 右动力, 右方位角), 舵效推力)，顺序同 $OSJET：两台同车钟、同舵令。
+    # 返回 ((左油门, 左方位角, 右油门, 右方位角), 舵效推力)，顺序同 $OSJET：两台同车钟、同舵令，舵令（右正）换成平台的
+    # 左正右负方位角。
     def allocate_jets(self, surge_force, yaw_moment, speed):
         rudder, telegraph, thrust = self.allocate(surge_force, yaw_moment, speed)
-        return (telegraph, rudder, telegraph, rudder), thrust
+        azimuth = AZIMUTH_SIGN * rudder + 0.0
+        return (telegraph, azimuth, telegraph, azimuth), thrust
 
 
 # 交付的推力分配（ccs_controller/thrust_allocator.py 模式 0，原样调用）：纵向力两台平分，转艏力矩全给左右推力差
@@ -230,8 +234,8 @@ class DifferentialAllocator(WaterjetAllocator):
     def max_moment(self, thrust):
         return self.spacing * self.jet_thrust_max
 
-    # 返回 ((左动力, 左方位角, 右动力, 右方位角), 指令推力)，顺序同 $OSJET：动力为交付分配器的转速百分比取整，
-    # 方位角为它的角度（模式 0 恒为 0）。逆时针力矩加大右侧动力。
+    # 返回 ((左油门, 左方位角, 右油门, 右方位角), 指令推力)，顺序同 $OSJET，交付分配器给出什么就发什么：油门为它的
+    # 转速百分比取整，方位角为它的角度换成度（与平台同为左正右负；模式 0 恒为 0）。逆时针力矩加大右侧油门。
     def allocate_jets(self, surge_force, yaw_moment, speed):
         limit = float(self.config.telegraph_limit)
         _, left, _, right = self.delivered.compute(surge_force, yaw_moment, mode=0)
@@ -289,7 +293,7 @@ class RescueJetController:
         scale = max(abs(speed), cfg.min_effective_speed) / cfg.reference_speed
         return min(max(scale, cfg.schedule_min), cfg.schedule_max)
 
-    # heading 为真北顺时针度，speed 为米/秒，dt 为距上次的秒数；返回 (左动力, 左方位角, 右动力, 右方位角)，顺序同 $OSJET。
+    # heading 为真北顺时针度，speed 为米/秒，dt 为距上次的秒数；返回 (左油门, 左方位角, 右油门, 右方位角)，顺序同 $OSJET。
     def update(self, desired_heading, heading, desired_speed, speed, dt):
         cfg = self.config
         dt = dt if math.isfinite(dt) and dt > 0.0 else cfg.adrc["sample_time"]

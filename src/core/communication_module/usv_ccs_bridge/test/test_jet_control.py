@@ -41,16 +41,16 @@ def test_moment_to_rudder_sign_and_limits():
     assert abs(allocator.allocate(4 * thrust, 2000.0, speed)[0]) < abs(allocator.allocate(thrust, 2000.0, speed)[0])
     by_speed = WaterjetAllocator(SPEED_TABLE, JetControlConfig(steering_basis="speed"))
     assert by_speed.allocate(4 * thrust, 2000.0, speed)[0] == by_speed.allocate(thrust, 2000.0, speed)[0]
-    # $OSJET 顺序：两台同动力、同舵令。
-    assert allocator.allocate_jets(thrust, 2000.0, speed)[0] == (57, rudder, 57, rudder)
+    # $OSJET 顺序：两台同油门、同舵令，舵令换成平台左正右负的方位角。
+    assert allocator.allocate_jets(thrust, 2000.0, speed)[0] == (57, -rudder, 57, -rudder)
     with pytest.raises(ValueError):
         JetControlConfig(steering_basis="rudder")
     with pytest.raises(ValueError):
         JetControlConfig(allocation="vector")
 
 
-# 差速分配就是交付的 ThrustAllocator 模式 0：推力系数重标定到满动力 = 总推力上限的一半，前馈落在速度表上，
-# 逆时针力矩加大右侧动力，方位角恒 0，超出能力时两台各自限幅（含倒车），再受车钟上限约束。
+# 差速分配就是交付的 ThrustAllocator 模式 0：推力系数重标定到满油门 = 总推力上限的一半，前馈落在速度表上，
+# 逆时针力矩加大右侧油门，方位角恒 0，超出能力时两台各自限幅（含倒车），再受车钟上限约束。
 def test_differential_allocation_is_the_delivered_mode_0():
     allocator = DifferentialAllocator(SPEED_TABLE)
     total = JetControlConfig().total_thrust_max
@@ -76,27 +76,27 @@ def test_differential_allocation_is_the_delivered_mode_0():
     assert limited.allocate_jets(0.0, 1.0e6, speed)[0] == (-80, 0.0, 80, 0.0)
 
 
-# 交付的 PI、ADRC 和分配器原样使用；起步时航速和艏向都对上，两台动力就是速度表值、方位角为零（无扰切入）。
+# 交付的 PI、ADRC 和分配器原样使用；起步时航速和艏向都对上，两台油门就是速度表值、方位角为零（无扰切入）。
 def test_uses_the_delivered_controllers_and_starts_bumpless():
     controller = RescueJetController(SPEED_TABLE)
     assert type(controller.pi) is PIController and type(controller.adrc) is ADRCController
     assert type(controller.allocator) is DifferentialAllocator
     assert controller.update(90.0, 90.0, 16.1 * KNOT, 16.1 * KNOT, 1.0) == (57, 0.0, 57, 0.0)
-    # 期望艏向在右舷：左侧动力大于右侧，方位角仍为 0。
+    # 期望艏向在右舷：左侧油门大于右侧，方位角仍为 0。
     left, left_azimuth, right, right_azimuth = controller.update(120.0, 90.0, 16.1 * KNOT, 16.1 * KNOT, 1.0)
     assert left > right and left_azimuth == right_azimuth == 0.0
     # 要停船：纵向推力归零，两台只剩保持艏向的推力差（一进一退、大小相同）。
     left, _, right, _ = controller.update(90.0, 90.0, 0.0, 5.0, 1.0)
     assert left == -right
-    # 喷口偏转分配：两台同令，右舷期望艏向要右舵，停船时车钟归零。
+    # 喷口偏转分配：两台同令，右舷期望艏向要右舵（平台方位角左正右负，为负），停船时车钟归零。
     nozzle = RescueJetController(SPEED_TABLE, NOZZLE)
     assert nozzle.update(90.0, 90.0, 16.1 * KNOT, 16.1 * KNOT, 1.0) == (57, 0, 57, 0)
     left, left_azimuth, right, right_azimuth = nozzle.update(120.0, 90.0, 16.1 * KNOT, 16.1 * KNOT, 1.0)
-    assert left == right and left_azimuth == right_azimuth > 0
+    assert left == right and left_azimuth == right_azimuth < 0
     assert nozzle.update(90.0, 90.0, 0.0, 5.0, 1.0)[::2] == (0, 0)
 
 
-# 替身船模：方位角为 0 时左侧动力大于右侧向右转、反之向左转，两台相同不转；step 与两台同令的 step_jets 一致。
+# 替身船模：方位角为 0 时左侧油门大于右侧向右转、反之向左转，两台相同不转；step 与两台同令的 step_jets 一致。
 def test_stand_in_vessel_turns_on_a_power_difference():
     def heading_after(left, right):
         vessel = NomotoVessel(0.0, 0.0, 90.0, 16.1 * KNOT, SPEED_TABLE)
@@ -125,7 +125,7 @@ def _turn(allocation, steering, knots, step=60.0, seconds=150):
     desired, power, errors = 90.0 + step, int(round(vessel.jet)), []
     orders = (power, 0.0, power, 0.0)
     for _ in range(seconds):
-        vessel.step_jets(1.0, *orders)
+        vessel.step_osjet(1.0, *orders)
         orders = controller.update(desired, vessel.heading, knots * KNOT, vessel.speed, 1.0)
         errors.append(wrap_degrees(desired - vessel.heading))
     return errors, vessel
@@ -153,7 +153,7 @@ def test_speed_down_and_up(allocation):
     orders, log = (power, 0.0, power, 0.0), []
     for second in range(1, 241):
         target = 3.5 if 30 <= second < 120 else 16.0
-        vessel.step_jets(1.0, *orders)
+        vessel.step_osjet(1.0, *orders)
         orders = controller.update(90.0, vessel.heading, target * KNOT, vessel.speed, 1.0)
         log.append((second, target, vessel.speed / KNOT, vessel.heading))
     low = [v for s, t, v, _ in log if 90 <= s < 120]

@@ -23,7 +23,9 @@ telegraph at zero a jet keeps only ``jet_residual`` of its steering, and with a
 high telegraph at low speed it steers harder.
 
 ``step_jets`` takes the two jets' orders separately (``step`` gives both the
-same). The nozzles act as one rudder at the mean azimuth, and the speed follows
+same; ``step_osjet`` takes them as the platform's ``$OSJET`` does, port-positive
+azimuth with the right one overriding the left). The nozzles act as one rudder
+at the mean azimuth, and the speed follows
 the mean jet thrust (astern from the table's astern entries). A power
 difference turns the boat as well: half of ``jet_spacing`` times the thrust
 difference is a yaw moment, entered as the deflection that would make the same
@@ -33,7 +35,7 @@ moment at ``nozzle_lever`` with the thrust needed for the current speed; below
 from dataclasses import dataclass
 import math
 
-from .protocol import KNOT
+from .protocol import AZIMUTH_SIGN, KNOT
 
 STEERING_MODES = ("jet", "rudder")
 YAW_SCALINGS = ("speed", "constant")
@@ -133,6 +135,12 @@ class NomotoVessel:
 
     def step(self, dt, rudder_order, telegraph_percent, substep=0.1):
         self.step_jets(dt, telegraph_percent, rudder_order, telegraph_percent, rudder_order, substep)
+
+    # 按控制器给出的 $OSJET 指令推进（顺序同 $OSJET：左油门、左方位角、右油门、右方位角）：同平台，方位角左正右负、
+    # 后面的右方位角覆盖左方位角，换成船模的右正舵令。
+    def step_osjet(self, dt, left_throttle, left_azimuth, right_throttle, right_azimuth, substep=0.1):
+        nozzle = AZIMUTH_SIGN * right_azimuth
+        self.step_jets(dt, left_throttle, nozzle, right_throttle, nozzle, substep)
 
     # 两台喷泵各自的动力（%）和方位角（度，右正）：喷口按两侧方位角平均转向，航速跟两台合计推力，推力差另产生转艏。
     def step_jets(self, dt, left_power, left_azimuth, right_power, right_azimuth, substep=0.1):

@@ -10,19 +10,19 @@ STAND_ON = dict(id="b1", situation="CROSSING_STAND_ON", role="STAND_ON", since=1
 
 # 舵令右正，零舵不写方向。
 def test_rudder_sides():
-    assert rudder_text(5) == "右 5.0°"
-    assert rudder_text(-12.4) == "左 12.4°"
+    assert rudder_text(5) == "左 5.0°"
+    assert rudder_text(-12.4) == "右 12.4°"
     assert rudder_text(0) == "0°"
     assert rudder_text(-0.04) == "0°"
 
 
-# $OSJET 指令：两台同令只写一份；差速分配时动力分左右舷写，方位角为 0。
+# $OSJET 指令：两台同令只写一份；差速分配时油门分左右舷写，方位角为 0。
 def test_command_text():
-    assert command_text(dict(power=[62, 62], azimuth=[3.0, 3.0])) == "动力 62%，方位角 右 3.0°"
-    assert command_text(dict(power=[62, 51], azimuth=[0.0, 0.0])) == "动力 左舷 62%、右舷 51%，方位角 0°"
+    assert command_text(dict(power=[62, 62], azimuth=[-3.0, -3.0])) == "油门 62%，方位角 右 3.0°"
+    assert command_text(dict(power=[62, 51], azimuth=[0.0, 0.0])) == "油门 左舷 62%、右舷 51%，方位角 0°"
     assert command_text(dict(power=[10, -12], azimuth=[-2.0, 1.5])) == \
-        "动力 左舷 10%、右舷 -12%，方位角 左舷 左 2.0°、右舷 右 1.5°"
-    assert command_text(dict()) == "动力 0%，方位角 0°"
+        "油门 左舷 10%、右舷 -12%，方位角 左舷 右 2.0°、右舷 左 1.5°"
+    assert command_text(dict()) == "油门 0%，方位角 0°"
 
 
 # 会遇类型用平台编号译成中文，未知类型原样保留。
@@ -57,18 +57,18 @@ def test_maneuver_descriptions():
 def _status(**changes):
     status = dict(connected=True, platform="127.0.0.1:13145", ready_pending=False, state_source="dds", scene=1,
                   started=True, ended=False, own=dict(x=0.0, y=0.0, heading=87.0, knots=15.9), odom_age=0.4,
-                  orders=dict(task="tracking", power=[62, 62], azimuth=[3.0, 3.0], heading=90.0, knots=16.0),
+                  orders=dict(task="tracking", power=[62, 62], azimuth=[-3.0, -3.0], heading=90.0, knots=16.0),
                   avoidance=dict(phase="NN"), reply_errors=0, last_error="", odom_timeout=3.0,
                   require_scenario_start=True)
     status.update(changes)
     return status
 
 
-# 跟踪航线时：连接、场景、本船、期望值、动力和方位角都在一行里。
+# 跟踪航线时：连接、场景、本船、期望值、油门和方位角都在一行里。
 def test_status_line_while_tracking():
     line = status_line(_status())
     assert line == ("状态 | 平台：已连接 | 场景 1：进行中 | 本船：艏向 87.0° 航速 15.9 节（0411 0.4 秒前） | "
-                    "任务：跟踪航线，期望艏向 90.0° 航速 16.0 节 | 指令：动力 62%，方位角 右 3.0°")
+                    "任务：跟踪航线，期望艏向 90.0° 航速 16.0 节 | 指令：油门 62%，方位角 右 3.0°")
 
 
 # 还没连上、场景未开始、等任务、0411 过期、平台拒收，各自给出提示。
@@ -93,7 +93,7 @@ def test_status_line_without_handshake():
     line = status_line(_status(handshake=False, scene=0, replies=dict(OSJET=dict(ok=120, failed=1),
                                                                          OSBHV=dict(ok=1, failed=0))))
     assert line == ("状态 | 平台：已连接 | 本船：艏向 87.0° 航速 15.9 节（0411 0.4 秒前） | "
-                    "任务：跟踪航线，期望艏向 90.0° 航速 16.0 节 | 指令：动力 62%，方位角 右 3.0° | "
+                    "任务：跟踪航线，期望艏向 90.0° 航速 16.0 节 | 指令：油门 62%，方位角 右 3.0° | "
                     "回执（成功/失败）：OSBHV 1/0、OSJET 120/1")
 
 
