@@ -63,20 +63,21 @@ def test_bad_algorithm_and_configuration_fail_early():
         LosTrajectoryPlanner(USVModel(), {"trajectory_time_interval": 0})
 
 
-# 目标外静止船仍得到正初始接近速度。
+# 目标外静止船仍得到正初始接近速度：停止圆外 0.6 米以内都是末段接近速度 0.2 米/秒。
 def test_stationary_near_goal_still_has_positive_initial_reference_speed():
     state = VesselState(x=9.3, y=10.25)
     result = LosTrajectoryPlanner(USVModel(), {"goal_tolerance": 1.0}).plan(
         [[9.3, 10.25, 0], [10.49, 10.49, 0]], state)
     assert result.status == AlgorithmStatus.SUCCESS
     distance = np.linalg.norm([10.49 - state.x, 10.49 - state.y])
-    assert result.trajectory[0].velocity == pytest.approx(distance / 3.0)
+    assert distance - 1.0 < .6
+    assert result.trajectory[0].velocity == pytest.approx(.2)
     assert result.trajectory[-1].velocity == 0
 
 
 # 临近目标反复规划应继续减速，不恢复巡航速度。
 def test_near_goal_replanning_reduces_initial_speed_without_reset_to_cruise():
-    planner = LosTrajectoryPlanner(USVModel(), {"slowdown_distance": 3.0})
+    planner = LosTrajectoryPlanner(USVModel())
     speeds = []
     for x in [0., 7., 8., 8.8]:
         result = planner.plan([[x, 0., 0.], [10., 0., 0.]], VesselState(x=x))
@@ -84,15 +85,32 @@ def test_near_goal_replanning_reduces_initial_speed_without_reset_to_cruise():
         speeds.append(result.trajectory[0].velocity)
         # The first integration step uses the same profile as the first row.
         assert result.trajectory[1].x - x <= .5 * speeds[-1] + 1e-10
-    np.testing.assert_allclose(speeds, [1., 1., 2. / 3., .4])
+    # v = sqrt(0.2² + 2 × 0.3 × (剩余 − 停止半径 1 − 末段 0.6))，巡航 1 封顶。
+    np.testing.assert_allclose(speeds, [1., np.sqrt(.88), np.sqrt(.28), .2])
 
 
-# 减速距离下限不改变远场原有速度比例。
-def test_slowdown_floor_preserves_far_field_legacy_ratio():
-    path, state = [[0., 0., 0.], [100., 0., 0.]], VesselState()
-    a = LosTrajectoryPlanner(USVModel(), {"slowdown_distance": 3.}).plan(path, state)
-    b = LosTrajectoryPlanner(USVModel(), {"slowdown_distance": 1e-9}).plan(path, state)
-    np.testing.assert_array_equal(a.trajectory.points, b.trajectory.points)
+# 远处保持巡航速度；末段恒减速停车，不因速度与剩余路程成正比而越走越慢。
+def test_far_field_keeps_cruise_and_stop_takes_constant_deceleration_time():
+    far = LosTrajectoryPlanner(USVModel(), {"trajectory_time": 10.}).plan(
+        [[0., 0., 0.], [100., 0., 0.]], VesselState())
+    np.testing.assert_array_equal(far.trajectory.points[:, 6], 1.)
+    near = LosTrajectoryPlanner(USVModel(), {"goal_tolerance": 1.}).plan(
+        [[0., 0., 0.], [10., 0., 0.]], VesselState())
+    points = near.trajectory.points
+    # 巡航 6.8 米（6.8 秒），以 0.3 米/秒² 减到 0.2 米/秒（约 2.7 秒），再以 0.2 米/秒走完末段 0.6 米（3 秒），
+    # 约 12.5 秒停到停止圆上；原先速度与剩余路程成正比，20 秒时域内到不了。
+    assert points[-1, 6] == 0 and points[-1, 0] <= 13.5
+    assert np.all(points[:-1, 6] >= .2 - 1e-12)
+    assert 10. - points[-1, 2] == pytest.approx(1., abs=.01)
+    assert np.all(np.diff(points[:, 6]) <= 1e-12)
+
+
+# 减速度取船模下限，但不超过 0.3 米/秒²；下限不为负时停不到目标，构造时拒绝。
+def test_braking_follows_model_deceleration_up_to_route_cap():
+    assert LosTrajectoryPlanner(USVModel()).braking == .3
+    assert LosTrajectoryPlanner(USVModel(acceleration_min=-.1)).braking == .1
+    with pytest.raises(ValueError, match="acceleration_min"):
+        LosTrajectoryPlanner(USVModel(acceleration_min=0.))
 
 
 # 密集路点每输出周期最多推进一次，先使用当前段导引。

@@ -20,6 +20,5 @@ trajectory_planner:
     # 5 航点混合航路偏离均值 0.45 时 4.8 米、0.3 时 3.9 米，用时多约 7%。WAM-V 共用此值（实测最大约 0.35–0.39），未用 0.3 复测。
     yaw_rate_max: 0.3
     kp_yaw: 1.0
-    # Keep near-goal replanning from restoring the full cruising speed.
-    # 接近终点速度剖面的最小分母尺度，防止短路线重规划恢复满巡航速度。
-    slowdown_distance: 20.0
+    # 原有 slowdown_distance（终点前按剩余路程线性减速的分母下限，曾取 20 米）已删除：末段速度随距离成比例变小，
+    # 到终点前越走越慢。现在按船模减速度下限（不超过 0.3 米/秒²，与航路模式相同）恒减速到 0.2 米/秒，匀速走完停止圆前 3 秒的末段，没有可调参数。

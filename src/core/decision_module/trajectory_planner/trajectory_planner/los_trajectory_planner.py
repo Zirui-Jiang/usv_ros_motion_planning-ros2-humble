@@ -1,9 +1,11 @@
-# LOS 视线导引生成带时间戳的有限时域参考轨迹，普通路线按剩余长度减速，圆航线保持恒速。
+# LOS 视线导引生成带时间戳的有限时域参考轨迹，普通路线按剩余长度做恒减速停车，圆航线保持恒速。
 """Line-of-sight guidance with fixed output times and bounded yaw rate.
 
-This keeps the original LOS rollout, with a nonnegative linear speed profile
-based on remaining route length. The rollout uses that same speed, so the
-position and velocity fields describe the same motion.
+This keeps the original LOS rollout. Its speed is the cruising speed capped
+by a stopping envelope over the remaining route length: constant deceleration
+(the ordered-route rollout's limit), then a short constant approach speed up
+to the stop circle. The rollout uses that same speed, so the position and
+velocity fields describe the same motion.
 Ported from the original C++ implementation by Yang Haodong (2025).
 """
 
@@ -18,14 +20,20 @@ from .trajectory import Trajectory, TrajectoryResult
 from .circle import CircleReference
 
 
-# 模型提供巡航速度；配置规定输出间隔、预瞄距离、路点切换距离与偏航角速度上限。
+# 模型提供巡航速度和减速度下限；配置规定输出间隔、预瞄距离、路点切换距离与偏航角速度上限。
 class LosTrajectoryPlanner:
     DEFAULTS = {
         "trajectory_time_interval": 0.5, "trajectory_time": 20.0,
         "switch_dist": 5.0, "goal_tolerance": 1.0,
         "lookahead_distance": 5.0, "yaw_rate_max": 0.3, "kp_yaw": 1.0,
-        "slowdown_distance": 3.0,
     }
+    # 停车包络的减速度上限，米/秒²；与航路预测 route_trajectory 的 0.3 相同。
+    MAX_BRAKING = 0.3
+    # 停止圆前末段的接近速度（米/秒，不超过巡航速度）和这一段的时长（秒）。接近速度低于各控制器的到达航速容差 0.25，
+    # 进目标圆即可判到达。控制器取 lookahead_time（2.0–2.6 秒）之后的参考速度，预瞄点落过停止圆后改用船当前位置的速度；
+    # 末段时长不短于预瞄时间，这时船已在匀速末段里，不会先减到接近零再被提速（无此段时 Otter PID 停在 2 米外蠕行）。
+    APPROACH_SPEED = 0.2
+    APPROACH_TIME = 3.0
 
     def __init__(self, model: USVModel, config=None):
         self.model = model
@@ -44,6 +52,9 @@ class LosTrajectoryPlanner:
             self.config[key] = value
         if not math.isfinite(model.cruising_speed) or model.cruising_speed < 0:
             raise ValueError("cruising_speed must be finite and nonnegative")
+        if not math.isfinite(model.acceleration_min) or model.acceleration_min >= 0:
+            raise ValueError("stopping at the goal requires a finite negative acceleration_min")
+        self.braking = min(-model.acceleration_min, self.MAX_BRAKING)
         sample_count = self.config["trajectory_time"] / self.config["trajectory_time_interval"]
         # Catch accidental parameter units before allocating an enormous plan.
         if sample_count > 100000 or self.config["trajectory_time"] / 0.1 > 1000000:
@@ -165,13 +176,20 @@ class LosTrajectoryPlanner:
         else:
             initial_distance = np.linalg.norm(waypoints[1, :2] - xy) + np.linalg.norm(
                 np.diff(waypoints[1:, :2], axis=0), axis=1).sum()
-        initial_distance = max(float(initial_distance), goal_tolerance)
-        # A new near-goal rollout must not reset its initial speed to cruise.
-        # The lower denominator bound preserves the original far-field ratio
-        # while making repeated short approach plans consistently decelerate.
-        # 减速分母至少为 slowdown_distance，避免临近目标重规划时又恢复巡航速度。
-        speed_denominator = max(initial_distance, cfg["slowdown_distance"])
-        speed = self.model.cruising_speed * min(1.0, initial_distance / speed_denominator)
+        # 按恒定减速度减到接近速度，以接近速度走完停止圆前的末段，到停止圆停车：
+        # v = sqrt(接近速度² + 2·减速度·(剩余路程 − 停止半径 − 末段长度))，再以巡航速度封顶。
+        # 速度只取决于剩余路程，远处保持巡航速度，临近目标重规划也不会恢复巡航速度。原先速度与剩余路程成正比
+        # （减速距离 20 米），末段越走越慢：WAM-V 巡航 1 米/秒离线闭环，最后 20 米要约 54 秒。
+        # Outside the stop circle the speed is at least the approach speed,
+        # so a stationary vessel still receives a positive first speed.
+        approach = min(self.model.cruising_speed, self.APPROACH_SPEED)
+        tail = approach * self.APPROACH_TIME
+
+        def profile_speed(remaining):
+            return min(self.model.cruising_speed, math.sqrt(
+                approach ** 2 + 2.0 * self.braking * max(0.0, remaining - goal_tolerance - tail)))
+
+        speed = profile_speed(float(initial_distance))
         rows = [[0.0, 0.0, *xy, yaw, 0.0, speed, 0.0]]
         reached = False
         steps = int(math.ceil(horizon / dt))
@@ -229,7 +247,7 @@ class LosTrajectoryPlanner:
                 allow_switch = False
                 heading_error = wrap_angle(desired_yaw - yaw)
                 yaw_rate = float(np.clip(cfg["kp_yaw"] * heading_error, -cfg["yaw_rate_max"], cfg["yaw_rate_max"]))
-                speed = self.model.cruising_speed * float(np.clip(remaining / speed_denominator, 0.0, 1.0))
+                speed = profile_speed(float(remaining))
                 yaw = wrap_angle(yaw + yaw_rate * inner_dt)
                 motion = speed * inner_dt
                 xy += motion * np.array([math.cos(yaw), math.sin(yaw)])

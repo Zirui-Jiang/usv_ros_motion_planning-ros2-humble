@@ -112,7 +112,6 @@ DEFAULTS = {
     T + "los.switch_dist": 5.0, T + "los.goal_tolerance": 1.0,
     T + "los.lookahead_distance": 1.0, T + "los.yaw_rate_max": 0.3,
     T + "los.kp_yaw": 1.0,
-    T + "los.slowdown_distance": 3.0,
 }
 DEFAULTS.update({"dynamics." + k: v for k, v in asdict(USVModel()).items()})
 # 在线更新限于不改变算法实例、定时器频率和几何契约的参数。
@@ -209,7 +208,7 @@ def validate_parameters(values):
     positive |= {k for k in DEFAULTS if k.endswith(("tolerance", "control_frequency", "resample_ratio"))}
     nonnegative |= {k for k in DEFAULTS if k.endswith("lookahead_time")}
     positive.discard("path_planner.default_tolerance")
-    positive |= {T + "los." + k for k in ("trajectory_time_interval", "trajectory_time", "switch_dist", "goal_tolerance", "lookahead_distance", "yaw_rate_max", "slowdown_distance")}
+    positive |= {T + "los." + k for k in ("trajectory_time_interval", "trajectory_time", "switch_dist", "goal_tolerance", "lookahead_distance", "yaw_rate_max")}
     positive |= {C + "lqr_controller." + k for k in ("discrete_dt", "solve_eps", "solve_timeout")}
     positive.add(T + "los.kp_yaw")
     if any(values[k] < 0 for k in nonnegative) or any(values[k] <= 0 for k in positive):
