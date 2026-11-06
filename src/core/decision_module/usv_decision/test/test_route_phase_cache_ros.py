@@ -104,12 +104,22 @@ def test_confirmed_passage_clears_old_cache_but_keeps_safe_pass_through_referenc
     assert node._terminal_reference_sequence is None
 
 
+# 新阶段沿刚经过的 A 到 B 的航段走：路线从船位在该航段上的垂足起，不回到 A；不回航线（切入角 0）时从当前船位重新搜索。
 def test_new_phase_requests_a_search_from_the_current_position(phase):
     node, worker = phase.node, phase.worker
     move(phase, (9.5, 1., np.pi/3), 101.)
     assert len(worker.requests) == 1
-    assert worker.requests[0].route.shape == (0, 3)
-    first = plan_navigation(worker.requests[0])
+    request = worker.requests[0]
+    assert request.route.shape == (0, 3)
+    assert request.leg_start == (10., 0.)
+    joined = plan_navigation(request)
+    assert joined.status == AlgorithmStatus.SUCCESS, joined.message
+    unit = np.array([4., 10.])/np.hypot(4., 10.)
+    foot = np.array([10., 0.])+unit*float((np.array([9.5, 1.])-(10., 0.)) @ unit)
+    np.testing.assert_allclose(joined.route[0, :2], foot, atol=1e-10)
+    assert not np.any(np.linalg.norm(joined.route[:, :2]-(10., 0.), axis=1) < 1e-7)
+    request.parameters[T+'los.route_intercept_angle_deg'] = 0.
+    first = plan_navigation(request)
     assert first.status == AlgorithmStatus.SUCCESS, first.message
     assert first.searched and first.expanded > 0
     np.testing.assert_allclose(first.route[0], node.state.pose, atol=1e-10)

@@ -183,14 +183,19 @@ CCS 平台 ◀──(TCP 13145)── usv_ccs_bridge
 | 文件 | 内容 |
 |---|---|
 | `usv_ccs_bridge/config/ccs_bridge.yaml` | 适配节点：平台地址端口、握手与状态来源、等任务、航速、到达半径、前视、避碰上报、控制器与推力分配、增益、终端摘要间隔。每个键的含义与单位见 `bridge_node.py` 的 `PARAMETERS` |
-| `usv_ccs_bridge/config/navigation_overrides.yaml` | 救助艇导航参数：最大航速 19.6 米/秒、加减速包络、船体 12.2 × 3.5 米、执行端终点判定半径 20 米、LOS（转艏角速度上限 0.08 rad/s、前视 60 米、参考 20 秒 1 秒一点）、状态超时 2.5 秒、动态避碰尺度、代价地图（1000 米窗口、1 米一格） |
+| `usv_ccs_bridge/config/navigation_overrides.yaml` | 救助艇导航参数：最大航速 19.6 米/秒、加减速包络、船体 12.2 × 3.5 米、执行端终点判定半径 20 米、LOS（转艏角速度上限 0.08 rad/s、前视 60 米、参考 20 秒 1 秒一点、回航线最大切入角 25 度）、状态超时 2.5 秒、动态避碰尺度、代价地图（1000 米窗口、1 米一格） |
 | `usv_ccs_bridge/config/ladds_overrides.yaml` | 0141 缺威胁半径时的圆半径 30 米、0211 航点到达半径 60 米 |
 | `usv_navigation/config/...`、`usv_perception/config/...` | 底稿：WAM-V 船模与执行端参数、共享 LOS 与全局规划参数、WAM-V 代价地图 |
 
 常改的适配节点参数：
 
-- `waypoint_radius`（60 米）：船进入半径就算到达，决策随即从当前船位连向下一个航点，转角限速为 0.45 × 半径 / 转向时间。
-  半径越小越贴原航线、转角前减速越多。LaDDS 的 0211 航点到达半径在 `ladds_overrides.yaml` 里取同一个值。
+- `waypoint_radius`（60 米）：船进入半径就算到达，决策随即改沿"刚到达的航点 → 下一个航点"的连线走，转角限速为
+  0.45 × 半径 / 转向时间。半径越小越贴原航线、转角前减速越多。LaDDS 的 0211 航点到达半径在 `ladds_overrides.yaml` 里取同一个值。
+
+航线跟踪：决策始终以两航点之间的原连线为航线（第一段从收到 0211 时的船位起）。转弯甩出、避让复航后船不在连线上时，参考按
+视线导引以不超过 `navigation_overrides.yaml` 里 `route_intercept_angle_deg`（25 度）的角度切回连线再沿它走；偏离不到约 28 米
+（前视 60 米 × tan 25°）时按前视 60 米收敛。避碰的偏出、回航也以这条连线为准。`route_intercept_angle_deg: 0.0` 恢复 v11 及以前的做法：
+每拍从船位直连下一个航点，偏出去后与原航线平行，到下一个航点才汇合。船和连线之间有障碍挡住切回去的路时，这一拍仍从船位直连。
 - `wait_for_task`（true）：收到航线任务前不发 `$OSJET`。
 - `default_speed_knots`、`max_route_speed_mps`：没有航速时的默认航速与航速上限。
 - `console_status_period`：终端状态摘要间隔。

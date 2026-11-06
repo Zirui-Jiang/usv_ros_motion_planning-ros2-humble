@@ -28,6 +28,9 @@ trajectory:            # 叠到 trajectory_planner/trajectory_planner_params.yam
       # 出图的轨迹点按未知格处理，整条参考会被判为不可通行（NO_PATH）。
       trajectory_time: 20.0
       trajectory_time_interval: 1.0
+      # 航线（0211 多航点）回航线的最大切入角，度：避让复航、转弯甩出后，按不超过此角切回"上一航点 → 下一航点"的连线再沿连线走；
+      # 偏离不到 60 × tan(此角) 米时按上面 lookahead_distance 收敛。0 为原做法：每拍从船位直连下一航点，偏出去后与原航线平行。
+      route_intercept_angle_deg: 25.0
 planner:               # 叠到 path_planner/common_planner_params.yaml
   navigation:
     # @DATA100 每秒一包，状态超时须大于 1 秒并留出抖动。

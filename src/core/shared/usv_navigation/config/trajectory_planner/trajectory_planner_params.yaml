@@ -23,3 +23,7 @@ trajectory_planner:
     # Keep near-goal replanning from restoring the full cruising speed.
     # 接近终点速度剖面的最小分母尺度，防止短路线重规划恢复满巡航速度。
     slowdown_distance: 20.0
+    # 航路模式（多航点）回航线的最大切入角，度：船偏离当前航段（上一航点 → 下一航点的连线）时，参考按视线导引斜切回
+    # 这条连线再沿它走，切入角不超过此值；偏离不到 lookahead_distance × tan(此角) 时按 lookahead_distance 收敛。
+    # 第一段的起点是接受任务时的船位。0 为不回航线：每拍从船位直连下一个航点（原做法），避让、转弯甩出后与原航线平行。
+    route_intercept_angle_deg: 25.0

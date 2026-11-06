@@ -380,8 +380,13 @@ class DecisionNode(NavigationInputs):
                 pose.orientation.w = math.cos(values[2] / 2.)
                 target = self._pose(pose, request.header.frame_id, request.header.stamp)
                 points.append((*target, values[3]))
+            # 第一段航线从此刻的船位起（没有新鲜船位时由航点进度取第一次里程计位置）。
+            origin = None
+            if self.state is not None and fresh(self.state.stamp, self.now_seconds(),
+                                                self.config['navigation.state_timeout']):
+                origin = (self.state.x, self.state.y)
             progress = RouteProgress(points, request.waypoint_radius,
-                                     max_speed=self.model.velocity_max, frame_id=self.frame)
+                                     max_speed=self.model.velocity_max, frame_id=self.frame, origin=origin)
         except (ValueError, TransformException) as error:
             response.accepted, response.reason = False, str(error)
             return response
@@ -525,7 +530,8 @@ class DecisionNode(NavigationInputs):
                                                self.desired_speed_mps,
                                                self.route_progress.remaining if self.route_progress else (),
                                                self.route_progress.radius if self.route_progress else 1.5,
-                                               avoidance=self._avoidance_input(now)))
+                                               avoidance=self._avoidance_input(now),
+                                               leg_start=self.route_progress.leg_start if self.route_progress else None))
         except Exception as error:
             self.trajectory = None
             self.mode, self.reason = 'PLANNING_ERROR', str(error)

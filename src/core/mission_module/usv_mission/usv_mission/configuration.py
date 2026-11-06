@@ -114,6 +114,8 @@ DEFAULTS = {
     T + "los.lookahead_distance": 1.0, T + "los.yaw_rate_max": 0.3,
     T + "los.kp_yaw": 1.0,
     T + "los.slowdown_distance": 3.0,
+    # 共享 LOS 配置里决策航路模式专用的回航线最大切入角（度），任务模块只接受、不使用。
+    T + "los.route_intercept_angle_deg": 25.0,
 }
 DEFAULTS.update({"dynamics." + k: v for k, v in asdict(USVModel()).items()})
 # 共享 common_planner_params.yaml 中决策专用的避碰参数（collision_avoidance 段），任务模块只接受、不使用。

@@ -38,6 +38,8 @@ DEFAULTS = {
     T + "los.lookahead_distance": 1.0, T + "los.yaw_rate_max": 0.3,
     T + "los.kp_yaw": 1.0,
     T + "los.slowdown_distance": 3.0,
+    # 航路模式回航线的最大切入角，度；0 为不回航线（每拍从船位直连下一个航点）。
+    T + "los.route_intercept_angle_deg": 25.0,
 }
 DEFAULTS.update({"dynamics." + k: v for k, v in asdict(USVModel()).items()})
 # 动态目标避碰（决策规划进程使用）：键和默认值取自避碰算法包，YAML 写在 common_planner_params.yaml 的 collision_avoidance 段。
@@ -135,6 +137,8 @@ def validate_parameters(values):
         raise ValueError("Gains must be nonnegative; frequencies, times and geometric limits must be positive")
     if values[T + "los.trajectory_time"] < values[T + "los.trajectory_time_interval"]:
         raise ValueError("Trajectory horizon must cover at least one output interval")
+    if not 0. <= values[T + "los.route_intercept_angle_deg"] < 90.:
+        raise ValueError("Route intercept angle must be within [0, 90) degrees")
     USVModel.from_mapping(section(values, "dynamics."))
     # 避碰参数的取值范围（距离、时间为正，硬净距小于期望净距，候选集合不过大等）。
     AvoidanceConfig.from_mapping(section(values, AVOIDANCE_PREFIX))
