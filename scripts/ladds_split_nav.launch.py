@@ -4,12 +4,17 @@
 Start it through scripts/start_ladds_split_nav.bash, which supplies the LaDDS
 profile YAML paths and the relay address. Launch arguments share one context,
 so every included entry reads the same command-line values.
+
+With odom_tf:=true (scripts/start_ladds_nosim_nav.bash) there is no simulation
+anywhere: ladds_odom_tf.py turns the 0411 odometry into the vessel TF that
+fake_localization would otherwise provide.
 """
 import os
+import sys
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -21,6 +26,7 @@ NAVIGATION_ENTRIES = (
     ("usv_decision", "decision.launch.py"),
     ("usv_control", "control.launch.py"),
 )
+ODOM_TF_SCRIPT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ladds_odom_tf.py")
 
 
 # 按包名定位已安装的 launch 文件并原样包含。
@@ -41,7 +47,17 @@ def generate_launch_description():
             "ladds_obstacles", default_value=LaunchConfiguration("ladds_adapter"),
             choices=["true", "false"],
             description="Add the LaDDS 0141 obstacle grid to the perception costmap"),
+        # 分容器时 TF 来自仿真容器的 fake_localization；完全不跑仿真时由 0411 解出的 odom 生成。
+        DeclareLaunchArgument(
+            "odom_tf", default_value="false", choices=["true", "false"],
+            description="Broadcast map->odom->base_link from the 0411 odometry (no Gazebo anywhere)"),
         *[_include(package, launch_file) for package, launch_file in NAVIGATION_ENTRIES],
+        # robot_namespace is declared by the navigation entries above and defaults to robot_type.
+        ExecuteProcess(
+            cmd=[sys.executable, ODOM_TF_SCRIPT, "--ros-args",
+                 "-r", ["__ns:=/", LaunchConfiguration("robot_namespace")]],
+            name="ladds_odom_tf", output="screen",
+            condition=IfCondition(LaunchConfiguration("odom_tf"))),
         # The bridge exit handler shuts down this whole launch, navigation included.
         _include("usv_ladds_bridge", "route.launch.py",
                  condition=IfCondition(LaunchConfiguration("ladds_adapter"))),

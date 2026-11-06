@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # WAM-V LaDDS 联调一键入口：同一终端启动 WAM-V 仿真（含感知、决策、航控）和 LaDDS 桥、航路适配器；Ctrl+C 一起停止。
+# 加 --no-sim 时不起仿真，只起感知、决策、航控，本船和障碍由对端经 0411、0141 给出。
 set -euo pipefail
 export PATH="/usr/bin:/bin:$PATH"
 unset PYTHONHOME
@@ -10,6 +11,9 @@ bridge_script="$script_dir/start_ladds_route.bash"
 sim_options=(--robot wamv)
 bridge_options=(--robot wamv)
 launch_arguments=()
+# --no-sim：不起 Gazebo，本船由对端 0411 给出；记下只对仿真有意义的选项，以便报错。
+no_sim=false
+sim_only_option=""
 
 usage() {
     cat <<EOF
@@ -34,6 +38,11 @@ Options:
   --relay-port PORT     Windows relay port (default: 17880)
   --install DIR         Workspace install (default: repository install/)
   --base-install DIR    Underlay loaded before the workspace install (simulation)
+  --no-sim              No Gazebo: start $script_dir/start_ladds_nosim_nav.bash
+                        (perception, decision, control and 0411->TF) instead of
+                        the simulation, and the bridge on the wall clock. The
+                        peer must send 0411 for the vessel and 0141 for the
+                        obstacles. --headless, --world, --start-pose do not apply.
   -h, --help            Show this help
 
 Launch arguments after -- go to the simulation launch.
@@ -47,9 +56,13 @@ fail() { printf 'ERROR: %s\n' "$*" >&2; exit 2; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --headless|--world|--base-install|--start-pose)
+        --headless|--world|--start-pose)
+            [[ $# -ge 2 ]] || fail "$1 requires a value"
+            sim_only_option="$1"; sim_options+=("$1" "$2"); shift 2 ;;
+        --base-install)
             [[ $# -ge 2 ]] || fail "$1 requires a value"
             sim_options+=("$1" "$2"); shift 2 ;;
+        --no-sim) no_sim=true; shift ;;
         --relay-host|--relay-port)
             [[ $# -ge 2 ]] || fail "$1 requires a value"
             bridge_options+=("$1" "$2"); shift 2 ;;
@@ -62,6 +75,14 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+half_name=simulation
+if [[ "$no_sim" == true ]]; then
+    [[ -z "$sim_only_option" ]] || fail "$sim_only_option only applies to the simulation; drop it with --no-sim"
+    sim_script="$script_dir/start_ladds_nosim_nav.bash"
+    # 没有 /clock，桥和三个业务模块都用墙钟。
+    bridge_options+=(--use-sim-time false)
+    half_name=navigation
+fi
 if (( ${#launch_arguments[@]} )); then
     sim_options+=(-- "${launch_arguments[@]}")
 fi
@@ -104,13 +125,13 @@ escalate() {
 # second Ctrl+C can still reach escalate().
 trap ':' INT TERM HUP
 
-printf 'LaDDS WAM-V joint test: simulation + bridge, ROS domain %s. Ctrl+C stops both.\n' "$ROS_DOMAIN_ID"
+printf 'LaDDS WAM-V joint test: %s + bridge, ROS domain %s. Ctrl+C stops both.\n' "$half_name" "$ROS_DOMAIN_ID"
 # 两组各放进独立会话：终端 Ctrl+C 只到本脚本再统一转发，后台组也不会因读写终端被挂起。
 # Bash starts background commands with SIGINT/SIGQUIT ignored; restore them so
 # ros2 launch and every node react to the forwarded Ctrl+C.
 setsid env --default-signal=INT,QUIT bash "$sim_script" "${sim_options[@]}" </dev/null &
-pids+=("$!"); names+=(simulation)
-# 先让仿真起来再连中继，桥一启动就要收 /wamv/odom_gt 和航控推力。
+pids+=("$!"); names+=("$half_name")
+# 先让仿真（或不跑仿真时的三个业务模块）起来再连中继，桥一启动就要收 /wamv/odom_gt 和航控推力。
 sleep 5
 setsid env --default-signal=INT,QUIT bash "$bridge_script" "${bridge_options[@]}" </dev/null &
 pids+=("$!"); names+=(bridge)
@@ -127,7 +148,7 @@ if [[ -n "$exited" ]]; then
     printf '\n%s exited with status %s; stopping the other half...\n' "$exited" "$status" >&2
 else
     status=130
-    printf '\nStopping simulation and bridge...\n' >&2
+    printf '\nStopping %s and bridge...\n' "$half_name" >&2
 fi
 
 trap escalate INT TERM HUP

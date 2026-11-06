@@ -120,3 +120,35 @@ odom 头（stamp / frame_id / child_frame_id）回填，以便和 `fake_localiza
 - 普通 `/ladds/tx` 仍发送到 `0052`；
 - 0411 发送请求携带主题 `0411`；
 - 本地 ENU、ROS yaw、米每秒和弧度每秒能编成 0411 再解回。
+
+## 不跑仿真：本船和障碍都由对端发来
+
+前端（或实船）负责本船运动并发 0411，障碍由前端发 0141；本系统只跑感知、决策、航控和 LaDDS 桥，不起 Gazebo。
+先在 Windows 上启动中继（`start_ladds_route_relay.ps1`，已登记 0411、0141 接收），再在 WSL 启动：
+
+```bash
+bash scripts/start_ladds_wamv.bash --no-sim          # WAM-V，一个终端起两半
+# 或分两个终端（Otter 用 --robot otter）：
+bash scripts/start_ladds_nosim_nav.bash --robot wamv
+bash scripts/start_ladds_route.bash --robot wamv --use-sim-time false
+```
+
+与带仿真的联调相比：
+
+- 没有 Gazebo，也就没有 `/clock`，桥和三个业务模块都用墙钟。
+- 没有 `odom_gt`，本系统不再发 0411；`/<船型>/odom` 只来自 `usv_ladds_rx` 解出的对端 0411。
+- 没有 `fake_localization`，TF 由 `scripts/ladds_odom_tf.py` 按这份 odom 发：`<船型>/odom → <船型>/base_link`，
+  另加单位变换 `<船型>/map → <船型>/odom`。收到第一包 0411 之前，代价地图会反复打印
+  `Timed out waiting for transform`，属正常现象。
+- 没有激光，启动脚本复制代价地图 YAML 时去掉了激光障碍层，代价地图里只有 0141 障碍层和膨胀层。
+
+对端需要保证：
+
+- 0411 的发送间隔小于 0.5 秒（`navigation.state_timeout`），建议 10 Hz；间隔更长时决策和航控会认为船位过期而等待。
+- 字段单位与上文一致：航速为节，航向为真北顺时针度，`angularZ` 为度每秒、逆时针（左转）为正。
+- 0141 目标的经纬度与 0411 在同一区域；两者都按 `route.yaml` 的同一个原点换成地图坐标，原点应在作业区附近。
+- 本系统不推演船的运动：航控经 0054 发桨角和转速，对端要据此更新船位再回 0411。0411 一直不变时，航控会把推力加到满。
+
+2026-10-23 在 WSL 用替身 LaDDS 客户端做过冒烟：船静止于原点、正东 30 米放一个 0141 目标（半径 5 米）、目标点在正东 80 米。
+TF、代价地图（目标处代价 254）、绕开目标的全局路径（离目标中心最近 8.2 米）和 0054 推力命令都正常；未接真实中继和前端。
+Ctrl+C 退出时 `costmap_support_node` 段错误、`perception_mapping_node` 报 `RCLError`，保留激光层时同样出现，不影响运行。

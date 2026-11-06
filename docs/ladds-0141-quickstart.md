@@ -66,6 +66,9 @@ bash scripts/start_ladds_route.bash       # 另一终端：LaDDS 桥和航路适
 
 双容器联调用 `scripts/start_ladds_split_nav.bash`；启用适配器时，`ladds_split_nav.launch.py` 自动打开 `ladds_obstacles`。
 
+不跑仿真、本船也由前端经 0411 给出时，用 `scripts/start_ladds_wamv.bash --no-sim`（或 `start_ladds_nosim_nav.bash`），
+同样带 0141 障碍层，见 [LaDDS 0411 本船导航](ladds-0411-quickstart.md) 的"不跑仿真"一节。
+
 手动启动时，仿真入口要带上 `ladds_obstacles:=true`：
 
 ```bash
