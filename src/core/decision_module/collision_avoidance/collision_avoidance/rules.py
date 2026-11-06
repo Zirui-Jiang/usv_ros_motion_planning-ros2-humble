@@ -73,6 +73,8 @@ def evaluate_rules(offset, factor, new, encounters, targets, xs, ys, ps, clearan
     by_id = {e.target_id: e for e in encounters}
     port = offset < 0
     starboard = offset > 0
+    # 规则 14/15/18 的左转标志：rule_port_continue 时继续执行中的左转机动也记，否则只记新出手的左转。
+    turned_port = port if config.rule_port_continue else new & port
     own_x, own_y, own_heading = xs[0, 0], ys[0, 0], ps[0, 0]
     # 对一条船的直航义务不能妨碍对另一条船的让路义务或紧迫避让（规则 17(b)、2(b)）：
     # 先看全部目标，只要有让路责任或任何一条已经紧迫，就不再罚直航船的机动。
@@ -129,10 +131,10 @@ def evaluate_rules(offset, factor, new, encounters, targets, xs, ys, ps, clearan
             starboard_required = True
         if encounter.situation == HEAD_ON:
             cost += config.weight_rule * (relevant & ~on_port) + 0.5 * config.weight_rule * port
-            flags |= np.where(relevant & ~on_port, STARBOARD_PASSING, 0) | np.where(new & port, PORT_TURN, 0)
+            flags |= np.where(relevant & ~on_port, STARBOARD_PASSING, 0) | np.where(turned_port, PORT_TURN, 0)
         elif encounter.situation == CROSSING_GIVE_WAY:
             cost += config.weight_rule * (relevant & ahead) + 0.5 * config.weight_rule * port
-            flags |= np.where(relevant & ahead, CROSS_AHEAD, 0) | np.where(new & port, PORT_TURN, 0)
+            flags |= np.where(relevant & ahead, CROSS_AHEAD, 0) | np.where(turned_port, PORT_TURN, 0)
         elif encounter.situation == PRIVILEGED_VESSEL:
             # 规则 18 只要求让路、不规定方向；不向左转只对右舷的特殊船（向左转会横越其船首）。
             # 特殊船在左舷、自左向右横穿时，向左从它船尾通过才是正确的让路。舷别按进入会遇时锁定。
@@ -140,7 +142,7 @@ def evaluate_rules(offset, factor, new, encounters, targets, xs, ys, ps, clearan
             cost += config.weight_rule * (relevant & ahead) + 0.5 * config.weight_rule * port * right_side
             flags |= np.where(relevant & ahead, CROSS_AHEAD, 0)
             if right_side:
-                flags |= np.where(new & port, PORT_TURN, 0)
+                flags |= np.where(turned_port, PORT_TURN, 0)
         elif encounter.situation == RESTRICTED_VISIBILITY:
             # 按此刻目标相对本船艏向的方位：正横前（且不是本船在追越它）不左转；正横或正横后不朝它那一侧转。
             aspect = wrap_angle(math.atan2(own_y - clearance["ty"][i, 0], own_x - clearance["tx"][i, 0]) - course)

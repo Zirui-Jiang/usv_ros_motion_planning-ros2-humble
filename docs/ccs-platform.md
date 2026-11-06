@@ -164,7 +164,9 @@ CCS 平台 ◀──(TCP 13145)── usv_ccs_bridge
   | `dwa_eval_horizon`、`dwa_step`、`dwa_point_spacing` | 900 秒、5 秒、10 米 | 180 秒、1 秒、2 米 | 评价时域 15 分钟 |
   | `encounter_tcpa`、`dwa_uncertainty_time` | 900、120 秒 | 120、30 秒 | 会遇进入门槛；不确定度传播时长 |
   | `dwa_return_offset`、`dwa_done_distance`、`dwa_settle_hysteresis` | 30、30、100 米 | 3、5、10 米 | 偏离多少才回航线、机动结束判定、换回航线的迟滞 |
-  | `dwa_weight_turn` | 200 米/弧度 | 20 | 经济代价里转艏量的折算 |
+  | `dwa_weight_turn`、`dwa_weight_time` | 200 米/弧度、2 | 20、1 | 经济代价里转艏量、耽误时间的折算；时间按 2 倍计是为了优先改向 |
+  | `dwa_action_lead` | 60 秒 | -1（不用） | 到国标碰撞危险临界时刻 T(DCRC) 前这么久才出手，之前保向保速走航线 |
+  | `dwa_hook_gap`、`dwa_hook_turn_deg` | 90 秒、30° | 0（不查）、30° | 两次反向转弯都不小于该角度、间隔不到该时间的候选排在后面（急转折返） |
   | `sda_length_factors` | 不按船长放大 | 1.0–1.8 | 平台给的安全会遇距离就是要求；附录 B 的局面系数保留 |
   | `dwa_speed_factors` | 只用原航速 | 1.0、0.7、0.5 | `$OSCA` 报不了降速；沿航线降速仍是候选，报改向角 0 |
   | `reachability_enabled` | 关 | 开 | 三自由度校核用的是 WAM-V 船模，与救助艇不符 |

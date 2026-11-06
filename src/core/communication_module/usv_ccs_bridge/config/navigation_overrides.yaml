@@ -75,6 +75,12 @@ planner:               # 叠到 path_planner/common_planner_params.yaml
     dwa_speed_factors: [1.0]
     # 经济代价里转艏 1 弧度折 200 米（距离量级放大后保持与航程相当的分量）；救助艇加减速慢。
     dwa_weight_turn: 200.0
+    # 耽误的时间按 2 倍计：优先改向（$OSCA 报不了降速），改向放不下或要偏出太远时才沿航线降速。
+    dwa_weight_time: 2.0
+    # 到 GB/T 46851 碰撞危险临界时刻 T(DCRC) 前 60 秒才出手，之前保向保速走航线（encounter_tcpa 只管提前记下会遇局面）。
+    # 改向约 1.5 分钟内又反向转回的候选排在不折返的后面（30° 以上才算；推演曲线比实际干净，所以比验收看的 60 秒留余量）。
+    dwa_action_lead: 60.0
+    dwa_hook_gap: 90.0
     dwa_speed_time_constant: 10.0
     deceleration: 0.25
     # 机动保持、会遇遗忘、风险迟滞与直航船出手提前量随时间尺度放大。

@@ -136,6 +136,10 @@ class Memory:
     risks: tuple = ()
     side: float = 0.0
     side_targets: tuple = ()
+    # 定下舷别时各目标的会遇局面（(编号, 局面) 对；dwa_side_by_situation 用它判断局面变没变）。
+    side_situations: tuple = ()
+    # 本船近期艏向记录（(时刻, 艏向) 对；dwa_hook_gap > 0 时用来判断候选会不会造成急转折返）。
+    headings: tuple = ()
 
 
 # 执行方式：points 为本拍要交给 LOS 的折线（N×2，首点为船位），None 表示沿原航线；speed_factor 乘原航速。
