@@ -48,6 +48,13 @@
     # 平台不收负的主机转速，倒车那台发油门绝对值、翻斗发 -100）；
     # nozzle 为两台同油门、两个喷口同角度偏转（平台不响应推力差时的备选）。
     jet_allocation: "differential"
+    # ccs、ladrc 用哪一版交付控制器（纵向 PI、改进 ADRC、differential 分配器）："1024" 为原来的 ccs_controller（方位角恒 0，
+    # 左右油门差转艏）；"1104" 为 11-04 新版 ccs_controller_1104（喷口偏转出转艏力矩，偏角限在 rudder_limit，不够再补
+    # 油门差；按控制器老师 11-05 的意见两个喷口同步偏转）。值要带引号（字符串）；也可以不改本文件，启动时加 --ccs-controller 1104。
+    ccs_controller_version: "1024"
+    # 1104 版时下面三个艏向增益整体乘的倍数（它的分配器低估了喷口偏转的转艏力矩，靠降增益补；替身船模上挑的值）。
+    # 只在航行中乘，停船保持艏向时（喷口不偏、只靠油门差）不乘。
+    adrc_gain_scale_1104: 0.3
     # 舵令即 $OSJET 方位角（度，协议允许到 45，控制器增益按 35 调过）；车钟即 $OSJET 油门（%）。
     rudder_limit: 35
     telegraph_limit: 100
@@ -67,6 +74,8 @@
     adrc_integral_limit: 3000.0
     adrc_error_reset_deg: 20.0
     adrc_filter_window_length: 3
+    # 只有 1104 版 ADRC 有：艏向误差变化率计入积分的增益（1024 版必须为 0）。
+    adrc_k_i_heading_add: 0.0
     # ladrc：带 ESO 的模型辅助线性 ADRC 参数。
     ladrc_controller_bandwidth: 0.3
     ladrc_observer_bandwidth: 0.5

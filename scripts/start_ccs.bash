@@ -17,6 +17,7 @@ relay_port="${LADDS_RELAY_PORT:-17880}"
 origin=""
 sda_nm=""
 bridge_params=""
+ccs_controller=""
 launch_arguments=()
 # 导航参数以 WAM-V 配置为底，叠加 usv_ccs_bridge/config/navigation_overrides.yaml 里的救助艇参数。
 robot=wamv
@@ -53,6 +54,11 @@ Options:
                           Default: the 0.5 nm in navigation_overrides.yaml (with handshake: true, each
                           scenario's @SCINFO preset times safe_distance_factor instead)
   --bridge-params FILE    Adapter parameter YAML (default: the installed ccs_bridge.yaml)
+  --ccs-controller VER    Delivered controller version for controller ccs/ladrc, overriding
+                          ccs_controller_version in the adapter YAML: 1024 (ccs_controller,
+                          azimuth 0, power difference) or 1104 (ccs_controller_1104, both
+                          nozzles deflected together plus power difference, heading gains
+                          times adrc_gain_scale_1104 while under way)
   --base-install DIR      Underlay loaded before the workspace install
                           (default: ${base_install:-$default_base when present,
                           else the workspace install})
@@ -79,6 +85,7 @@ while [[ $# -gt 0 ]]; do
         --origin) [[ $# -ge 2 ]] || fail '--origin requires LAT,LON'; origin="$2"; shift 2 ;;
         --sda-nm) [[ $# -ge 2 ]] || fail '--sda-nm requires NM'; sda_nm="$2"; shift 2 ;;
         --bridge-params) [[ $# -ge 2 ]] || fail '--bridge-params requires FILE'; bridge_params="$2"; shift 2 ;;
+        --ccs-controller) [[ $# -ge 2 ]] || fail '--ccs-controller requires 1024 or 1104'; ccs_controller="$2"; shift 2 ;;
         --base-install) [[ $# -ge 2 ]] || fail '--base-install requires DIR'; base_install="$2"; shift 2 ;;
         --install) [[ $# -ge 2 ]] || fail '--install requires DIR'; profile_install="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -93,6 +100,8 @@ done
 [[ "$state_source" == dds || "$state_source" == platform ]] || fail '--state-source must be dds or platform'
 [[ -z "$origin" || "$state_source" == dds ]] || fail '--origin only applies to --state-source dds'
 [[ -z "$sda_nm" || "$sda_nm" =~ ^[0-9]*[.]?[0-9]+$ ]] || fail '--sda-nm must be a positive number of nautical miles'
+[[ -z "$ccs_controller" || "$ccs_controller" == 1024 || "$ccs_controller" == 1104 ]] \
+    || fail '--ccs-controller must be 1024 or 1104'
 [[ -r /opt/ros/humble/setup.bash ]] || fail 'ROS Humble setup is unavailable'
 [[ -r "$profile_install/setup.bash" ]] \
     || fail "workspace install has no setup.bash: $profile_install (build it first: bash scripts/build_ccs.bash)"
@@ -152,7 +161,7 @@ sed -e "s#/otter/#/$robot/#g" -e "s#\"otter/#\"$robot/#g" \
 # 导航、代价地图和 LaDDS 桥的 YAML 按覆盖表逐键改写；覆盖表里出现底稿没有的键就报错，避免拼错的键悄悄不起作用
 # （collision_avoidance 段例外：底稿只写了常用键，其余键由决策启动时按避碰参数表校验）。
 # 代价地图另外去掉激光障碍层（平台不给激光），目标船经 0141 障碍层进地图（运动目标规划时抹掉，交给动态避碰）。
-python3 - "$ccs_share/config" "$runtime_dir" "$origin" "$sda_nm" "$bridge_params" "$state_source" \
+python3 - "$ccs_share/config" "$runtime_dir" "$origin" "$sda_nm" "$bridge_params" "$state_source" "$ccs_controller" \
     "$navigation_share/config/robots/$robot/dynamics_$robot.yaml" \
     "$navigation_share/config/robots/$robot/controller_params_$robot.yaml" \
     "$navigation_share/config/trajectory_planner/trajectory_planner_params.yaml" \
@@ -165,7 +174,7 @@ import sys
 
 import yaml
 
-config, runtime, origin, sda_nm, bridge_params, state_source, *sources = sys.argv[1:]
+config, runtime, origin, sda_nm, bridge_params, state_source, ccs_controller, *sources = sys.argv[1:]
 
 
 def load(path):
@@ -230,13 +239,23 @@ bridge = next((value["ros__parameters"] for value in document.values()
                if isinstance(value, dict) and isinstance(value.get("ros__parameters"), dict)), {})
 # state_source 为 platform 时适配节点总是自己握手（要用平台的 @SCOS、@DATA100、@ROUTE）。
 handshake = bool(bridge.get("handshake", False)) or state_source == "platform"
+# --ccs-controller 改写交付控制器版本：适配节点参数另存一份到运行目录（字符串，ROS 参数按字符串声明），launch 用这份。
+if ccs_controller:
+    if not bridge:
+        raise SystemExit(f"--ccs-controller: {bridge_params} has no ros__parameters section")
+    bridge["ccs_controller_version"] = ccs_controller
+    dump(document, "bridge.yaml")
+controller = bridge.get("controller", "ccs")
+if controller != "simple":
+    controller += f"（交付控制器 {bridge.get('ccs_controller_version', '1024')} 版，推力分配 " \
+                  f"{bridge.get('jet_allocation', 'differential')}）"
 wait = bool(bridge.get("wait_for_task", True))
 if handshake:
     start = "等平台 @BGNSC 开始场景" if bridge.get("require_scenario_start", True) else "收到 @SCOS 即开始场景（不等 @BGNSC）"
-    print(f"  适配节点：控制器 {bridge.get('controller', 'ccs')}；自己与平台握手，{start}；"
+    print(f"  适配节点：控制器 {controller}；自己与平台握手，{start}；"
           + ("收到航线任务前不发舵令车钟" if wait else "场景一开始就按初始航速开船"))
 else:
-    print(f"  适配节点：控制器 {bridge.get('controller', 'ccs')}；握手由其他系统负责，只发 $COLTYP、$OSBHV、$OSCA、$OSJET；"
+    print(f"  适配节点：控制器 {controller}；握手由其他系统负责，只发 $COLTYP、$OSBHV、$OSCA、$OSJET；"
           + ("收到航线任务前不发 $OSJET" if wait else "没有任务时按缺省航速保持艏向"))
 log_dir = bridge.get("reply_log_dir") or "ROS 日志目录（ROS_LOG_DIR，缺省 ~/.ros/log）"
 print(f"  回执日志：{log_dir} 下的 ccs_replies_<启动时刻>.log，每条 @ 回执一行（成功、失败都记）")
@@ -263,6 +282,7 @@ PY
 export ROS_DOMAIN_ID ROS_LOCALHOST_ONLY
 
 read -r console_period wait_for_task handshake < "$runtime_dir/bridge.settings"
+[[ -r "$runtime_dir/bridge.yaml" ]] && bridge_params="$runtime_dir/bridge.yaml"
 printf '  适配节点参数：%s\n' "$bridge_params"
 printf '  导航参数：%s 底稿 + %s\n' "$robot" "$ccs_share/config/navigation_overrides.yaml"
 printf '  ROS 域：%s；ROS_LOCALHOST_ONLY=%s\n' "$ROS_DOMAIN_ID" "$ROS_LOCALHOST_ONLY"

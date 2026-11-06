@@ -22,3 +22,5 @@
 - `jet_allocation: nozzle` 不用 `ThrustAllocator`：两台同令，靠喷口同角度偏转转向（力臂取喷口到重心约 5.5 m）。
 
 `__init__.py` 的 `__all__` 列了没有导入的 `LateralController`，用 `from ... import *` 会报错；按名字导入不受影响。
+
+11-04 新版在 `../ccs_controller_1104/`，由适配节点参数 `ccs_controller_version` 切换（默认仍用本目录的 1024 版），差异见该目录的 README。

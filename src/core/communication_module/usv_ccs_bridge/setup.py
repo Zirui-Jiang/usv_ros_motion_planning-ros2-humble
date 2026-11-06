@@ -3,7 +3,8 @@ from glob import glob
 from setuptools import setup
 
 setup(
-    name='usv_ccs_bridge', version='0.1.0', packages=['usv_ccs_bridge', 'usv_ccs_bridge.ccs_controller'],
+    name='usv_ccs_bridge', version='0.1.0', packages=['usv_ccs_bridge', 'usv_ccs_bridge.ccs_controller',
+                                                        'usv_ccs_bridge.ccs_controller_1104'],
     data_files=[('share/ament_index/resource_index/packages', ['resource/usv_ccs_bridge']),
                 ('share/usv_ccs_bridge', ['package.xml']),
                 ('share/usv_ccs_bridge/launch', glob('launch/*.launch.py')),

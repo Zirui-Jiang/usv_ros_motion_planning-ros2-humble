@@ -153,6 +153,13 @@ PARAMETERS = {
     # ccs、ladrc 的推力分配：differential 为交付的 ThrustAllocator 模式 0（左右油门差转艏，方位角恒发 0）；
     # nozzle 为两台同油门、两个喷口同角度偏转转艏（之前的做法）。
     "jet_allocation": "differential",
+    # ccs、ladrc 用哪一版交付控制器（纵向 PI、改进 ADRC、差速分配器）：1024 为 ccs_controller（模式 0 方位角恒 0）；
+    # 1104 为 ccs_controller_1104（模式 0 用喷口偏转出转艏力矩、不够再补油门差；两个喷口同步偏转），见 jet_control.py。
+    "ccs_controller_version": "1024",
+    # 1104 版时艏向三个增益（adrc_k_p/k_d/k_i_heading）整体乘的倍数：它的分配器按喷泵间距估喷口偏转的力矩，实际力臂是
+    # 喷口到重心的纵向距离，偏转的转艏效果比它估的大数倍，靠降增益补；0.3 是替身船模上 27 种船模偏差下挑的。只在航行中乘：
+    # 停船保持艏向时喷口不偏、只靠油门差（它算得对），不乘。1024 版不用。
+    "adrc_gain_scale_1104": 0.3,
     # 各控制器共用：舵令（$OSJET 方位角，度；协议允许到 45，控制器按 35 调过）和车钟（$OSJET 油门，%）上限；
     # 平台没给速度表时 100% 对应的航速（节）。
     "rudder_limit": 35,
@@ -174,6 +181,8 @@ PARAMETERS = {
     "adrc_integral_limit": 3000.0,
     "adrc_error_reset_deg": 20.0,
     "adrc_filter_window_length": 3,
+    # 只有 1104 版 ADRC 有：艏向误差变化率计入积分的增益，0 为不用。
+    "adrc_k_i_heading_add": 0.0,
     # ladrc：控制器带宽与观测器带宽（弧度/秒）、转动惯量估计（千克·米²）、16 节时的转艏阻尼率（1/秒）、
     # 低于参考航速时控制器带宽按航速减小的下限比例（1 为不调度）。
     "ladrc_controller_bandwidth": 0.3,
@@ -334,14 +343,20 @@ class CcsBridgeNode(Node):
         self.get_logger().info(f"CCS 适配节点：平台 {self.p['host']}:{self.p['port']}，状态来源 {self.source}：{state}；"
                                f"{flow}；控制器 {self._controller_text()}；{log}")
 
-    # 终端提示用的控制器说明：ccs、ladrc 带上推力分配方式（simple 总是两台同令、喷口转向）。
+    # 终端提示用的控制器说明：ccs、ladrc 带上交付控制器版本和推力分配方式（simple 总是两台同令、喷口转向）。
     def _controller_text(self):
         name = self.p["controller"]
         if name == "simple":
             return name
+        version = self.jet_config.controller_version
         allocation = self.p["jet_allocation"]
-        how = "左右油门差转艏、方位角 0" if allocation == "differential" else "两台同油门、喷口同角度偏转"
-        return f"{name}，推力分配 {allocation}（{how}）"
+        if allocation == "nozzle":
+            how = "两台同油门、喷口同角度偏转"
+        elif version == "1104":
+            how = "两个喷口反向偏转转艏、不够再补左右油门差"
+        else:
+            how = "左右油门差转艏、方位角 0"
+        return f"{name}，交付控制器 {version} 版，推力分配 {allocation}（{how}）"
 
     # 回执日志文件：放在 reply_log_dir（空为 ROS 日志目录），打不开时只计数、不写文件。
     def _open_reply_log(self):
@@ -643,7 +658,7 @@ class CcsBridgeNode(Node):
         adrc.update(k_p_heading=p["adrc_k_p_heading"], k_d_heading=p["adrc_k_d_heading"],
                     k_i_heading=p["adrc_k_i_heading"], integral_min=-p["adrc_integral_limit"],
                     integral_max=p["adrc_integral_limit"], error_reset_deg=p["adrc_error_reset_deg"],
-                    filter_window_length=p["adrc_filter_window_length"])
+                    filter_window_length=p["adrc_filter_window_length"], k_i_heading_add=p["adrc_k_i_heading_add"])
         ladrc = LadrcConfig(controller_bandwidth=p["ladrc_controller_bandwidth"],
                             observer_bandwidth=p["ladrc_observer_bandwidth"], inertia=p["ladrc_inertia"],
                             damping_ref=p["ladrc_damping_ref"], bandwidth_min_scale=p["ladrc_bandwidth_min_scale"])
@@ -653,7 +668,9 @@ class CcsBridgeNode(Node):
                                 reference_speed=p["jet_reference_speed_knots"] * KNOT,
                                 allocation=p["jet_allocation"], steering_basis=p["jet_steering_basis"], pi=pi, adrc=adrc,
                                 heading_controller="ladrc" if p["controller"] == "ladrc" else "delivered",
-                                ladrc=ladrc)
+                                ladrc=ladrc, controller_version=str(p["ccs_controller_version"]),
+                                heading_gain_scale=(float(p["adrc_gain_scale_1104"])
+                                                    if str(p["ccs_controller_version"]) == "1104" else 1.0))
 
     # 救援艇控制器按本场景的速度表标定推力；速度表不可用时按 fallback_max_knots 线性兜底。
     def _make_jet(self):

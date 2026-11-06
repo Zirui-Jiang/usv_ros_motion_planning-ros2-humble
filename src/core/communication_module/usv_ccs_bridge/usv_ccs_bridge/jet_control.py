@@ -1,4 +1,5 @@
-# 救援艇（双喷泵 + 双舵）用的 CCS 交付控制器：纵向 PI、改进 ADRC 和推力分配器取自 ccs_controller，本模块补上救援艇需要的部分——
+# 救援艇（双喷泵 + 双舵）用的 CCS 交付控制器：纵向 PI、改进 ADRC 和推力分配器取自 ccs_controller（1024 版）或
+# ccs_controller_1104（1104 版，按 controller_version 选），本模块补上救援艇需要的部分——
 # 按平台速度表标定的推力和前馈、交付分配器的推力系数标定（另留喷口偏转分配作对照）、按航速调度的艏向增益、1 Hz 参数；与 ROS 无关。
 """The delivered CCS controller adapted to the twin-waterjet rescue vessel.
 
@@ -45,6 +46,30 @@ operating limits    Each step the PI's force and integral limits are set to what
                     as a drag mismatch is.
 1 Hz                The platform reports once per second: sample time 1 s and a
                     3-sample heading filter instead of 0.1 s and 10 samples.
+version             ``controller_version`` picks the delivered package the PI,
+                    ADRC and differential allocator come from: ``"1024"``
+                    (``ccs_controller``, default) or ``"1104"``
+                    (``ccs_controller_1104``). The 1104 allocator computes the
+                    nozzle deflection for the yaw moment (left and right in
+                    opposite directions) and adds a power difference only for
+                    what the deflection cannot make; it returns engine speed in
+                    rpm, converted here to percent of each jet's rpm limit, and
+                    its angles are limited to ``rudder_limit``. As the
+                    controller's author agreed (2026-11-05), both nozzles are
+                    deflected together: the left angle, whose direction matches
+                    the yaw demand, is sent as both azimuths (the platform steers
+                    both nozzles by the right one). Its moment model uses the jet
+                    spacing as the arm of the side force, so a deflection turns
+                    the boat several times harder than it assumes; the heading
+                    gains are multiplied by ``heading_gain_scale`` (0.3 for 1104
+                    from the adapter) instead. Only while under way: with the
+                    desired speed at zero the surge force is zero, the nozzles
+                    stay straight and the whole moment is a power difference,
+                    which the allocator models correctly, so the gains stay
+                    unscaled when stopping and holding the heading. Its ADRC
+                    differentiates the
+                    filtered heading error and has ``k_i_heading_add`` but no
+                    ``acceleration_gain``.
 
 Headings are degrees from north, clockwise (the platform's convention) and are
 converted to ROS yaw for the ADRC, whose moment is counter-clockwise positive.
@@ -68,6 +93,9 @@ from common.geodesy import heading_to_yaw
 from .ccs_controller.adrc_controller import ADRCController
 from .ccs_controller.pi_controller import PIController
 from .ccs_controller.thrust_allocator import ThrustAllocator
+from .ccs_controller_1104.adrc_controller import ADRCController as ADRCController1104
+from .ccs_controller_1104.pi_controller import PIController as PIController1104
+from .ccs_controller_1104.thrust_allocator import ThrustAllocator as ThrustAllocator1104
 from .ladrc import HeadingLADRC, LadrcConfig
 from .protocol import AZIMUTH_LIMIT, AZIMUTH_SIGN, KNOT, POWER_LIMIT
 
@@ -84,7 +112,7 @@ def _pi_defaults():
 def _adrc_defaults():
     return {"sample_time": 1.0, "k_p_heading": 15000.0, "k_d_heading": 30000.0, "k_i_heading": 300.0,
             "moment_min": -63000.0, "moment_max": 63000.0, "integral_min": -3000.0, "integral_max": 3000.0,
-            "error_reset_deg": 20.0, "acceleration_gain": 0.0, "filter_window_length": 3,
+            "error_reset_deg": 20.0, "acceleration_gain": 0.0, "k_i_heading_add": 0.0, "filter_window_length": 3,
             "filter_history_length": 10}
 
 
@@ -94,11 +122,31 @@ STEERING_BASES = ("thrust", "speed")
 HEADING_CONTROLLERS = ("delivered", "ladrc")
 # 推力分配：differential 为交付的 ThrustAllocator 模式 0（左右油门差转艏、方位角恒 0）；nozzle 为两车同令、两个喷口同角度偏转。
 ALLOCATIONS = ("differential", "nozzle")
+# 期望航速不超过它（米/秒）即要停船：纵向力归零，只靠油门差保持艏向。
+STOP_SPEED = 0.05
+# 交付控制器的版本：1024 为 ccs_controller（10-24 交付，模式 0 方位角恒 0、输出转速百分比）；1104 为 ccs_controller_1104
+# （11-04 新版：模式 0 先用两个喷口反向偏转出转艏力矩、不够再补油门差，输出转速 rpm；ADRC 改为对艏向误差回归求变化率，
+# 多一个 k_i_heading_add，没有 acceleration_gain）。每个版本为 (PI, ADRC, 推力分配器) 三个类。
+CONTROLLER_VERSIONS = {
+    "1024": (PIController, ADRCController, ThrustAllocator),
+    "1104": (PIController1104, ADRCController1104, ThrustAllocator1104),
+}
+
+
+# 按所选版本 ADRC 的参数表取出 adrc 配置：该版本没有的键丢掉，但它若被设成非零就报错（避免以为生效了）。
+def _adrc_config(adrc_class, adrc):
+    dropped = {key: value for key, value in adrc.items() if key not in adrc_class.DEFAULTS}
+    used = [key for key, value in dropped.items() if float(value) != 0.0]
+    if used:
+        raise ValueError(f"ADRC parameters {used} are not supported by this controller version")
+    return {key: value for key, value in adrc.items() if key in adrc_class.DEFAULTS}
 
 
 # 救援艇参数：两台喷泵满车钟的总推力（牛，按 2 × 331 kW、38 节、推进效率约 0.6 估）、喷口到重心的纵向距离（米）、
 # 舵令（方位角）和车钟（油门）上限、算推力和增益时的最低航速（米/秒）、增益调度的参考航速（米/秒，16 节）与缩放上下限、
-# 推力分配方式、舵效推力的取法（只用于 nozzle）。舵令上限默认仍为 35 度（增益按它调过，力矩限幅随它变）；$OSJET 允许到 45 度。
+# 推力分配方式、舵效推力的取法（只用于 nozzle）、交付控制器版本、航行中艏向三个增益的整体倍数（1104 版由适配节点给 0.3；
+# 要停船时不乘）。
+# 舵令上限默认仍为 35 度（增益按它调过，力矩限幅随它变）；$OSJET 允许到 45 度。
 @dataclass(frozen=True)
 class JetControlConfig:
     total_thrust_max: float = 20000.0
@@ -116,16 +164,21 @@ class JetControlConfig:
     # 艏向环选择，以及 ladrc 时的参数。
     heading_controller: str = "delivered"
     ladrc: LadrcConfig = field(default_factory=LadrcConfig)
+    controller_version: str = "1024"
+    heading_gain_scale: float = 1.0
 
     def __post_init__(self):
-        if min(self.total_thrust_max, self.nozzle_lever, self.min_effective_speed, self.reference_speed) <= 0:
-            raise ValueError("thrust, lever, minimum speed and reference speed must be positive")
+        if min(self.total_thrust_max, self.nozzle_lever, self.min_effective_speed, self.reference_speed,
+               self.heading_gain_scale) <= 0:
+            raise ValueError("thrust, lever, minimum speed, reference speed and heading gain scale must be positive")
         if self.allocation not in ALLOCATIONS:
             raise ValueError(f"allocation must be one of {ALLOCATIONS}")
         if self.steering_basis not in STEERING_BASES:
             raise ValueError(f"steering_basis must be one of {STEERING_BASES}")
         if self.heading_controller not in HEADING_CONTROLLERS:
             raise ValueError(f"heading_controller must be one of {HEADING_CONTROLLERS}")
+        if self.controller_version not in CONTROLLER_VERSIONS:
+            raise ValueError(f"controller_version must be one of {tuple(CONTROLLER_VERSIONS)}")
         if not 0 < self.rudder_limit <= AZIMUTH_LIMIT or not 0 < self.telegraph_limit <= POWER_LIMIT:
             raise ValueError(f"rudder_limit must be in (0, {AZIMUTH_LIMIT}], telegraph_limit in (0, {POWER_LIMIT}]")
         if not 0 < self.schedule_min <= 1.0 <= self.schedule_max:
@@ -212,13 +265,19 @@ class DifferentialAllocator(WaterjetAllocator):
 
     def __init__(self, speed_table_entries, config=JetControlConfig()):
         super().__init__(speed_table_entries, config)
-        delivered = ThrustAllocator.DEFAULTS
+        allocator_class = CONTROLLER_VERSIONS[config.controller_version][2]
+        delivered = allocator_class.DEFAULTS
         self.jet_thrust_max = 0.5 * config.total_thrust_max
         # 两侧转速上限相同（交付值 ±2300），按它标定：满转速时单台推力为 jet_thrust_max。
         revolutions = delivered["right_rpm_max"] / 60.0
         coefficient = self.jet_thrust_max / (delivered["water_density"] * delivered["propeller_diameter"] ** 4
                                              * revolutions ** 2)
-        self.delivered = ThrustAllocator({"thrust_coefficient": coefficient})
+        overrides = {"thrust_coefficient": coefficient}
+        if config.controller_version == "1104":
+            # 1104 模式 0 会偏转喷口：偏角限在舵令上限内（交付默认 ±45 度），它算舵角能给多少力矩时也按这个上限。
+            limit = math.radians(config.rudder_limit)
+            overrides.update(angle_min=-limit, angle_max=limit)
+        self.delivered = allocator_class(overrides)
         self.spacing = self.delivered.config["propeller_spacing"]
 
     # 两台合计推力（牛）与车钟（%）互换按交付的推力模型：推力与转速平方成正比，满车钟为总推力上限。
@@ -238,17 +297,24 @@ class DifferentialAllocator(WaterjetAllocator):
         return self.spacing * self.jet_thrust_max
 
     # 返回 ((左油门, 左方位角, 右油门, 右方位角), 指令推力)，顺序同 $OSJET，交付分配器给出什么就发什么：油门为它的
-    # 转速百分比取整，方位角为它的角度换成度（与平台同为左正右负；模式 0 恒为 0）。逆时针力矩加大右侧油门。
+    # 转速百分比取整（1104 版输出的是转速 rpm，按各侧转速上限换成百分比），方位角为它的角度换成度（与平台同为左正右负；
+    # 1024 版模式 0 恒为 0）。逆时针力矩加大右侧油门。1104 版两个喷口同步偏转（控制器老师 11-05 确认）：它算出的左右偏角
+    # 方向相反，左侧与转艏需求同向，两侧都发左侧偏角（平台按右方位角转两个喷口）。
     def allocate_jets(self, surge_force, yaw_moment, speed):
         limit = float(self.config.telegraph_limit)
         _, left, _, right = self.delivered.compute(surge_force, yaw_moment, mode=0)
+        left_angle, right_angle = self.delivered.left_angle, self.delivered.right_angle
+        if self.config.controller_version == "1104":
+            cfg = self.delivered.config
+            left, right = 100.0 * left / cfg["left_rpm_max"], 100.0 * right / cfg["right_rpm_max"]
+            right_angle = left_angle
         left, right = (int(round(min(max(p, -limit), limit))) for p in (left, right))
-        left_azimuth, right_azimuth = (round(math.degrees(angle), 1) + 0.0
-                                       for angle in (self.delivered.left_angle, self.delivered.right_angle))
+        left_azimuth, right_azimuth = (round(math.degrees(angle), 1) + 0.0 for angle in (left_angle, right_angle))
         return (left, left_azimuth, right, right_azimuth), max(surge_force, 0.0)
 
 
-# 救援艇控制器：交付的 PI（纵向力修正）和 ADRC（转艏力矩）加速度表前馈、航速增益调度和推力分配。
+# 救援艇控制器：交付的 PI（纵向力修正）和 ADRC（转艏力矩）加速度表前馈、航速增益调度和推力分配；PI、ADRC 和差速分配器
+# 取 controller_version 选中的交付版本。
 class RescueJetController:
     """Delivered PI + ADRC with the rescue-vessel allocation, feedforward and scheduling."""
 
@@ -256,8 +322,9 @@ class RescueJetController:
         self.config = config
         allocator = DifferentialAllocator if config.allocation == "differential" else WaterjetAllocator
         self.allocator = allocator(speed_table_entries, config)
-        self.pi = PIController(dict(config.pi))
-        self.adrc = ADRCController(dict(config.adrc))
+        pi_class, adrc_class, _ = CONTROLLER_VERSIONS[config.controller_version]
+        self.pi = pi_class(dict(config.pi))
+        self.adrc = adrc_class(_adrc_config(adrc_class, config.adrc))
         self.heading_gains = {key: float(config.adrc[key]) for key in ("k_p_heading", "k_d_heading", "k_i_heading")}
         self.speed_gains = {key: float(config.pi[key]) for key in ("k_p_speed", "k_i_speed")}
         self.ladrc = HeadingLADRC(config.ladrc)
@@ -286,7 +353,9 @@ class RescueJetController:
             speed_scale = max(abs(speed), self.config.min_effective_speed) / self.config.reference_speed
             return self.ladrc.update(yaw_desired, yaw, moment_limit, dt, speed_scale=speed_scale), 1.0
         heading_scale = self.schedule(speed)
-        self.adrc.update_config({**{key: value * heading_scale for key, value in self.heading_gains.items()},
+        # 1104 版的倍数只补它低估的喷口偏转力矩：要停船时纵向力为零、喷口不偏，转艏全靠油门差（它算得对），不乘。
+        gain = heading_scale * (self.config.heading_gain_scale if desired_speed > STOP_SPEED else 1.0)
+        self.adrc.update_config({**{key: value * gain for key, value in self.heading_gains.items()},
                                  "moment_min": -moment_limit, "moment_max": moment_limit})
         return self.adrc.compute(yaw_desired, yaw, desired_speed, speed, dt), heading_scale
 
@@ -304,7 +373,7 @@ class RescueJetController:
             self.steering_thrust = self.allocator.steering_thrust(0, speed)
         moment_limit = self.allocator.max_moment(self.steering_thrust)
         moment, heading_scale = self._heading_moment(desired_heading, heading, desired_speed, speed, dt, moment_limit)
-        if desired_speed <= 0.05:
+        if desired_speed <= STOP_SPEED:
             # 要停船：纵向力归零（差速分配仍用推力差保持艏向），PI 清零，下次起步重新累积。
             self.pi.reset()
             self.last_desired_speed = None

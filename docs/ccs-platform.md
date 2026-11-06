@@ -122,6 +122,7 @@ CCS 平台 ◀──(TCP 13145)── usv_ccs_bridge
 | 增益调度 | 两个环的增益按当前航速相对 `jet_reference_speed_knots`（16 节）缩放（0.25–2.5 倍） |
 | 限幅 | 每拍把 PI 的输出和积分限在“推力不低于零、不高于满推力”的范围；ADRC 力矩限幅：差速为 1.6 m × 10 kN = 16 kN·m，nozzle 为当前推力下喷口能给的最大值；参考航速变化时 PI 积分按航速平方比例换算 |
 | 1 Hz | 采样时间 1 s，艏向回归滤波 3 个点（`adrc_filter_window_length`） |
+| 交付版本（`ccs_controller_version`） | `"1024"`（默认）用上面的 `ccs_controller/`；`"1104"` 用 11-04 新版 `ccs_controller_1104/`（也可启动时加 `--ccs-controller 1104`）：差速分配改为先用喷口偏转（±`rudder_limit` 内）出转艏力矩、不够再补油门差，输出 rpm 按 ±2300 换成油门百分比；ADRC 对艏向误差回归求变化率，多一个 `adrc_k_i_heading_add`。按控制器老师 11-05 的意见两个喷口同步偏转（两侧都发它算出的左侧偏角，原样的右侧偏角方向相反、闭环会发散），航行中艏向三个增益乘 `adrc_gain_scale_1104`（0.3，它的分配器低估了喷口偏转的力矩；停船保持艏向时喷口不偏、只靠油门差，不乘）。替身船模上的验证见 `ccs_controller_1104/README.md`，没上真平台 |
 
 增益（16 节下的值）：PI `pi_k_p_speed` 2000 N/(m/s)、`pi_k_i_speed` 150；ADRC `adrc_k_p_heading` 15000 N·m/rad、
 `adrc_k_d_heading` 30000、`adrc_k_i_heading` 300。这组增益是在仿冒平台的一阶船模上、舵效 0.4–2 倍、转艏时间常数 0.5–5 s、
