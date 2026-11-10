@@ -84,6 +84,17 @@ def test_full_route_query_and_segment_reply_topics_are_separate():
             BridgeConfig.from_mapping({'send_topic': '0052', 'full_route_receive_topic': '0254', **override})
 
 
+# 0331 不能与其它接收主题重复；通用发送主题不能是接收主题，否则会收到自己发的报文。
+def test_protocol_topics_must_not_collide():
+    BridgeConfig.from_mapping(dict(position_hold_receive_topic="0331", extra_send_topics="0001,OSJET"))
+    with pytest.raises(ValueError, match="position_hold_receive_topic"):
+        BridgeConfig.from_mapping(dict(position_hold_receive_topic="0211"))
+    with pytest.raises(ValueError, match="extra_send_topics"):
+        BridgeConfig.from_mapping(dict(extra_send_topics="0001,0411"))
+    with pytest.raises(ValueError, match="extra_send_topics"):
+        BridgeConfig.from_mapping(dict(position_hold_receive_topic="0331", extra_send_topics="0331"))
+
+
 def test_missing_library_path_has_actionable_error():
     with pytest.raises(ValueError, match="library_path.*LADDS_LIBRARY_PATH"):
         BridgeConfig.from_mapping(
@@ -240,6 +251,9 @@ def test_bridge_yaml_keeps_ladds_topic_ids_as_strings():
     assert route["usv_ladds_route"]["ros__parameters"]["full_route_receive_topic"] == (
         "/ladds/full_route_rx")
     assert route["usv_ladds_route"]["ros__parameters"]["segment_topic"] == "/ladds/segment_tx"
+    assert route["usv_ladds_rx"]["ros__parameters"]["stop_receive_topic"] == "0332"
+    assert route["usv_ladds_rx"]["ros__parameters"]["position_hold_receive_topic"] == "0331"
+    assert route["usv_ladds_rx"]["ros__parameters"]["extra_send_topics"] == "0001,0234,0236,0237"
     BridgeConfig.from_mapping(route["usv_ladds_rx"]["ros__parameters"])
     for filename in ("route.yaml",):
         loaded = yaml.safe_load((config_dir / filename).read_text(encoding="utf-8"))

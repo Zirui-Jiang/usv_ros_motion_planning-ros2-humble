@@ -1,0 +1,88 @@
+"""算法发布协议 0001、0234、0236、0237 的业务对象。"""
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+
+from common.geodesy import GeoReference
+from usv_ladds_bridge.task_feedback import (make_execution, make_hold_feedback, make_path_feedback, make_receipt, make_route_execution,
+                                            route_remaining, sample_path, track_error)
+
+ORIGIN = GeoReference(30.5, 114.4)
+KNOT = 1852.0 / 3600.0
+
+
+def point(x, y, knots=10.0, point_type=1):
+    return SimpleNamespace(x=x, y=y, speed_mps=knots * KNOT, point_type=point_type)
+
+
+ROUTE = (point(1000.0, 0.0), point(1000.0, 1000.0, 20.0), point(2000.0, 1000.0, 5.0, 6))
+
+
+def test_receipt_and_execution_field_names_follow_the_document():
+    assert make_receipt(True) == {"state": 1} and make_receipt(False) == {"state": 0}
+    assert make_execution(False, 2, 3, True, False) == {
+        "taskstate": 1, "tasktype": 2, "taskPointIndex": 3, "trackErrorAlarm": 1, "isAvoidingObstacle": 0}
+    assert make_execution(True, 7, 1, False, True)["taskstate"] == 2
+
+
+def test_path_feedback_keeps_point_types_and_speeds():
+    feedback = make_path_feedback(ROUTE, 7, 1000, 59.6, ORIGIN, 1234.9)
+    assert (feedback["taskType"], feedback["cmdNum"], feedback["platform"]) == (2, 7, 1000)
+    assert feedback["pathTrackTime"] == 1234 and feedback["loopCount"] == 1
+    assert feedback["totalCount"] == feedback["pathTrackCount"] == 3
+    assert feedback["uintCount"] == feedback["uintSeq"] == 1
+    last = feedback["pathTrackPoints"][-1]
+    assert (last["id"], last["type"], last["speed"], last["precision"]) == (3, 6, 5.0, 60)
+    latitude, longitude, _ = ORIGIN.to_geographic(2000.0, 1000.0)
+    assert last["latitude"] == pytest.approx(latitude) and last["longitude"] == pytest.approx(longitude)
+
+
+# 各段航速取该段终点的航速；总航程从接任务时的船位算起。
+def test_route_remaining():
+    remaining = route_remaining(ROUTE, 1, 1000.0, 500.0, start=(0.0, 0.0))
+    assert remaining.leg == 1
+    assert remaining.leg_voyage == pytest.approx(500.0)
+    assert remaining.leg_time == pytest.approx(500.0 / (20.0 * KNOT))
+    assert remaining.total_voyage == pytest.approx(1500.0)
+    assert remaining.total_time == pytest.approx(500.0 / (20.0 * KNOT) + 1000.0 / (5.0 * KNOT))
+    assert remaining.progress == 50
+    # 到了最后一个点之后序号不越界，完成度不超过 100、不低于 0。
+    assert route_remaining(ROUTE, 3, 2000.0, 1000.0, start=(0.0, 0.0)).progress == 100
+    assert route_remaining(ROUTE, 0, -5000.0, 0.0, start=(0.0, 0.0)).progress == 0
+
+
+def test_track_error_measures_distance_from_the_current_leg():
+    assert track_error(ROUTE, 1, 1030.0, 500.0) == pytest.approx(30.0)
+    # 超过航段两端时量到端点。
+    assert track_error(ROUTE, 1, 1000.0, 1100.0) == pytest.approx(100.0)
+    assert track_error(ROUTE, 0, 500.0, 40.0, start=(0.0, 0.0)) == pytest.approx(40.0)
+    # 第一段没有起点时没法算。
+    assert track_error(ROUTE, 0, 500.0, 40.0) is None
+
+
+def test_sample_path_keeps_both_ends_and_the_limit():
+    path = [(float(i), 0.0) for i in range(101)]
+    sampled = sample_path(path, limit=20)
+    assert len(sampled) == 20 and sampled[0] == path[0] and sampled[-1] == path[-1]
+    assert sample_path(path[:5], limit=20) == path[:5]
+
+
+def test_route_execution_times_are_seconds_of_the_day():
+    remaining = route_remaining(ROUTE, 1, 1000.0, 500.0, start=(0.0, 0.0))
+    execution = make_route_execution(remaining, datetime(2026, 11, 6, 1, 0, 0), [(0.0, 0.0), (5.0, 5.0)], 20.0, ORIGIN)
+    assert execution["currentLeg"] == 1 and execution["totalProgress"] == 50
+    assert execution["remainVoyage"] == 500 and execution["totalRemainVoyage"] == 1500
+    assert execution["arriveTime"] == 3600 + execution["remainTime"]
+    assert execution["totalArriveTime"] == 3600 + execution["totalRemainTime"]
+    assert execution["count"] == 2 and [item["type"] for item in execution["points"]] == [0, 6]
+    assert execution["points"][0]["speed"] == 20.0
+
+
+# 阵位保持形式的 0236；期望艏向不限制时填 361。
+def test_hold_feedback():
+    feedback = make_hold_feedback(point(1000.0, 0.0), 45.0, 7, 1000, ORIGIN)
+    assert (feedback["taskType"], feedback["cmdNum"], feedback["platform"], feedback["expectedHeading"]) == (6, 7, 1000, 45.0)
+    latitude, longitude, _ = ORIGIN.to_geographic(1000.0, 0.0)
+    assert feedback["expectedLatitude"] == pytest.approx(latitude) and feedback["expectedLongitude"] == pytest.approx(longitude)
+    assert make_hold_feedback(point(0.0, 0.0), None, 0, 1000, ORIGIN)["expectedHeading"] == 361

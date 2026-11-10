@@ -67,8 +67,8 @@ def parse_full_route(text: str, origin: GeoReference) -> FullRoute:
     if type(root) is not dict:
         raise ValueError("full route JSON root must be an object")
     if "content" in root:
-        if type(root.get("head")) is not dict:
-            raise ValueError("wrapped task must contain object head and content")
+        if "head" in root and type(root["head"]) is not dict:
+            raise ValueError("task head must be an object")
         content = root["content"]
     else:
         content = root

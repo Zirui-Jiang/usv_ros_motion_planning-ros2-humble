@@ -476,7 +476,7 @@ class DecisionNode(NavigationInputs):
 
     # 取消服务等待对应任务和参考序号的实际零输出确认，墙钟两秒超时则返回失败。
     async def _cancel(self, request, response):
-        # A late cancellation issued before 0331 must not turn off active braking.
+        # A late cancellation issued before 0332 must not turn off active braking.
         if self.motion_mode == 'BRAKE':
             response.success = False
             response.message = 'Active braking cannot be cancelled by navigation cancellation'

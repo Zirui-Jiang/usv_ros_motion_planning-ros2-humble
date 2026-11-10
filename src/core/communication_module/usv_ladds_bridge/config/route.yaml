@@ -4,7 +4,10 @@ usv_ladds_rx:
     domain_id: 1
     qos: best_effort
     receive_topic: "0211"
-    stop_receive_topic: "0331"
+    # 0332 紧急停船：不看内容，收到就刹停。
+    stop_receive_topic: "0332"
+    # 0331 定点位控：开到指定经纬度并保持在那里。
+    position_hold_receive_topic: "0331"
     send_topic: "0052"
     # 回航时后端发 0254 完整航路，桥按当前船位回 0255（所在航段 taskNo 与下一个点 taskIndex），不启动导航。
     # Windows 中继也要登记这两个主题：start_ladds_route_relay.ps1 已写好。
@@ -14,6 +17,8 @@ usv_ladds_rx:
     obstacle_send_topic: "0141"
     status_send_topic: "0051"
     progress_send_topic: "0053"
+    # 任务回报（0001 接收回执、0234 执行情况、0236 任务反馈、0237 航路执行情况），Windows 中继也要登记。
+    extra_send_topics: "0001,0234,0236,0237"
     heartbeat_input_topic: "/otter/navigation/heartbeat"
     ownship_receive_topic: "0411"
     obstacle_receive_topic: "0141"
@@ -68,4 +73,10 @@ usv_ladds_route:
     progress_topic: /ladds/progress_tx
     status_topic: /ladds/task_status
     service_timeout: 5.0
+    # 0234 路径跟踪误差过大报警的门限（米）：船离当前航段超过它就报警，避碰机动中不报。
+    track_error_alarm_distance: 50.0
+    # 0331 定点位控开过去的航速（节），报文不带航速。
+    position_hold_speed: 4.0
+    # 禁航区向外扩的距离（米）：画进障碍栅格时扩，航点落在扩出的范围里拒收。要大于船宽的一半加跟线误差。
+    keepout_margin: 5.0
     waypoint_radius: 3.0

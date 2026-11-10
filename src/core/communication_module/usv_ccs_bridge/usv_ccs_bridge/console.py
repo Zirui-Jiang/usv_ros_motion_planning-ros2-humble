@@ -25,16 +25,16 @@ PHASE_NAMES = {"NN": "未避让", "CA": "避让中", "RV": "复航中"}
 BEHAVIOR_NAMES = {"CA": "开始避让", "RV": "开始复航", "NN": "正常航行"}
 
 
-# 方位角（舵角）同 $OSJET 报文左正右负、1 位小数：+5 写成"左 5.0°"，-5 写成"右 5.0°"。
+# 方位角（舵角）同 OSJET 报文左正右负、1 位小数：+5 写成"左 5.0°"，-5 写成"右 5.0°"。
 def rudder_text(degrees):
-    """Azimuth (rudder) order as Chinese text; port positive as in ``$OSJET``."""
+    """Azimuth (rudder) order as Chinese text; port positive as in ``OSJET``."""
     degrees = round(float(degrees), 1)
     if degrees == 0.0:
         return "0°"
     return f"{'左' if degrees > 0 else '右'} {abs(degrees):.1f}°"
 
 
-# $OSJET 指令：两台相同时只写一份（"油门 57%，方位角 右 3.0°"），不同时分左右舷（"油门 左舷 62%、右舷 51%，方位角 0°"）。
+# OSJET 指令：两台相同时只写一份（"油门 57%，方位角 右 3.0°"），不同时分左右舷（"油门 左舷 62%、右舷 51%，方位角 0°"）。
 def command_text(orders):
     """``orders['power']`` and ``orders['azimuth']`` ([left, right]) as Chinese text."""
     left, right = (int(value) for value in orders.get("power") or (0, 0))
@@ -45,7 +45,7 @@ def command_text(orders):
     return f"油门 {power}，方位角 {azimuth}"
 
 
-# $COLTYP 的条目：(编号, 类型) → "1 号交叉"。
+# COLTYP 的条目：(编号, 类型) → "1 号交叉"。
 def encounter_text(items):
     """``[(number, kind), ...]`` as Chinese text."""
     if not items:
@@ -136,49 +136,25 @@ def maneuver_text(detail):
 # 一行中文状态摘要；status 为 ccs/status 的字典，avoidance 为决策状态里的避碰摘要（可为 None）。
 def status_line(status, avoidance=None):
     """One-line Chinese summary of the adapter status."""
-    parts = [_platform(status), _scenario(status), _own(status), _task(status), _avoidance(status, avoidance),
-             _replies(status)]
-    errors = status.get("reply_errors") or 0
-    if errors:
-        parts.append(f"平台拒收 {errors} 次（最近：{status.get('last_error') or '?'}）")
+    parts = [_link(status), _own(status), _task(status), _avoidance(status, avoidance), _sent(status)]
     return "状态 | " + " | ".join(part for part in parts if part)
 
 
-# 各类回执的成功、失败次数：回执（成功/失败）：OSBHV 1/0、OSJET 120/0。
-def _replies(status):
-    counts = status.get("replies") or {}
+# 已发给平台的报文条数：已发：OSBHV 1、OSJET 120。平台不回执，发没发出去只能到这一步。
+def _sent(status):
+    counts = status.get("sent") or {}
     if not counts:
         return ""
-    return "回执（成功/失败）：" + "、".join(f"{kind} {c.get('ok', 0)}/{c.get('failed', 0)}"
-                                     for kind, c in sorted(counts.items()))
+    return "已发：" + "、".join(f"{kind} {count}" for kind, count in sorted(counts.items()))
 
 
-def _platform(status):
-    if not status.get("connected"):
-        return f"平台：未连接（{status.get('platform', '?')}，重试中）"
-    if status.get("ready_pending"):
-        return "平台：已连接，等导航栈就绪后发 $READY"
-    return "平台：已连接"
-
-
-def _scenario(status):
-    # 握手由其他系统负责时没有场景信息可报。
-    if not status.get("handshake", True):
-        return ""
-    scene = status.get("scene") or 0
-    if not scene:
-        return "场景：未收到场景信息"
-    if status.get("started"):
-        return f"场景 {scene}：进行中"
-    if status.get("ended"):
-        return f"场景 {scene}：已结束"
-    wait = "@BGNSC" if status.get("require_scenario_start", True) else "@SCOS"
-    return f"场景 {scene}：未开始（等 {wait}）"
+def _link(status):
+    return "LaDDS 桥：已就绪" if status.get("connected") else "LaDDS 桥：未就绪（usv_ladds_tx 没起来），暂不发给平台"
 
 
 def _own(status):
     own, age = status.get("own"), status.get("odom_age")
-    feed = "0411" if status.get("state_source", "dds") == "dds" else "平台本船数据"
+    feed = "0411"
     if not own:
         return f"本船：未收到 {feed}"
     text = f"本船：艏向 {own.get('heading', 0.0):.1f}° 航速 {own.get('knots', 0.0):.1f} 节"
@@ -190,11 +166,9 @@ def _own(status):
 
 
 def _task(status):
-    if not status.get("started"):
-        return ""
     orders = status.get("orders")
     if not orders:
-        return "任务：未连上平台，暂不控制" if status.get("own") else "任务：本船数据未到，暂不控制"
+        return "任务：LaDDS 桥未就绪，暂不控制" if status.get("own") else "任务：本船数据未到，暂不控制"
     task = orders.get("task")
     if task == "waiting":
         return "任务：等待航线任务（前端下发 0211），不发舵令车钟"
@@ -205,7 +179,9 @@ def _task(status):
     if task == "stopped":
         return f"任务：参考轨迹已结束，停船并保持艏向 {orders.get('heading', 0.0):.1f}° | 指令：{command}"
     if task == "braking":
-        return f"任务：0331 刹停，油门归零，等船速降下来 | 指令：{command}"
+        return f"任务：0332 刹停，油门归零，等船速降下来 | 指令：{command}"
+    if task == "position_hold":
+        return f"任务：0331 定点位控，保持位置，期望艏向 {orders.get('heading', 0.0):.1f}° | 指令：{command}"
     if task == "idle":
         return f"任务：已撤销（取消或刹停完成），油门归零，等下一条航线 | 指令：{command}"
     if task == "holding":

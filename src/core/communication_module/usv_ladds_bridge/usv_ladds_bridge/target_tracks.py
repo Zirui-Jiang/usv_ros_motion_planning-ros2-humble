@@ -16,6 +16,8 @@ frame instead of being passed on as stationary.
 from dataclasses import dataclass
 import math
 
+from .obstacle_grid import is_obstacle_target
+
 KNOT = 1852.0 / 3600.0
 VELOCITY_SOURCES = ("auto", "report", "estimate")
 
@@ -59,6 +61,8 @@ class TrackConverter:
     def convert(self, content, stamp):
         result, skipped, seen = [], 0, set()
         for index, target in enumerate(content["targets"]):
+            if not is_obstacle_target(target):
+                continue
             latitude, longitude = target.get("latitude"), target.get("longitude")
             if not (_number(latitude) and _number(longitude) and -90 <= latitude <= 90 and -180 <= longitude <= 180):
                 skipped += 1

@@ -460,7 +460,7 @@ def test_packet_log_skips_quiet_topics_and_records_drops(tmp_path):
 
 
 # 发出的包：成功的高频主题只计数，其余每包一行；失败的一律记；周期汇总列出各主题收发包数和丢包，
-# 再附高频主题这段时间收到的最近一包，取完清零。
+# 再附高频主题这段时间收到和发出的最近一包，取完清零。
 def test_packet_log_records_sends_and_periodic_summary():
     import io
     from usv_ladds_bridge.relay import PacketLog
@@ -484,6 +484,7 @@ def test_packet_log_records_sends_and_periodic_summary():
         '发出 0052 失败：SDK SendEx returned 0；报文：{"travelId":3}',
         "近 30 秒：收 0211×1、0411×2；发 0051×1、0053×1；接收队列满丢弃 1 包；WSL 侧 LaDDS 桥已连接",
         '  最近一包 0411（数据域 1，24 字节）：{"latitude": 3632749.14}',
+        '  最近发出 0051（11 字节）：{"state":1}',
         "近 30 秒：收 无；发 无；WSL 侧 LaDDS 桥未连接（等它连入）",
     ]
 
@@ -496,16 +497,16 @@ def test_relay_logs_forwarded_sends(relay_pair):
     dds, server, client = relay_pair
     stream = io.StringIO()
     server._log = PacketLog(stream=stream)
-    dds.send_topics = ("0052", "0053")
+    dds.send_topics = ("0052", "0255")
     client.send(b'{"travelId":7}')
-    client.send(b'{"taskIndex":1}', topic="0053")
+    client.send(b'{"taskIndex":1}', topic="0255")
     dds.send_error = LaDDSError("SDK SendEx returned 0")
     with pytest.raises(LaDDSError):
         client.send(b'{"travelId":8}', topic="0052")
 
     text = stream.getvalue()
     assert '发出 0052（14 字节）：{"travelId":7}' in text
-    assert '发出 0053（15 字节）：{"taskIndex":1}' in text
+    assert '发出 0255（15 字节）：{"taskIndex":1}' in text
     assert '发出 0052 失败：SDK SendEx returned 0' in text
 
 
@@ -562,8 +563,22 @@ def test_relay_packet_log_arguments_default_to_console_and_quiet_high_rate_topic
     from usv_ladds_bridge.relay import _parser
 
     parsed = _parser().parse_args(["--library", "LaDDS.dll"])
-    assert parsed.packet_log == "" and parsed.quiet_topics == "0411,0141,0051"
+    assert parsed.packet_log == ""
+    assert parsed.quiet_topics == "0411,0141,0051,0053,0234,0237,OSJET"
     assert parsed.summary_period == 30.0
+
+
+# 主题列表和 0331 都是可选参数；不配时和原来一样。
+def test_relay_protocol_topic_arguments():
+    from usv_ladds_bridge.config import split_topics
+    from usv_ladds_bridge.relay import _parser
+
+    parsed = _parser().parse_args(["--library", "LaDDS.dll"])
+    assert parsed.extra_send_topics == "" and parsed.position_hold_receive_topic == ""
+    parsed = _parser().parse_args(["--library", "LaDDS.dll", "--position-hold-receive-topic", "0331",
+                                   "--extra-send-topics", "0001, OSJET,"])
+    assert parsed.position_hold_receive_topic == "0331"
+    assert split_topics(parsed.extra_send_topics) == ("0001", "OSJET")
 
 
 def test_relay_thrust_topic_argument_is_optional():

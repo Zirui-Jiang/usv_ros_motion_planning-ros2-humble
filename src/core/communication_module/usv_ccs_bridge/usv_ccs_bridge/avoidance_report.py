@@ -1,14 +1,14 @@
-# 把决策状态里的避碰机动换成平台要的 $OSBHV（CA 开始避让、RV 开始复航）和 $OSCA（避让时机、改向角、复航时机）。
-"""Turn the decision's avoidance summary into $OSBHV and $OSCA reports.
+# 把决策状态里的避碰机动换成平台要的 OSBHV（CA 开始避让、RV 开始复航）和 OSCA（避让时机、改向角、复航时机）。
+"""Turn the decision's avoidance summary into OSBHV and OSCA reports.
 
 The decision publishes its avoidance state in ``navigation_status`` (key
 ``avoidance``): whether a manoeuvre is active, its start time, the alteration
 (degrees, starboard positive), the speed factor, the mode (``offset`` for the
 turn-out / parallel leg, ``dwa_return`` for the smooth return) and the map
 points where the return starts (``waypoint``) and where the route is rejoined
-(``rejoin``). A new manoeuvre (new start time) is reported once as ``$OSCA``
+(``rejoin``). A new manoeuvre (new start time) is reported once as ``OSCA``
 (start now, the alteration, the estimated seconds until the return starts)
-followed by ``$OSBHV,CA``; the return is reported once as ``$OSBHV,RV`` when the
+followed by ``OSBHV`` CA; the return is reported once as ``OSBHV`` RV when the
 mode changes to the return, the vessel reaches the return point, or the
 manoeuvre ends without either.
 """
@@ -19,7 +19,7 @@ from . import protocol
 NORMAL, AVOIDING, RESUMING = "NN", "CA", "RV"
 
 
-# 一条机动的上报状态机；update 返回这一拍要发的报文（字节串列表）和简短说明。
+# 一条机动的上报状态机；update 返回这一拍要发的报文（protocol.Message 列表）。
 class AvoidanceReporter:
     def __init__(self, arrive_distance=60.0, min_speed=0.5):
         self.arrive_distance = float(arrive_distance)

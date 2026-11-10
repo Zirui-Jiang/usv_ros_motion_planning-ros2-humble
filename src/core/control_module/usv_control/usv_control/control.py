@@ -204,7 +204,7 @@ class ControlNode(NavigationInputs):
                 if not math.isfinite(stamp):
                     raise ValueError('Motion reference timestamp is nonfinite')
             if motion_mode == 'BRAKE':
-                # There is deliberately no target-position dependency in 0331.
+                # There is deliberately no target-position dependency in 0332.
                 entering_brake = self.motion_mode != 'BRAKE'
                 self.goal = self.trajectory = None
                 self.motion_mode, self._motion_stamp = 'BRAKE', stamp

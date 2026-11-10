@@ -41,7 +41,7 @@ def test_wrapped_and_bare_messages_yield_the_same_content():
 
 
 @pytest.mark.parametrize(("text", "message"), [
-    ('{"content": {"count": 0, "targets": []}}', "head and content"),
+    ('{"head": 1, "content": {"count": 0, "targets": []}}', "head and content"),
     ('{"head": {}, "content": []}', "head and content"),
     ('{"head": {}, "content": {"count": 1, "targets": []}}', "count must match"),
     ('[]', "root must be an object"),
@@ -134,3 +134,21 @@ def test_window_around_anchor_drops_far_discs():
     assert grid.dropped == 1
     assert grid.width <= 201 and grid.height <= 201
     assert _cell(grid, 10.0, 0.0) == OCCUPIED
+
+
+# 算法协议 1103：飞机和已消失的目标不算障碍；水下目标、type 1、没带这两个字段的仍算。
+@pytest.mark.parametrize("fields, kept", [
+    ({}, True), ({"type": 1, "state": 0}, True), ({"type": 566, "state": 2}, True), ({"type": 310}, True),
+    ({"type": 201}, True), ({"type": 2}, False), ({"state": 5}, False), ({"type": 566, "state": 8}, False),
+])
+def test_target_type_and_state_decide_what_is_an_obstacle(fields, kept):
+    origin = GeoReference(30.5, 114.4, 0.0)
+    target = dict(latitude=30.5, longitude=114.4, threatingRadius=10.0, **fields)
+    discs, skipped = target_discs(dict(count=1, targets=[target]), origin, default_radius=5.0)
+    assert (len(discs) == 1) == kept and skipped == 0
+
+
+# 1109 文档的 JSON 只写了 content，head 可有可无。
+def test_head_is_optional():
+    content, wrapped = parse_obstacle_message('{"content": {"count": 0, "targets": []}}')
+    assert wrapped and content == {"count": 0, "targets": []}

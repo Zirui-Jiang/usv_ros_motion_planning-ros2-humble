@@ -8,11 +8,12 @@ from typing import Any, Optional
 
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String, UInt8MultiArray
 from usv_navigation_interfaces.msg import ModuleHeartbeat
 
-from .config import BridgeConfig, HeaderCache, validate_obstacle_payload
+from .config import BridgeConfig, HeaderCache, split_topics, validate_obstacle_payload
 from .envelope import ENVELOPE_TOPICS, prepare_outbound_payload
 from .module_status import STATUS_CHECK_PERIOD, ModuleStatusTracker
 from .ownship import ownship_payload_from_odometry
@@ -66,6 +67,9 @@ class LaDDSOutboundNode(Node):
         )
         if config.segment_send_topic:
             self._setup_segment(config)
+        self._extra_topics = frozenset(split_topics(config.extra_send_topics))
+        if self._extra_topics:
+            self._setup_topic_channel(config)
         if config.ownship_input_topic:
             self.create_subscription(
                 Odometry,
@@ -99,6 +103,8 @@ class LaDDSOutboundNode(Node):
             f"{config.progress_send_topic} 航线进度取自 /ladds/progress_tx，"
             + (f"{config.segment_send_topic} 航段回执取自 /ladds/segment_tx"
                if config.segment_send_topic else "不回航段")
+            + (f"，{config.extra_send_topics} 取自 /ladds/topic_tx、/ladds/latest_tx"
+               if self._extra_topics else "")
         )
 
     # 0255 回执主题启用时：订阅航路适配节点给出的裸 JSON，发送前补 head。
@@ -114,6 +120,42 @@ class LaDDSOutboundNode(Node):
         self._envelope_topics = self._envelope_topics | {config.segment_send_topic}
         self.create_subscription(
             String, "/ladds/segment_tx", self._on_segment_tx, config.queue_depth
+        )
+
+    # 通用发送通道：其他节点发 JSON {"topic": LaDDS 主题, "content": 业务对象}，这里补 head 后发到该主题。
+    # /ladds/topic_tx 按序发（一条都不能丢的报文）；/ladds/latest_tx 只留最新一条（油门指令）：中继卡住时积压的旧指令
+    # 不能在恢复后再发出去。
+    def _setup_topic_channel(self, config: BridgeConfig) -> None:
+        self._envelope_topics = self._envelope_topics | self._extra_topics
+        registered = getattr(self._client, "send_topics", None)
+        missing = sorted(self._extra_topics - set(registered)) if registered is not None else []
+        if missing:
+            self.get_logger().error(
+                f"Windows 中继没有登记发送主题 {', '.join(missing)}"
+                f"（已登记：{', '.join(registered) or '-'}），这些报文发不出去；"
+                f"请用 -ExtraSendTopics '{config.extra_send_topics}' 重启中继"
+            )
+        self.create_subscription(String, "/ladds/topic_tx", self._on_topic_tx, config.queue_depth)
+        latest_only = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.RELIABLE
+        )
+        self.create_subscription(String, "/ladds/latest_tx", self._on_topic_tx, latest_only)
+
+    def _on_topic_tx(self, message: String) -> None:
+        try:
+            request = json.loads(message.data)
+            topic, content = request["topic"], request["content"]
+            if topic not in self._extra_topics:
+                raise ValueError(f"主题 {topic} 不在 extra_send_topics 里")
+            if type(content) is not dict:
+                raise ValueError("content 必须是对象")
+        except (TypeError, ValueError, KeyError) as exc:
+            self.get_logger().warning(f"/ladds/topic_tx 的报文无效，没发出去：{_short_error(exc)}")
+            return
+        self._send_payload(
+            json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            source_topic="/ladds/topic_tx",
+            transport_topic=topic,
         )
 
     def _on_text_tx(self, message: String) -> None:

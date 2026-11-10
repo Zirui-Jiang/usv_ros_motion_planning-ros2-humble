@@ -58,7 +58,7 @@ def test_arrival_on_the_final_leg_only():
     assert link.finished is None and link.report_state(True) == "NAVIGATING"
 
 
-# 0331 刹停：降到门限以下判停住并要求油门归零；回报状态依次为 BRAKING、STOPPED。
+# 0332 刹停：降到门限以下判停住并要求油门归零；回报状态依次为 BRAKING、STOPPED。
 def test_braking_reports_stopped_below_the_speed_limit():
     link = ReferenceLink()
     link.observe(reference(motion_mode="BRAKE", state="STOPPING"))

@@ -55,46 +55,39 @@ def test_maneuver_descriptions():
 
 
 def _status(**changes):
-    status = dict(connected=True, platform="127.0.0.1:13145", ready_pending=False, state_source="dds", scene=1,
-                  started=True, ended=False, own=dict(x=0.0, y=0.0, heading=87.0, knots=15.9), odom_age=0.4,
+    status = dict(connected=True, own=dict(x=0.0, y=0.0, heading=87.0, knots=15.9), odom_age=0.4,
                   orders=dict(task="tracking", power=[62, 62], azimuth=[-3.0, -3.0], heading=90.0, knots=16.0),
-                  avoidance=dict(phase="NN"), reply_errors=0, last_error="", odom_timeout=3.0,
-                  require_scenario_start=True)
+                  avoidance=dict(phase="NN"), odom_timeout=3.0)
     status.update(changes)
     return status
 
 
-# 跟踪航线时：连接、场景、本船、期望值、油门和方位角都在一行里。
+# 跟踪航线时：桥、本船、期望值、油门和方位角都在一行里。
 def test_status_line_while_tracking():
     line = status_line(_status())
-    assert line == ("状态 | 平台：已连接 | 场景 1：进行中 | 本船：艏向 87.0° 航速 15.9 节（0411 0.4 秒前） | "
+    assert line == ("状态 | LaDDS 桥：已就绪 | 本船：艏向 87.0° 航速 15.9 节（0411 0.4 秒前） | "
                     "任务：跟踪航线，期望艏向 90.0° 航速 16.0 节 | 指令：油门 62%，方位角 右 3.0°")
 
 
-# 还没连上、场景未开始、等任务、0411 过期、平台拒收，各自给出提示。
+# 桥没起来、等任务、0411 过期，各自给出提示。
 def test_status_line_other_states():
-    assert "平台：未连接（127.0.0.1:13145，重试中）" in status_line(_status(connected=False))
-    assert "平台：已连接，等导航栈就绪后发 $READY" in status_line(_status(ready_pending=True))
-    assert "场景 1：未开始（等 @BGNSC）" in status_line(_status(started=False))
-    assert "场景 1：未开始（等 @SCOS）" in status_line(_status(started=False, require_scenario_start=False))
-    assert "场景 1：已结束" in status_line(_status(started=False, ended=True))
-    assert "场景：未收到场景信息" in status_line(_status(scene=0, started=False))
+    assert "LaDDS 桥：未就绪（usv_ladds_tx 没起来），暂不发给平台" in status_line(_status(connected=False))
     assert "任务：等待航线任务（前端下发 0211），不发舵令车钟" in status_line(
         _status(orders=dict(task="waiting", waiting_for_task=True)))
     assert "本船：未收到 0411" in status_line(_status(own=None, odom_age=None, orders=None))
     assert "已过期，停发指令" in status_line(_status(odom_age=5.2))
-    assert "平台拒收 2 次（最近：$OSJET: ERR_FIELD）" in status_line(_status(reply_errors=2,
-                                                                         last_error="$OSJET: ERR_FIELD"))
-    assert "任务：未连上平台，暂不控制" in status_line(_status(connected=False, orders=None))
+    assert "任务：LaDDS 桥未就绪，暂不控制" in status_line(_status(connected=False, orders=None))
 
 
-# 握手归其他系统时不报场景；回执按类型列出成功、失败次数。
-def test_status_line_without_handshake():
-    line = status_line(_status(handshake=False, scene=0, replies=dict(OSJET=dict(ok=120, failed=1),
-                                                                         OSBHV=dict(ok=1, failed=0))))
-    assert line == ("状态 | 平台：已连接 | 本船：艏向 87.0° 航速 15.9 节（0411 0.4 秒前） | "
-                    "任务：跟踪航线，期望艏向 90.0° 航速 16.0 节 | 指令：油门 62%，方位角 右 3.0° | "
-                    "回执（成功/失败）：OSBHV 1/0、OSJET 120/1")
+# 0331 到点后的保持。
+def test_status_line_position_hold():
+    orders = dict(task="position_hold", power=[0, 0], azimuth=[0.0, 0.0], heading=45.0, knots=0.0)
+    assert "任务：0331 定点位控，保持位置，期望艏向 45.0°" in status_line(_status(orders=orders))
+
+
+# 平台不回执，只能列出已发的条数。
+def test_status_line_lists_sent_counts():
+    assert status_line(_status(sent=dict(OSJET=120, OSBHV=1))).endswith("已发：OSBHV 1、OSJET 120")
 
 
 # 避碰摘要：目标数、国标风险等级、避让中的机动和紧急状态。

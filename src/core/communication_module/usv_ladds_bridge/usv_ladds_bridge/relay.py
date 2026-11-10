@@ -12,17 +12,22 @@ import threading
 import time
 from typing import Iterable, Optional
 
+from .config import split_topics
 from .ladds_client import LaDDSClient, LaDDSError
 from .wire import FrameReader, WireProtocolError, encode_frame, max_frame_bytes
 
 
+# 每秒都有的主题，不逐包记：收到的本船、目标，发出的模块状态和按协议每秒上报的报文（CCS 的油门指令 OSJET 也是）。
+QUIET_TOPICS = ("0411", "0141", "0051", "0053", "0234", "0237", "OSJET")
+
+
 # 中继逐包日志：收到、发出的每包记一行时间、主题、长度、去向和报文开头，同时写到窗口和可选的日志文件，
-# 用来判断报文有没有到中继、有没有发出去；高频主题（默认 0411/0141/0051）收到时只记第一包，之后每次周期汇总
-# 附上这段时间最近一包的原文；桥连上、断开各记一行；所有主题按周期汇总收发包数。
+# 用来判断报文有没有到中继、有没有发出去；高频主题（QUIET_TOPICS）只记收到的第一包，之后每次周期汇总
+# 附上这段时间收到和发出的最近一包原文；桥连上、断开各记一行；所有主题按周期汇总收发包数。
 class PacketLog:
     """Thread-safe per-packet relay log; called from the SDK callback thread."""
 
-    def __init__(self, quiet_topics: Iterable[str] = ("0411", "0141", "0051"), path: str = "",
+    def __init__(self, quiet_topics: Iterable[str] = QUIET_TOPICS, path: str = "",
                  stream=None, preview: int = 400) -> None:
         self._quiet = frozenset(quiet_topics)
         self._stream = sys.stdout if stream is None else stream
@@ -32,9 +37,10 @@ class PacketLog:
         self._received: Counter = Counter()
         self._sent: Counter = Counter()
         self._dropped = 0
-        # 已记过第一包的高频主题；高频主题这段时间收到的最近一包，汇总时显示。
+        # 已记过第一包的高频主题；高频主题这段时间收到、发出的最近一包，汇总时显示。
         self._seen = set()
         self._latest = {}
+        self._latest_sent = {}
 
     def observe(self, packet, queued: bool) -> None:
         first = False
@@ -58,6 +64,8 @@ class PacketLog:
         if error is None:
             with self._lock:
                 self._sent[topic] += 1
+                if topic in self._quiet:
+                    self._latest_sent[topic] = payload
             if topic not in self._quiet:
                 self.note(f"发出 {topic}（{len(payload)} 字节）：{self._text(payload)}")
             return
@@ -69,6 +77,7 @@ class PacketLog:
             received, sent, dropped = self._received, self._sent, self._dropped
             self._received, self._sent, self._dropped = Counter(), Counter(), 0
             latest, self._latest = self._latest, {}
+            latest_sent, self._latest_sent = self._latest_sent, {}
 
         def counts(counter: Counter) -> str:
             return "、".join(f"{topic}×{counter[topic]}" for topic in sorted(counter)) or "无"
@@ -80,6 +89,8 @@ class PacketLog:
             packet = latest[topic]
             self.note(f"  最近一包 {topic}（数据域 {packet.domain_id}，{len(packet.payload)} 字节）："
                       f"{self._text(packet.payload)}")
+        for topic in sorted(latest_sent):
+            self.note(f"  最近发出 {topic}（{len(latest_sent[topic])} 字节）：{self._text(latest_sent[topic])}")
 
     def _text(self, payload: bytes) -> str:
         text = payload[: self._preview * 4].decode("utf-8", errors="replace")
@@ -359,7 +370,17 @@ def _parser() -> argparse.ArgumentParser:
         help="optional thruster command publication, e.g. 0054",
     )
     parser.add_argument("--receive-topic", default="0211")
-    parser.add_argument('--stop-receive-topic', default='', help='optional extra stop subscription, e.g. 0331')
+    parser.add_argument('--stop-receive-topic', default='', help='optional stop subscription, e.g. 0332')
+    parser.add_argument(
+        "--position-hold-receive-topic",
+        default="",
+        help="optional position hold subscription, e.g. 0331",
+    )
+    parser.add_argument(
+        "--extra-send-topics",
+        default="",
+        help="comma-separated extra publications, e.g. 0001,0234,0236,0237",
+    )
     parser.add_argument(
         '--berth-receive-topic',
         default='',
@@ -392,7 +413,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--quiet-topics",
-        default="0411,0141,0051",
+        default=",".join(QUIET_TOPICS),
         help="comma-separated high-rate topics left out of the per-packet log",
     )
     parser.add_argument(
@@ -432,6 +453,8 @@ def main() -> None:
         obstacle_receive_topic=args.obstacle_receive_topic,
         full_route_receive_topic=args.full_route_receive_topic,
         segment_send_topic=args.segment_send_topic,
+        position_hold_receive_topic=args.position_hold_receive_topic,
+        extra_send_topics=split_topics(args.extra_send_topics),
         src=args.src,
         dst=args.dst,
         max_payload_bytes=args.max_payload_bytes,

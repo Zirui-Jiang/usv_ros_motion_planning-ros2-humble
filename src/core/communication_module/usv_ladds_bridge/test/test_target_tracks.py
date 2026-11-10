@@ -70,3 +70,13 @@ def test_invalid_parameters():
         TrackConverter(ORIGIN, velocity_source="guess")
     with pytest.raises(ValueError):
         TrackConverter(ORIGIN, speed_scale=0.0)
+
+
+# 算法协议 1103：飞机和已消失的目标不进避碰列表，跳过数不算它们。
+def test_aircraft_and_gone_targets_are_left_out():
+    converter = TrackConverter(ORIGIN, hold_unknown=False)
+    base = dict(absSpeed=10.0, absCourse=90.0)
+    targets = [target(batch=1, type=566, state=0, **base), target(batch=2, type=2, **base),
+               target(batch=3, state=5, **base), target(batch=4, state=8, **base), target(batch=5, type=310, **base)]
+    result, skipped = converter.convert(packet(*targets), 0.0)
+    assert [item["id"] for item in result] == ["b1", "b5"] and skipped == 0
