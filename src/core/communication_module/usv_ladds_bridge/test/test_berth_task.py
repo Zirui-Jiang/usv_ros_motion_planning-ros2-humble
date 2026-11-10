@@ -353,3 +353,18 @@ def test_vector_berthing_warns_about_unused_berth_description_fields():
     for name in ("berthDir", "berthLength", "berthWidth", "berthType"):
         assert any(name in warning and "矢量平移" in warning for warning in route.warnings), name
     assert not any("berthHeading" in warning for warning in route.warnings)
+
+
+# 1109 文档形式的 0212：没有 travelId，外壳可以没有 head；回报时航线号填 0；areas 只告警。
+def test_document_form_without_travel_id_and_head():
+    content = {"taskType": 2, "outBerthLon": 116.335, "outBerthLat": 39.946, "berthCenterLon": 116.3353,
+               "berthCenterLat": 39.946, "berthHeading": 90.0, "berthType": 1, "berthWidth": 10.0, "berthLength": 30.0,
+               "berthSpeed": 2.0, "berthDir": 0, "areasCount": 2,
+               "areas": [{"funcId": 4, "polygonCount": 3, "polygon": [
+                   {"areaLongitude": 116.340, "areaLatitude": 39.950}, {"areaLongitude": 116.341, "areaLatitude": 39.950},
+                   {"areaLongitude": 116.341, "areaLatitude": 39.951}]},
+                   {"funcId": 5, "polygonCount": 0, "polygon": []}]}
+    route = parse_berth(json.dumps({"content": content}), GeoReference(39.9450901, 116.3342309))
+    assert route.travel_id == 0 and route.sender is None and route.berth is not None and route.task_finish == 4
+    assert len(route.keepouts) == 1 and any("靠泊区" in warning for warning in route.warnings)
+

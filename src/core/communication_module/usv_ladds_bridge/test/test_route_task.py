@@ -129,7 +129,8 @@ def test_existing_single_leg_parser_still_rejects_multi_point_route():
         parse_single_leg(json.dumps(_content()), ORIGIN)
 
 
-@pytest.mark.parametrize('heading,yaw', [(None, None), (0, math.pi / 2), (90, 0), (360, math.pi / 2)])
+# 361 表示不限制值守艏向。
+@pytest.mark.parametrize('heading,yaw', [(None, None), (0, math.pi / 2), (90, 0), (360, math.pi / 2), (361, None)])
 def test_guard_route_preserves_optional_true_heading(heading, yaw):
     content = dict(_content(), taskType=80, guardingHeading=heading)
     route = parse_route(json.dumps(content), ORIGIN)
@@ -149,7 +150,7 @@ def test_guard_fingerprint_distinguishes_null_zero_and_route_task_type():
     assert len({parse_route(json.dumps(v), ORIGIN).fingerprint for v in variants}) == 3
 
 
-@pytest.mark.parametrize('heading', [True, '90', -1, 361, float('nan'), float('inf')])
+@pytest.mark.parametrize('heading', [True, '90', -1, 362, float('nan'), float('inf')])
 def test_guard_route_rejects_invalid_heading(heading):
     with pytest.raises(ValueError, match='guardingHeading'):
         parse_route(json.dumps(dict(_content(), taskType=80, guardingHeading=heading)), ORIGIN)
@@ -163,9 +164,80 @@ def test_guard_regions_and_radius_are_explicitly_unapplied():
     assert route.guard_heading is None
 
 
-def test_normal_route_still_rejects_unsupported_constraints():
-    with pytest.raises(ValueError):
-        parse_route(json.dumps(dict(_content(), areas=[{'funcId': 5}])), ORIGIN)
+# 0 修改航路、0x10 航渡、0x12 巡逻都按航路走（巡逻提示不循环）；不认识的类型不受理。
+@pytest.mark.parametrize('task_type, warned', [(0, False), (0x10, False), (0x12, True)])
+def test_route_task_types(task_type, warned):
+    route = parse_route(json.dumps(dict(_content(), taskType=task_type)), ORIGIN)
+    assert route.task_type == task_type and not route.guard_on_arrival and route.task_finish == 1
+    assert bool(route.warnings) == warned and (not warned or '巡逻' in route.warnings[0])
+
+
+@pytest.mark.parametrize('task_type', [1, 0x20])
+def test_other_task_types_are_refused(task_type):
+    with pytest.raises(ValueError, match='taskType'):
+        parse_route(json.dumps(dict(_content(), taskType=task_type)), ORIGIN)
+
+
+# 禁航区（0211 的 funcId 0）跟着航线走；其他区域只告警。
+def _area(func_id, corners):
+    polygon = []
+    for x, y in corners:
+        latitude, longitude, _ = ORIGIN.to_geographic(x, y)
+        polygon.append({'areaLongitude': longitude, 'areaLatitude': latitude})
+    return {'funcId': func_id, 'polygonCount': len(polygon), 'polygon': polygon}
+
+
+FAR = ((1000.0, 1000.0), (1100.0, 1000.0), (1100.0, 1100.0))
+
+
+def test_keepouts_travel_with_the_route():
+    route = parse_route(json.dumps(dict(_content(), areasCount=2, areas=[_area(0, FAR), _area(1, FAR)])), ORIGIN)
+    assert len(route.points) == 3 and len(route.keepouts) == 1 and '入场区' in route.warnings[0]
+
+
+# 值守半径、值守艏向只对值守任务有意义，航渡带了（如 361）不看。
+def test_guarding_fields_are_ignored_on_a_route():
+    route = parse_route(json.dumps(dict(_content(), guardingRadius=0, guardingHeading=361)), ORIGIN)
+    assert route.warnings == () and route.guard_heading is None
+
+
+# 1103 文档的 0211 没有 travelId，外壳也可以没有 head；回报时航线号填 0。
+def test_document_form_without_travel_id_and_head():
+    content = _content()
+    del content['travelId']
+    route = parse_route(json.dumps({'content': content}), ORIGIN)
+    assert route.travel_id == 0 and route.sender is None and route.platform is None
+    assert route.wrapped and len(route.points) == 3
+
+
+def test_platform_comes_from_the_head():
+    route = parse_route(json.dumps({'head': {'sendPlatform': 1001, 'recvPlatform': 1000}, 'content': _content()}),
+                        ORIGIN)
+    assert (route.sender, route.platform) == (1001, 1000)
+
+
+# 直线段的点（区间起点、点线、区间终点）照常走；类型原样留给 0236。
+def test_straight_point_types_are_kept():
+    points = deepcopy(POINTS)
+    points[0]['type'], points[2]['type'] = 0, 6
+    route = parse_route(json.dumps(_content(points)), ORIGIN)
+    assert [point.point_type for point in route.points] == [0, 1, 6]
+
+
+# 圆弧点和虚点走不了，整包拒收；值守中心点只在 0x50 任务里有效。
+@pytest.mark.parametrize('point_type', [2, 3, 4, 5, 7, 8, 9])
+def test_arc_points_are_refused(point_type):
+    points = deepcopy(POINTS)
+    points[1]['type'] = point_type
+    with pytest.raises(ValueError, match=r'points\[1\]\.type'):
+        parse_route(json.dumps(_content(points)), ORIGIN)
+
+
+def test_guard_center_point_is_valid_on_a_guard_task():
+    points = deepcopy(POINTS)
+    points[2]['type'] = 9
+    route = parse_route(json.dumps(dict(_content(points), taskType=80)), ORIGIN)
+    assert route.guard_on_arrival and route.points[-1].point_type == 9
 
 
 @pytest.mark.parametrize('count', [1, 255])

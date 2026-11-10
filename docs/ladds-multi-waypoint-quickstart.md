@@ -38,7 +38,7 @@ bash scripts/build_ladds_route.bash --packages usv_ladds_bridge
 .\scripts\start_ladds_route_relay.ps1
 ```
 
-该入口把航路联调话题固定写好（DDS 域 `1`，接收 `0211`/`0331`/`0212`/`0254`/`0411`/`0141`，发送 `0052`/`0051`/`0053`/`0054`/`0255`/`0411`/`0141`；`0254`/`0255` 是回航时的完整航路查询与当前航段回执，见[桥 README](../src/core/communication_module/usv_ladds_bridge/README.md#0254-完整航路--0255-当前航段)），再调用原 `start_ladds_relay.ps1`；`-ListenAddress`、`-Port`、`-LibraryPath` 等非话题参数可照常追加。需要改话题时直接使用原脚本并逐项传参。
+该入口把航路联调话题固定写好（DDS 域 `1`，接收 `0211`/`0331`/`0332`/`0212`/`0254`/`0411`/`0141`，发送 `0001`/`0052`/`0051`/`0053`/`0054`/`0234`/`0236`/`0237`/`0255`/`0411`/`0141`；`0254`/`0255` 是回航时的完整航路查询与当前航段回执，见[桥 README](../src/core/communication_module/usv_ladds_bridge/README.md#0254-完整航路--0255-当前航段)），再调用原 `start_ladds_relay.ps1`；`-ListenAddress`、`-Port`、`-LibraryPath` 等非话题参数可照常追加。需要改话题时直接使用原脚本并逐项传参。
 
 `-ProgressSendTopic` 默认即 `0053`，`-ThrustSendTopic` 默认即 `0054`（航控推力）；中继只在启动时注册发布主题，更新本脚本后须重启中继，0053、0054 才能发出。启动行末尾的 `send topics` 应包含 `0054`；未登记时 ROS 端桥启动即报错退出。记录脚本显示的 WSL 虚拟网卡 IPv4。LaDDS 使用 DDS 域 `1`；ROS 仿真、适配器和观察终端使用 ROS 域 `42`。两者是不同中间件的独立域号，无需相等。
 
@@ -168,6 +168,6 @@ bash scripts/start_ladds_route.bash --relay-host 172.27.128.1 --robot wamv
 被新 `0211` 替换、取消、模块重启、时钟重置、无路或超时均不会发送成功 `0052`。协议当前没有定义失败 DDS 报文，应从 `/ladds/task_status` 和 `/otter/navigation_status` 查看原因及 `waypoint_index`、`passed_waypoints`。
 
 执行中另发 `0053` 任务执行情况，`content` 为 `{"travelId": 60, "taskIndex": N}`：`travelId` 取自本次 `0211`，`taskIndex` 取决策确认的 `waypoint_index`。
-航路被接受后的首个导航状态发 `0`（尚未到达第一个点），每进入一个必经点圆后发一次递增值；最终点到达（类型 80 为进入值守）时发 `count`，并先于 `0052` 发出。
-同一值不重复发送，导航状态约 1 Hz，故最多滞后约 1 s，过点过快时序号可能跳变。被替换、取消或 0331 刹停的执行不再发 0053；`0212` 靠离泊不发 0053。
+决策受理后每秒发一次当前值（协议 1103 版的要求），开始是 `0`（尚未到达第一个点），每进入一个必经点圆后递增（递增时立即多发一次）；最终点到达（类型 80 为进入值守）时发 `count`，并先于 `0052` 发出。
+导航状态约 1 Hz，故最多滞后约 1 s，过点过快时序号可能跳变。被替换、取消或 0332 刹停的执行不再发 0053；`0212` 靠离泊不发 0053。
 ROS 侧可 `ros2 topic echo /ladds/progress_tx` 查看裸 JSON，LaDDS 工具订阅主题 `0053` 查看带 `head` 的报文。

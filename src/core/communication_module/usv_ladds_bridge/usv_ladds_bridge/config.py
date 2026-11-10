@@ -26,6 +26,8 @@ class BridgeConfig:
     obstacle_send_topic: str = "0141"
     receive_topic: str = "0211"
     stop_receive_topic: str = ""
+    # 0331 定点位控；为空时不订阅。停船主题（stop_receive_topic，0332）不看内容，收到就刹停。
+    position_hold_receive_topic: str = ""
     berth_receive_topic: str = ""
     ownship_receive_topic: str = "0411"
     obstacle_receive_topic: str = "0141"
@@ -57,6 +59,8 @@ class BridgeConfig:
     # 0254 完整航路查询与 0255 当前航段回执；为空时不订阅、不发送，航路联调 route.yaml 配为 "0254"/"0255"。
     full_route_receive_topic: str = ""
     segment_send_topic: str = ""
+    # 走通用发送通道（/ladds/topic_tx、/ladds/latest_tx）的发送主题，逗号分隔；Windows 中继要用 -ExtraSendTopics 登记同样的主题。
+    extra_send_topics: str = ""
     # 0141 接收侧障碍栅格；话题为空时只转发 /ladds/targets，不生成栅格。
     obstacle_grid_topic: str = ""
     obstacle_grid_frame: str = "otter/map"
@@ -104,6 +108,7 @@ class BridgeConfig:
             obstacle_send_topic=str(values.get("obstacle_send_topic", "0141")),
             receive_topic=str(values.get("receive_topic", "0211")),
             stop_receive_topic=str(values.get("stop_receive_topic", "")),
+            position_hold_receive_topic=str(values.get("position_hold_receive_topic", "")),
             berth_receive_topic=str(values.get("berth_receive_topic", "")),
             ownship_receive_topic=str(values.get("ownship_receive_topic", "0411")),
             obstacle_receive_topic=str(values.get("obstacle_receive_topic", "0141")),
@@ -142,6 +147,7 @@ class BridgeConfig:
             thrust_timeout_sec=float(values.get("thrust_timeout_sec", 0.5)),
             full_route_receive_topic=str(values.get("full_route_receive_topic", "")),
             segment_send_topic=str(values.get("segment_send_topic", "")),
+            extra_send_topics=str(values.get("extra_send_topics", "")),
             obstacle_grid_topic=str(values.get("obstacle_grid_topic", "")),
             obstacle_grid_frame=str(values.get("obstacle_grid_frame", "otter/map")),
             obstacle_grid_resolution=float(values.get("obstacle_grid_resolution", 1.0)),
@@ -264,6 +270,7 @@ class BridgeConfig:
             )
         self._validate_thrust()
         self._validate_full_route()
+        self._validate_protocol_topics()
         self._validate_obstacle_grid()
 
     # 0254 不能与其它接收主题重复；0255 不能与其它发送主题重复，也不能是接收主题，否则会收到自己发的回执。
@@ -297,6 +304,27 @@ class BridgeConfig:
             raise ValueError("segment_send_topic must be different from the other send topics")
         if self.segment_send_topic in receive_topics | {self.full_route_receive_topic}:
             raise ValueError("segment_send_topic must not be a receive topic")
+
+    # 0331 不能与其它接收主题重复；通用发送主题不能是接收主题，否则会收到自己发的报文。
+    def _validate_protocol_topics(self) -> None:
+        receive_topics = {
+            self.receive_topic,
+            self.stop_receive_topic,
+            self.berth_receive_topic,
+            self.ownship_receive_topic,
+            self.obstacle_receive_topic,
+            self.full_route_receive_topic,
+        }
+        if self.position_hold_receive_topic:
+            if not self.position_hold_receive_topic.strip():
+                raise ValueError("position_hold_receive_topic must be empty or a non-blank topic")
+            if self.position_hold_receive_topic in receive_topics:
+                raise ValueError(
+                    "position_hold_receive_topic must be different from the other receive topics"
+                )
+        for topic in split_topics(self.extra_send_topics):
+            if topic in receive_topics | {self.position_hold_receive_topic}:
+                raise ValueError(f"extra_send_topics must not contain receive topic {topic}")
 
     # 障碍栅格参数：分辨率、半径和系数必须为正的有限数，超时为 0 表示不清空。
     def _validate_obstacle_grid(self) -> None:
@@ -367,6 +395,12 @@ def _reject_numeric_ros_token(name: str, value: str) -> None:
             )
 
 
+# 逗号分隔的主题列表拆成元组，去掉空项和两端空白。
+def split_topics(text: str) -> Tuple[str, ...]:
+    """Split a comma separated LaDDS topic list."""
+    return tuple(topic.strip() for topic in text.split(",") if topic.strip())
+
+
 def decode_utf8(payload: bytes) -> Optional[str]:
     """Return decoded text only when the complete payload is valid UTF-8."""
     try:
@@ -429,8 +463,11 @@ def receive_channel(
     obstacle_topic: str = "",
     berth_topic: str = "",
     full_route_topic: str = "",
+    position_hold_topic: str = "",
 ) -> Optional[str]:
     """Route by transport metadata; preserve generic bridge when stop is disabled."""
+    if position_hold_topic and topic == position_hold_topic:
+        return "position_hold"
     if ownship_topic and topic == ownship_topic:
         return "ownship"
     if obstacle_topic and topic == obstacle_topic:

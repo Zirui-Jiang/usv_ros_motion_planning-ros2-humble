@@ -67,7 +67,7 @@ python3 scripts/validation/ros_acceptance.py --workspace "$(pwd)" --distributed 
 - **任务身份**：`task_id`（目标生命周期）、`revision/version`（规划版本）、`sequence`（快照内容），加上 planner/control/perception 三方进程 `session`（经心跳发现）。任一模块重启后旧任务不会恢复，必须重新下发目标；同一任务内参考替换不重置 PID。
 - **碰撞检查位置**（ADR 0002）：轨迹扫掠检查在决策侧；当前船体占用检查在航控的每个控制周期。航控也读取 costmap，但地图所有权属于感知。
 - **完成判定**用用户请求的精确目标坐标，而非栅格中心；LOS 停止半径会据此收缩。
-- `cancel_navigation` 要等航控确认已发布零推力才返回成功；零推力≠船已停止。`motion_mode` 除 `NAVIGATE` 外还有 `BRAKE`（0331 主动刹停）、`HOLD`（0211/taskType=80 终点值守）和 `TRANSLATE`（矢量平移靠离泊，见 `docs/wamv-berthing.md`；靠离泊期间决策经 `navigation/costmap_profile` 请求感知把代价地图在线切到细格，任务结束切回），见 `usv_ladds_bridge/README.stop-guard.md`。
+- `cancel_navigation` 要等航控确认已发布零推力才返回成功；零推力≠船已停止。`motion_mode` 除 `NAVIGATE` 外还有 `BRAKE`（0332 主动刹停）、`HOLD`（0211/taskType=80 终点值守）和 `TRANSLATE`（矢量平移靠离泊，见 `docs/wamv-berthing.md`；靠离泊期间决策经 `navigation/costmap_profile` 请求感知把代价地图在线切到细格，任务结束切回），见 `usv_ladds_bridge/README.stop-guard.md`。
 
 ### 算法选择与配置
 - 四份共享算法 YAML 只维护一份：`src/core/shared/usv_navigation/config/`（动力学、控制器、LOS、全局规划）；感知专属的 mapping/costmap YAML 在 `usv_perception/config/`。决策与航控加载同一份。

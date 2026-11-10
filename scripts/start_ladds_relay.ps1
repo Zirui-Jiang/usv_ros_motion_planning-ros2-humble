@@ -5,6 +5,7 @@
     [string]$Topic = '0211',
     [string]$ReceiveTopic = '',
     [string]$StopReceiveTopic = '',
+    [string]$PositionHoldReceiveTopic = '',
     [string]$BerthReceiveTopic = '',
     [string]$FullRouteReceiveTopic = '',
     [string]$SegmentSendTopic = '',
@@ -14,6 +15,7 @@
     [string]$StatusSendTopic = '0051',
     [string]$ProgressSendTopic = '0053',
     [string]$ThrustSendTopic = '0054',
+    [string]$ExtraSendTopics = '',
     [string]$OwnshipReceiveTopic = '0411',
     [string]$ObstacleReceiveTopic = '0141',
     [ValidateSet('best_effort', 'reliable')][string]$Qos = 'best_effort',
@@ -87,6 +89,8 @@ try {
             '--qos', $Qos, '--packet-log', $PacketLog)
         if ($BindIp) { $laddsArgs += @('--bind-ip', $BindIp) }
         if ($StopReceiveTopic) { $laddsArgs += @('--stop-receive-topic', $StopReceiveTopic) }
+        if ($PositionHoldReceiveTopic) { $laddsArgs += @('--position-hold-receive-topic', $PositionHoldReceiveTopic) }
+        if ($ExtraSendTopics) { $laddsArgs += @('--extra-send-topics', $ExtraSendTopics) }
         if ($BerthReceiveTopic) { $laddsArgs += @('--berth-receive-topic', $BerthReceiveTopic) }
         # 0254 完整航路 / 0255 当前航段回执：默认不登记，航路联调入口传入。
         if ($FullRouteReceiveTopic) { $laddsArgs += @('--full-route-receive-topic', $FullRouteReceiveTopic) }

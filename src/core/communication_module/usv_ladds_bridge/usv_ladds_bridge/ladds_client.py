@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import os
 import queue
 import threading
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 
 class LaDDSError(RuntimeError):
@@ -53,6 +53,8 @@ class LaDDSClient:
         full_route_receive_topic: str = "",
         segment_send_topic: str = "",
         packet_observer: Optional[Callable[[ReceivedPacket, bool], None]] = None,
+        position_hold_receive_topic: str = "",
+        extra_send_topics: Sequence[str] = (),
     ) -> None:
         _require_c_string("library_path", library_path, allow_empty=False)
         _require_integer("domain_id", domain_id, 0, 2**31 - 1)
@@ -73,6 +75,9 @@ class LaDDSClient:
         _require_c_string("obstacle_receive_topic", obstacle_receive_topic, allow_empty=True)
         _require_c_string("full_route_receive_topic", full_route_receive_topic, allow_empty=True)
         _require_c_string("segment_send_topic", segment_send_topic, allow_empty=True)
+        _require_c_string("position_hold_receive_topic", position_hold_receive_topic, allow_empty=True)
+        for topic in extra_send_topics:
+            _require_c_string("extra_send_topics", topic, allow_empty=False)
         if stop_receive_topic == receive_topic:
             raise ValueError('stop_receive_topic must be different from receive_topic')
         if berth_receive_topic == receive_topic:
@@ -137,12 +142,15 @@ class LaDDSClient:
             self._send_topics.append(thrust_send_topic)
         if segment_send_topic and segment_send_topic not in self._send_topics:
             self._send_topics.append(segment_send_topic)
+        for topic in extra_send_topics:
+            if topic not in self._send_topics:
+                self._send_topics.append(topic)
         self._receive_topic = receive_topic.encode("utf-8")
         self._receive_topics = [self._receive_topic]
         if stop_receive_topic:
             self._receive_topics.append(stop_receive_topic.encode("utf-8"))
         for extra in (berth_receive_topic, ownship_receive_topic, obstacle_receive_topic,
-                      full_route_receive_topic):
+                      full_route_receive_topic, position_hold_receive_topic):
             encoded = extra.encode("utf-8") if extra else b""
             if extra and encoded not in self._receive_topics:
                 self._receive_topics.append(encoded)

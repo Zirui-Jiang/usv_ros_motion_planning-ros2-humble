@@ -3,8 +3,9 @@
 
 Target latitude/longitude are converted with the same ``GeoReference`` that
 decodes 0411 into odometry, so obstacles and the vessel share one map frame.
-Each target becomes a filled disc, and every packet yields a complete grid
-that replaces the previous one. This module has no ROS dependency.
+Each target becomes a filled disc, keep-out polygons of the current task are
+filled in as well, and every packet yields a complete grid that replaces the
+previous one. This module has no ROS dependency.
 """
 from __future__ import annotations
 
@@ -14,9 +15,12 @@ import json
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
+
 from common.geodesy import GeoReference
 
 from .config import validate_obstacle_object
+from .keepout import bounds, fill_keepout
 
 
 # nav_msgs/OccupancyGrid 的占用与空闲取值；costmap 静态层把 100 当作致命障碍。
@@ -51,8 +55,8 @@ class ObstacleGrid:
 def parse_obstacle_message(text: str) -> Tuple[Dict[str, Any], bool]:
     """Return the 0141 business object and whether it arrived wrapped.
 
-    A wrapped message must carry object ``head`` and ``content`` like the other
-    received LaDDS topics; bare business objects remain accepted.
+    ``head`` is optional like on the other received LaDDS topics (the document's
+    JSON only shows ``content``); bare business objects remain accepted.
     """
     if not isinstance(text, str):
         raise ValueError("0141 payload must be JSON text")
@@ -64,7 +68,7 @@ def parse_obstacle_message(text: str) -> Tuple[Dict[str, Any], bool]:
         raise ValueError("obstacle JSON root must be an object")
     wrapped = "content" in root
     if wrapped:
-        if type(root.get("head")) is not dict or type(root["content"]) is not dict:
+        if ("head" in root and type(root["head"]) is not dict) or type(root["content"]) is not dict:
             raise ValueError("wrapped 0141 requires object head and content")
         root = root["content"]
     return validate_obstacle_object(root), wrapped
@@ -73,6 +77,17 @@ def parse_obstacle_message(text: str) -> Tuple[Dict[str, Any], bool]:
 def _finite_number(value: Any) -> bool:
     # bool is excluded because type(True) is bool, not int.
     return type(value) in (int, float) and math.isfinite(value)
+
+
+# 0141 里不算障碍的目标（算法协议 1103 版）：type 2 飞机，state 5、8 目标已消失。水下目标（水雷、蛙人等）和
+# type 1（J 船和水下 QT 共用这个值）宁可多算，仍按障碍。没带这两个字段的按障碍算。
+AIRBORNE_TYPE = 2
+GONE_STATES = (5, 8)
+
+
+def is_obstacle_target(target: Dict[str, Any]) -> bool:
+    """Whether a decoded 0141 target is something the vessel can run into."""
+    return target.get("type") != AIRBORNE_TYPE and target.get("state") not in GONE_STATES
 
 
 # 经纬度用解 0411 的同一个原点换成地图坐标；半径优先取 threatingRadius。
@@ -92,6 +107,8 @@ def target_discs(
     discs: List[ObstacleDisc] = []
     skipped = 0
     for target in content["targets"]:
+        if not is_obstacle_target(target):
+            continue
         latitude = target.get("latitude")
         longitude = target.get("longitude")
         if not (
@@ -122,16 +139,18 @@ def rasterize(
     resolution: float,
     max_size: float,
     anchor: Optional[Tuple[float, float]] = None,
+    keepouts: Sequence[Sequence[Tuple[float, float]]] = (),
+    keepout_margin: float = 0.0,
 ) -> ObstacleGrid:
-    """Draw discs into one grid that replaces the previously published grid.
+    """Draw discs and keep-out polygons into one grid that replaces the previous one.
 
-    The grid spans the discs' bounding box, clipped to a ``max_size`` square
+    The grid spans their bounding box, clipped to a ``max_size`` square
     centred on ``anchor`` (normally the latest 0411 position, otherwise the
-    first disc). Without discs, one free cell still gives the costmap a valid
-    map so that the previous obstacles are cleared.
+    first disc or polygon). Without either, one free cell still gives the
+    costmap a valid map so that the previous obstacles are cleared.
     """
     if anchor is None:
-        anchor = (discs[0].x, discs[0].y) if discs else (0.0, 0.0)
+        anchor = (discs[0].x, discs[0].y) if discs else (keepouts[0][0] if keepouts else (0.0, 0.0))
     half = max_size / 2.0
     low_x, high_x = anchor[0] - half, anchor[0] + half
     low_y, high_y = anchor[1] - half, anchor[1] + half
@@ -141,15 +160,21 @@ def rasterize(
         and disc.y + disc.radius > low_y and disc.y - disc.radius < high_y
     ]
     dropped = len(discs) - len(inside)
-    if not inside:
+    # 与窗口相交的禁航区；窗口外的等船开近了再画（船位每走过四分之一窗口，接收节点就重画一次）。
+    boxes = [bounds(polygon, keepout_margin) for polygon in keepouts]
+    areas = [(polygon, box) for polygon, box in zip(keepouts, boxes)
+             if box[2] > low_x and box[0] < high_x and box[3] > low_y and box[1] < high_y]
+    if not inside and not areas:
         origin_x = math.floor(anchor[0] / resolution) * resolution
         origin_y = math.floor(anchor[1] / resolution) * resolution
         return ObstacleGrid(origin_x, origin_y, resolution, 1, 1, array("b", [FREE]), dropped)
 
-    min_x = max(low_x, min(disc.x - disc.radius for disc in inside))
-    max_x = min(high_x, max(disc.x + disc.radius for disc in inside))
-    min_y = max(low_y, min(disc.y - disc.radius for disc in inside))
-    max_y = min(high_y, max(disc.y + disc.radius for disc in inside))
+    lows_x = [disc.x - disc.radius for disc in inside] + [box[0] for _, box in areas]
+    highs_x = [disc.x + disc.radius for disc in inside] + [box[2] for _, box in areas]
+    lows_y = [disc.y - disc.radius for disc in inside] + [box[1] for _, box in areas]
+    highs_y = [disc.y + disc.radius for disc in inside] + [box[3] for _, box in areas]
+    min_x, max_x = max(low_x, min(lows_x)), min(high_x, max(highs_x))
+    min_y, max_y = max(low_y, min(lows_y)), min(high_y, max(highs_y))
     # Snap to whole cells so successive packets share cell boundaries.
     origin_x = math.floor(min_x / resolution) * resolution
     origin_y = math.floor(min_y / resolution) * resolution
@@ -158,6 +183,10 @@ def rasterize(
     data = array("b", bytes(width * height))
     for disc in inside:
         _fill_disc(data, width, height, origin_x, origin_y, resolution, disc)
+    if areas:
+        cells = np.frombuffer(data, dtype=np.int8).reshape(height, width)
+        for polygon, _ in areas:
+            fill_keepout(cells, origin_x, origin_y, resolution, polygon, keepout_margin, OCCUPIED)
     return ObstacleGrid(origin_x, origin_y, resolution, width, height, data, dropped)
 
 

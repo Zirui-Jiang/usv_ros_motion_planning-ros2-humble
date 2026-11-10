@@ -489,6 +489,19 @@ def test_relay_packet_log_arguments_default_to_console_and_quiet_high_rate_topic
     assert parsed.packet_log == "" and parsed.quiet_topics == "0411,0141"
 
 
+# 主题列表和 0331 都是可选参数；不配时和原来一样。
+def test_relay_protocol_topic_arguments():
+    from usv_ladds_bridge.config import split_topics
+    from usv_ladds_bridge.relay import _parser
+
+    parsed = _parser().parse_args(["--library", "LaDDS.dll"])
+    assert parsed.extra_send_topics == "" and parsed.position_hold_receive_topic == ""
+    parsed = _parser().parse_args(["--library", "LaDDS.dll", "--position-hold-receive-topic", "0331",
+                                   "--extra-send-topics", "0001, 0234,"])
+    assert parsed.position_hold_receive_topic == "0331"
+    assert split_topics(parsed.extra_send_topics) == ("0001", "0234")
+
+
 def test_relay_thrust_topic_argument_is_optional():
     from usv_ladds_bridge.relay import _parser
 

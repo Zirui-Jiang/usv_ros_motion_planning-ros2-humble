@@ -1,9 +1,39 @@
 # LaDDS 与 ROS 2 双向通信桥
 
-0331 主动刹停及 0211/taskType=80 终点定点值守的新协议语义、启动参数和示例见
+## 算法协议 1109 版
+
+按《算法协议整理 1109》新增或放宽的部分。除下面列的以外，字段含义以协议原文为准。
+
+- **0332 紧急停船**：不看内容，收到就主动刹停，空包也算。
+- **0331 定点位控**：开到 `longitude`、`latitude` 并在那里保持（决策的值守模式，和 0x50 同一套），艏向转到 `heading`（真北顺时针度，没带或 361 时不限制）。报文不带航速，开过去的航速是 `usv_ladds_route` 的 `position_hold_speed`（4 节）。到点不发 0052（协议没给它定义），0234 一直发到被新任务或 0332 结束。没有有效经纬度的 0331 拒收，不打断当前任务，**也不再当刹车用**，旧工具要改发 0332。
+- **0211 受理范围**：`taskType` 0（修改航路，新航路替换当前航路）、0x10（航渡）、0x12（巡逻，暂按一次性航渡，告警）、0x50（走完航路后定点值守）。路径点类型 0、1、6（直线段）照常走，9（值守中心）只在 0x50 里有效，圆弧点（2～5、7、8）整包拒收。`areas` 的禁航区见下一条。`travelId`、`head` 可以没有，没带 `travelId` 时回报填 0。值守艏向 361 表示不限制。
+- **禁航区**：0211 里 `funcId` 0、0212 里 `funcId` 4 的区域按禁航区执行（其他区域仍只告警）。多边形按与 0411 相同的原点换成地图坐标，向外扩 `keepout_margin` 米（`usv_ladds_route` 的参数，默认 5 米）画进 0141 的障碍栅格，代价地图、全局规划和避碰的候选机动都会绕开。航线提交前先等 2 秒，让禁航区进了代价地图再规划；任务结束时撤销。航点（或泊位）离禁航区不到外扩距离、或者船已经在禁航区里的任务拒收（0211 回 0001=0）；船在外扩的范围里只告警。绕禁航区偏离原航线时 0234 不报航迹误差。障碍栅格是以船为中心 1500 米的窗口，远处的禁航区等船开近了才画进去，船每走四分之一窗口重画一次。
+- **任务回报**走 `usv_ladds_tx` 的通用发送通道 `/ladds/topic_tx`（JSON `{"topic", "content"}`，补 `head` 后发到该主题；主题要写进 `extra_send_topics`，Windows 中继也要用 `-ExtraSendTopics` 登记，`start_ladds_route_relay.ps1` 已写好，旧中继没登记时 `usv_ladds_tx` 启动就报错）：
+
+| 报文 | 什么时候发 | 内容的取法 |
+|---|---|---|
+| 0001 | 每条 0211 一次：决策受理回 1；报文无效、决策拒绝、被新航线或停船顶替回 0；决策忙（与其他目标抢占）时等重试的结果 | |
+| 0236 | 决策受理时一次，发路径跟踪和阵位保持（0331，期望艏向不限制时填 361）两种形式 | 路径点原样；`cmdNum` 本节点自增；`platform` 取 0211 报文头的 `recvPlatform`，没有时 1000；`precision` 取航点到达半径 |
+| 0234 | 受理时、每秒、结束时（到达、取消、停船）；值守和定点位控到点后继续发 | `tasktype` 2 路径跟踪、6 阵位保持（0331）、7 定点值守（0x50）、8 离靠泊（0212）；`taskPointIndex` 正在前往的航点（从 0 起）；`isAvoidingObstacle` 取决策的避碰摘要；`trackErrorAlarm` 船离当前航段超过 `track_error_alarm_distance`（50 米，`usv_ladds_route` 的参数），避碰机动中不报 |
+| 0237 | 路径跟踪时每秒 | 航程、航时按各段直线和各段航速估算；局部路径取决策的 `local_trajectory`，最多 20 个点 |
+| 0053 | 执行中每秒，航点前进时也立即发一次；最后一包先于 0052 | |
+
+**0141 目标过滤**：飞机（`type` 2）和已消失（`state` 5、8）不算障碍；水下目标（水雷、蛙人等）和 `type` 1（J 船和水下 QT 共用）宁可多算，仍按障碍。`Location` 没用。
+
+- **CCS 平台的四条报文**（`COLTYP`、`OSBHV`、`OSCA`、`OSJET`）：节点 `usv_ladds_ccs` 随 `route.launch.py` 起，主题名就是报文名，content 为
+  `{"key": "<文档 $ 行去掉 $名称,>"}`，经 `/ladds/topic_tx`（`OSJET` 走只留最新一条的 `/ladds/latest_tx`）发出，平台不回执。`OSJET` 每秒一条，由航控发给推进器的
+  `thrusters/vector_cmd` 换算：主机转速 = |转速| ÷ 转速上限 × 100（上限取决策参数快照里的 `thrust_allocator.left/right_rpm_max`，或 `usv_ladds_ccs` 的 `rpm_max`），
+  倒车时动力栏（翻斗）发 -100，方位角 = 桨角（左正右负，限 ±45°）；航控命令断流时发零油门。`COLTYP`、`OSBHV`、`OSCA` 按决策状态里的避碰摘要发，**这个分支的决策没有避碰，
+  所以这三条现在不会发出去**，合入避碰后自动生效。
+
+目标跟踪（0221、0238）这一版不做。禁航区的 `funcId` 在 0211 是 0、在 0212/0221 是 4，两边定义本来就不同（协议方已确认）。还没确认的：0141 `type` 1 同时表示 J 船和水下 QT；“平台标识”表缺失；0331 的 `heading` 文档一处写“相对船艏向方位”，这里按真北顺时针处理。
+
+## 其他
+
+0332 主动刹停及 0211/taskType=80 终点定点值守的新协议语义、启动参数和示例见
 [停船与终点值守](README.stop-guard.md)。普通 taskType=16 仍按原航路完成流程回 0052；
 taskType=80 到终点进入值守时也回一次 0052，回传 `taskType: 80`、`taskFinish: 2`，表示航路终点到达，不表示微控退出。
-值守保持活动，周期状态不重复反馈；0331 主动刹停仍不回 0052。
+值守保持活动，周期状态不重复反馈；0332 主动刹停仍不回 0052。
 `0212` 靠离泊有两种执行方式。报文给了 `berthCenterLat`、`berthCenterLon`（靠泊还必须给 `berthHeading`）时按 **矢量平移靠离泊** 执行
 （调用决策的 `navigation/berth` 服务，需要 WAM-V 这类能出横向力的船，见 [`docs/wamv-berthing.md`](../../../../docs/wamv-berthing.md)）；
 离泊先保持船的当前艏向平移到离泊点，再原地转到 `berthHeading`（可不给，不给就不转）；
@@ -37,7 +67,7 @@ taskType=80 到终点进入值守时也回一次 0052，回传 `taskType: 80`、
 | 船的位置 | 预期 0255 `content` |
 | --- | --- |
 | 出生点不动 | `{"taskIndex": 1, "taskNo": 1, "travelId": 3}`（起点已在到达半径内，下一个点是正北 80 米处） |
-| 发航段 1 的 0211 后，在前 80 米中途用 0331 刹停 | `{"taskIndex": 1, "taskNo": 1, "travelId": 3}` |
+| 发航段 1 的 0211 后，在前 80 米中途用 0332 刹停 | `{"taskIndex": 1, "taskNo": 1, "travelId": 3}` |
 | 转过 (488,-320) 往东开时刹停 | `{"taskIndex": 2, "taskNo": 1, "travelId": 3}` |
 | 航段 1 跑完、停在 (568,-320) 的 3 米内 | `{"taskIndex": 0, "taskNo": 2, "travelId": 3}`（差几米没到时仍报 `taskNo` 1、`taskIndex` 2） |
 
@@ -91,7 +121,7 @@ ROS 图里节点：`/usv_ladds_rx` 接收，`/usv_ladds_tx` 发布，
 
 当前实测链路：**Windows LaDDS 1.0.3 → 本机 TCP → WSL Ubuntu 22.04 / ROS 2 Humble**，双向可用。
 
-用户联调配置：DDS 数据域 **1**、主题字符串 **`0211`**、**`0212`**、**`0254`**、**`0331`**、**`0051`**、**`0052`**、**`0053`**、**`0054`**、**`0255`**、**`0411`** 和 **`0141`**（均保留前导零）、QoS **尽力传输 / best_effort**、IP 留空使用活动接口。报文为可按 UTF-8 解码的 JSON，现场样本含 `head` 与 `content`。桥接原样接收 0211/0212/0254/0331；发出的 `0051`、`0052`、`0053`、`0054`、`0255`、`0411`、`0141` 在 LaDDS 上带 `head`（`sendPlatform` 1000、`recvPlatform` 1001、`packageType` 0、递增 `packageSeq`、发出时刻 `time`）和 `content`。`0411` 由发布节点把 `nav_msgs/Odometry` 编成 JSON，由接收节点再解回 odom；`0141` 收到后剥外壳解到 `/ladds/targets`，并画成障碍栅格供 costmap 使用。
+用户联调配置：DDS 数据域 **1**、主题字符串 **`0211`**、**`0212`**、**`0254`**、**`0331`**、**`0332`**、**`0051`**、**`0052`**、**`0053`**、**`0054`**、**`0255`**、**`0411`** 和 **`0141`**（均保留前导零）、QoS **尽力传输 / best_effort**、IP 留空使用活动接口。报文为可按 UTF-8 解码的 JSON，现场样本含 `head` 与 `content`。桥接原样接收 0211/0212/0254/0331；发出的 `0051`、`0052`、`0053`、`0054`、`0255`、`0411`、`0141` 在 LaDDS 上带 `head`（`sendPlatform` 1000、`recvPlatform` 1001、`packageType` 0、递增 `packageSeq`、发出时刻 `time`）和 `content`。`0411` 由发布节点把 `nav_msgs/Odometry` 编成 JSON，由接收节点再解回 odom；`0141` 收到后剥外壳解到 `/ladds/targets`，并画成障碍栅格供 costmap 使用。
 
 感知、决策、航控的心跳从 `0051` 出去。`content.code` 分别为 `perception`、`decision`、`control`；`content.state` 为 0（未启动或未正常工作）或 1（已启动且正常工作）。发布节点订阅 `/otter/navigation/heartbeat`，约每秒每个模块一条，状态变化时立即再发。任务完成仍走 `0052`，报文是 `travelId` / `taskFinish`。
 
@@ -188,7 +218,8 @@ ros2 topic echo /ladds/rx
 | `/otter/navigation/heartbeat` | `usv_navigation_interfaces/msg/ModuleHeartbeat` | 感知、决策、航控的心跳；发布节点按模块编成 `0051` 并补 `head` 后发出，约每秒每模块一条，状态变化时立即补发 |
 | `/ladds/rx` | `std_msgs/msg/String` | LaDDS `0211` 收到的有效 UTF-8 文本 |
 | `/ladds/berth_rx` | `std_msgs/msg/String` | LaDDS `0212` 收到的有效 UTF-8 文本 |
-| `/ladds/stop_rx` | `std_msgs/msg/String` | LaDDS `0331` 收到的有效 UTF-8 文本 |
+| `/ladds/stop_rx` | `std_msgs/msg/String` | LaDDS `0332`：不看内容，固定发 `{}` |
+| `/ladds/position_hold_rx` | `std_msgs/msg/String` | LaDDS `0331` 收到的有效 UTF-8 文本 |
 | `/ladds/full_route_rx` | `std_msgs/msg/String` | LaDDS `0254` 收到的有效 UTF-8 文本，航路适配器据此回 0255 |
 | `/ladds/segment_tx` | `std_msgs/msg/String` | 航路适配器给出的 0255 裸 JSON，发布节点补 `head` 后发到 `segment_send_topic`（航路配置 `0255`） |
 | `/ladds/task_status` | `std_msgs/msg/String` | 航路适配器的执行状态 JSON（状态、原因、航点进度、警告等），只在 ROS 内观察，不发到 LaDDS |

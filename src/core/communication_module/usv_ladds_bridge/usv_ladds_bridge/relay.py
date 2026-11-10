@@ -11,6 +11,7 @@ import threading
 from typing import Iterable, Optional
 
 from .ladds_client import LaDDSClient
+from .config import split_topics
 from .wire import FrameReader, WireProtocolError, encode_frame, max_frame_bytes
 
 
@@ -285,7 +286,17 @@ def _parser() -> argparse.ArgumentParser:
         help="optional thruster command publication, e.g. 0054",
     )
     parser.add_argument("--receive-topic", default="0211")
-    parser.add_argument('--stop-receive-topic', default='', help='optional extra stop subscription, e.g. 0331')
+    parser.add_argument('--stop-receive-topic', default='', help='optional stop subscription, e.g. 0332')
+    parser.add_argument(
+        "--position-hold-receive-topic",
+        default="",
+        help="optional position hold subscription, e.g. 0331",
+    )
+    parser.add_argument(
+        "--extra-send-topics",
+        default="",
+        help="comma-separated extra publications, e.g. 0001,0234,0236,0237",
+    )
     parser.add_argument(
         '--berth-receive-topic',
         default='',
@@ -352,6 +363,8 @@ def main() -> None:
         obstacle_receive_topic=args.obstacle_receive_topic,
         full_route_receive_topic=args.full_route_receive_topic,
         segment_send_topic=args.segment_send_topic,
+        position_hold_receive_topic=args.position_hold_receive_topic,
+        extra_send_topics=split_topics(args.extra_send_topics),
         src=args.src,
         dst=args.dst,
         max_payload_bytes=args.max_payload_bytes,

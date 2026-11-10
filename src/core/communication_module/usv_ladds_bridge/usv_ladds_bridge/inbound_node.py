@@ -1,9 +1,10 @@
-"""LaDDS 接收节点 usv_ladds_rx：订 0211/0331/0212 任务和 0254 完整航路，0411 解成内部 odom，0141 画成障碍栅格。"""
+"""LaDDS 接收节点 usv_ladds_rx：订 0211/0331/0332/0212 任务和 0254 完整航路，0411 解成内部 odom，0141 画成障碍栅格。"""
 
 from __future__ import annotations
 
 from dataclasses import asdict
 import json
+import math
 import time
 from typing import Any, Callable, Dict, Optional, Sequence
 
@@ -20,6 +21,7 @@ from .config import (
     drain_received,
     packet_info_json,
     receive_channel,
+    split_topics,
 )
 from .ladds_client import LaDDSClient
 from .obstacle_grid import ObstacleDisc, parse_obstacle_message, rasterize, target_discs
@@ -54,6 +56,11 @@ class LaDDSInboundNode(Node):
         self._ownship_xy: Optional[tuple[float, float]] = None
         self._last_obstacle_at: Optional[float] = None
         self._grid_publisher = None
+        # 当前任务的禁航区（地图坐标多边形，由航路适配节点发来）、最近一包 0141 的圆、上一张栅格的窗口中心。
+        self._keepouts: tuple = ()
+        self._keepout_margin = 0.0
+        self._last_discs: tuple = ()
+        self._grid_anchor: Optional[tuple[float, float]] = None
 
         try:
             self.bridge_config = self._read_config()
@@ -97,6 +104,9 @@ class LaDDSInboundNode(Node):
         self._stop_rx_publisher = self.create_publisher(
             String, "/ladds/stop_rx", config.queue_depth
         )
+        self._position_hold_rx_publisher = self.create_publisher(
+            String, "/ladds/position_hold_rx", config.queue_depth
+        )
         self._berth_rx_publisher = self.create_publisher(
             String, "/ladds/berth_rx", config.queue_depth
         )
@@ -132,6 +142,8 @@ class LaDDSInboundNode(Node):
             )
             # Give the static layer a valid empty map before the first 0141.
             self._publish_obstacle_grid(())
+            # 禁航区：锁存，航路适配节点先起来也能收到。
+            self.create_subscription(String, "/ladds/keepout", self._on_keepouts, grid_qos)
             if config.obstacle_timeout_sec > 0.0:
                 self.create_timer(
                     min(0.5, config.obstacle_timeout_sec / 2.0),
@@ -175,7 +187,7 @@ class LaDDSInboundNode(Node):
             self.get_logger().info(
                 "LaDDS bridge started "
                 f"(rx; TCP relay {config.relay_host}:{config.relay_port}, "
-                f"version {version}); subscribe 0211/0331/0212/0411/0141, "
+                f"version {version}); subscribe 0211/0331/0332/0212/0411/0141, "
                 f"full route {config.full_route_receive_topic or '-'}"
             )
         else:
@@ -209,6 +221,7 @@ class LaDDSInboundNode(Node):
                 )
             return
         self._ownship_xy = (state.x, state.y)
+        self._refresh_keepout_window()
         message = Odometry()
         cached = self.header_cache.load() if use_cached_header else None
         if cached is not None:
@@ -270,11 +283,15 @@ class LaDDSInboundNode(Node):
     # 生成一张完整的障碍栅格并替换上一张；返回因超出窗口没有画出的目标数。
     def _publish_obstacle_grid(self, discs: Sequence[ObstacleDisc]) -> int:
         config = self.bridge_config
+        self._last_discs = tuple(discs)
+        self._grid_anchor = self._ownship_xy
         grid = rasterize(
             discs,
             resolution=config.obstacle_grid_resolution,
             max_size=config.obstacle_grid_max_size,
             anchor=self._ownship_xy,
+            keepouts=self._keepouts,
+            keepout_margin=self._keepout_margin,
         )
         message = OccupancyGrid()
         stamp = self.get_clock().now().to_msg()
@@ -292,6 +309,32 @@ class LaDDSInboundNode(Node):
         return grid.dropped
 
     # 超时仍没有新的 0141 时发一张空栅格；只清一次，等下一包到来再重新计时。
+    # 航路适配节点发来的禁航区 {"polygons": [[[x, y], ...], ...], "margin": 外扩米数}；空列表为撤销。马上重画一张栅格。
+    def _on_keepouts(self, message: String) -> None:
+        try:
+            body = json.loads(message.data)
+            keepouts = tuple(tuple((float(x), float(y)) for x, y in polygon) for polygon in body["polygons"])
+            margin = float(body.get("margin", 0.0))
+            if not math.isfinite(margin) or margin < 0.0:
+                raise ValueError("margin must be a non-negative number")
+        except (ValueError, TypeError, KeyError) as exc:
+            self.get_logger().warning(f"禁航区报文无效，没画进障碍栅格：{exc}")
+            return
+        if keepouts != self._keepouts:
+            self.get_logger().info(f"障碍栅格里的禁航区更新为 {len(keepouts)} 个")
+        self._keepouts, self._keepout_margin = keepouts, margin
+        if self._grid_publisher is not None:
+            self._publish_obstacle_grid(self._last_discs)
+
+    # 有禁航区时，船位离上一张栅格的中心超过四分之一窗口就重画，免得 0141 不来时禁航区停在旧窗口里。
+    def _refresh_keepout_window(self) -> None:
+        if not self._keepouts or self._grid_publisher is None or self._ownship_xy is None:
+            return
+        anchor = self._grid_anchor
+        quarter = self.bridge_config.obstacle_grid_max_size / 4.0
+        if anchor is None or math.hypot(self._ownship_xy[0] - anchor[0], self._ownship_xy[1] - anchor[1]) > quarter:
+            self._publish_obstacle_grid(self._last_discs)
+
     def _expire_obstacles(self) -> None:
         last = self._last_obstacle_at
         timeout = self.bridge_config.obstacle_timeout_sec
@@ -328,6 +371,12 @@ class LaDDSInboundNode(Node):
             info_message.data = packet_info_json(packet)
             self._info_rx_publisher.publish(info_message)
 
+            # 0332 紧急停船不看内容：哪怕空包或解不开，收到就刹停。
+            if config.stop_receive_topic and packet.topic == config.stop_receive_topic:
+                self.get_logger().warning(f"收到 {packet.topic} 紧急停船，交给航路适配节点刹停")
+                self._stop_rx_publisher.publish(String(data="{}"))
+                continue
+
             decoded = decode_utf8(packet.payload)
             if decoded is None:
                 self._utf8_decode_failures += 1
@@ -348,9 +397,11 @@ class LaDDSInboundNode(Node):
                 config.obstacle_receive_topic,
                 config.berth_receive_topic,
                 config.full_route_receive_topic,
+                position_hold_topic=config.position_hold_receive_topic,
             )
-            if channel == "stop":
-                self._stop_rx_publisher.publish(text_message)
+            if channel == "position_hold":
+                self.get_logger().info(f"收到 {packet.topic} 定点位控，交给航路适配节点")
+                self._position_hold_rx_publisher.publish(text_message)
             elif channel == "berth":
                 self._berth_rx_publisher.publish(text_message)
             elif channel == "full_route":
@@ -426,11 +477,13 @@ def _create_client(
         thrust_send_topic=config.thrust_send_topic,
         receive_topic=config.receive_topic,
         stop_receive_topic=config.stop_receive_topic,
+        position_hold_receive_topic=config.position_hold_receive_topic,
         berth_receive_topic=config.berth_receive_topic,
         ownship_receive_topic=config.ownship_receive_topic,
         obstacle_receive_topic=config.obstacle_receive_topic,
         full_route_receive_topic=config.full_route_receive_topic,
         segment_send_topic=config.segment_send_topic,
+        extra_send_topics=split_topics(config.extra_send_topics),
         src=config.src,
         dst=config.dst,
         max_payload_bytes=config.max_payload_bytes,

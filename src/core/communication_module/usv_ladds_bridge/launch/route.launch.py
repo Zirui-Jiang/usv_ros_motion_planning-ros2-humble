@@ -27,6 +27,10 @@ def generate_launch_description():
                               ('params_file', 'backend', 'relay_host', 'relay_port',
                                'obstacle_input_topic', 'obstacle_send_topic',
                                'use_sim_time')}.items()),
+        # CCS 平台的四条报文（OSJET 由航控桨角、转速换算；COLTYP、OSBHV、OSCA 要决策有避碰才有）。
+        Node(package='usv_ladds_bridge', executable='usv_ladds_ccs_node', output='screen',
+             parameters=[parameters, {'use_sim_time': ParameterValue(
+                 LaunchConfiguration('use_sim_time'), value_type=bool)}]),
         Node(package='usv_ladds_bridge', executable='usv_ladds_route_node',
              output='screen',
              parameters=[parameters, {'use_sim_time': ParameterValue(

@@ -18,6 +18,12 @@ class LegRecord:
     arrival_confirmed: bool = False
     # Last 0053 taskIndex sent for this execution; -1 means none sent yet.
     progress_index: int = -1
+    # 0001 已发（受理或拒绝只回一次）；决策受理过（才有 0234、0237）；结束的那包 0234 已发。
+    receipt_sent: bool = False
+    started: bool = False
+    finish_reported: bool = False
+    # 受理时的船位 (x, y)：第一段的起点。
+    start_position: object = None
 
 
 class LegBook:

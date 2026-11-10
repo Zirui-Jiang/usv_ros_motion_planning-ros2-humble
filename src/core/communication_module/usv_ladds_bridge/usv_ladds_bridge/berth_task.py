@@ -9,7 +9,8 @@ from typing import Any
 
 from common.geodesy import GeoReference, heading_to_yaw
 
-from .route_task import BerthTarget, RouteTask, RouteWaypoint, _required_point
+from .keepout import parse_keepouts
+from .route_task import BerthTarget, RouteTask, RouteWaypoint, _load_task, _required_point
 from .single_leg import (
     KNOT_TO_METRES_PER_SECOND,
     _required,
@@ -28,8 +29,6 @@ _IGNORED_BERTH_FIELDS = (
     'pierId',
     'berthMode',
     'mode',
-    'areas',
-    'areasCount',
     'guardingHeading',
     'guardingRadius',
 )
@@ -48,30 +47,14 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
     """Parse a 0212 task: vector berthing when the berth pose is given, else one waypoint."""
     if not isinstance(text, str):
         raise ValueError("berth task must be JSON text")
-    try:
-        root = json.loads(text)
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
-        raise ValueError(f"invalid berth JSON: {exc}") from exc
-    if type(root) is not dict:
-        raise ValueError("berth JSON root must be an object")
-
-    wrapped = "content" in root
-    if wrapped:
-        if "head" not in root or type(root["head"]) is not dict:
-            raise ValueError("wrapped task must contain object head and content")
-        content = root["content"]
-        head = root["head"]
-    else:
-        content = root
-        head = None
-    if type(content) is not dict:
-        raise ValueError("task content must be an object")
+    content, head, wrapped = _load_task(text, "berth")
 
     sender = head.get("sendPlatform") if head is not None else None
     if sender is not None:
         _require_exact_integer("head.sendPlatform", sender)
 
-    travel_id = _required(content, "travelId")
+    # 1109 文档的 0212 没有 travelId；没带时回报填 0。
+    travel_id = content.get("travelId", 0)
     _require_exact_integer("travelId", travel_id)
     task_type = _required(content, "taskType")
     _require_exact_integer("taskType", task_type)
@@ -115,6 +98,8 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
 
     berth, berth_summary = _vector_berth(content, origin, task_type, lat_name == "outBerthLat")
     warnings = list(_unused_berth_field_warnings(content, berth is not None))
+    keepouts, area_warnings = parse_keepouts(content, "0212", origin)
+    warnings.extend(area_warnings)
 
     summary = {
         "point": {
@@ -149,6 +134,7 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
         task_finish=4 if task_type in (2, 4) else 3,
         warnings=tuple(warnings),
         berth=berth,
+        keepouts=keepouts,
     )
 
 
