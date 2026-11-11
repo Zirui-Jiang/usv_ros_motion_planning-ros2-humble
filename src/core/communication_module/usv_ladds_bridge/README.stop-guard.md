@@ -26,6 +26,26 @@
 其中 `travelId` 回传本次航线编号。同一次执行只反馈一次，后续周期性的 `GUARDING` 状态不重复发送；
 只有再次收到合法 0211 开始新执行并再次到点，才产生该新执行的到达反馈。
 
+### 绕圆值守与随漂值守（`guardingType` 1、2）
+
+上面说的定点微控是 `guardingType` 不填时的行为。填 1 或 2 时值守由决策节点负责（航路请求 `NavigateRoute` 的
+`guard_mode`），航控不做终点微控：
+
+| 值守类型 | 进入值守 | 值守中 |
+| --- | --- | --- |
+| 1 绕圆 | 最后一段开进 `guardingRadius` 以内时不停船，直接切到圆上 | 以 `points[-1]` 为圆心、`guardingRadius` 为半径绕圈，默认顺时针。决策一次给两圈航点（每圈按约 10 米弧长取 12～72 个点，到达半径 3 米），剩不到一圈就接上一圈，永远不进终段，所以不会到点停船 |
+| 2 随漂 | 开到 `points[-1]` 停稳 | 零推力随漂（发非活动参考，和靠泊等细地图时一样）；船离中心超过 `guardingRadius` 就开回中心、停稳，再随漂 |
+
+- 半径：`guardingRadius`（米）；不填用决策参数 `navigation.guard_radius`（20 米）；小于 `usv_ladds_route` 的
+  `guard_min_radius`（10 米）时按 10 米执行并告警。随漂的半径要比终点判定误差大得多，否则一停下就又在半径外。
+- 航速：绕圆和回位都用 `position_hold_speed`（4 节），不用航点的 `speed`。
+- `guardingHeading` 不看（填了非 361 的值会告警）。
+- 进入值守时回一次 0052（`taskFinish: 2`），之后 `navigation_status` 一直报 `GUARDING`，`reason` 以阶段开头
+  （`ORBITING`、`DRIFTING`、`RETURNING`），`guard` 段给出方式、阶段、中心、半径；0234 照常每秒发。
+- 结束方式与定点值守相同：新任务（先取消）、0332 刹停、`cancel_navigation`。随漂阶段的取消同样等航控确认零推力。
+- 决策参数（`navigation.` 前缀）：`guard_radius`、`guard_orbit_spacing`（10 米）、`guard_orbit_waypoint_radius`（3 米）、
+  `guard_orbit_clockwise`（`true`）。
+
 ### 控制初值与能力边界
 
 - 0332 使用带符号速度阻尼主动反推，归一化左右桨限幅均为 `0.4`；反向航行时用正推制动，不积累速度积分、不返回停止前位置。

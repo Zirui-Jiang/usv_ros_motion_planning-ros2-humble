@@ -52,6 +52,12 @@ DEFAULTS = {
     "navigation.translation_max_resolution": 0.25,
     # PREPARE 阶段等细代价地图和船舶状态的最长时间，秒；超时任务以 BERTH_FAILED 结束。
     "navigation.berth_map_timeout": 15.0,
+    # 绕圆值守、随漂值守（NavigateRoute 的 guard_mode 1、2）：请求不给半径时用的绕圆半径或随漂允许半径，米；
+    # 绕圆航点的弧长间距，米；绕圆航点的到达半径，米（比普通航点宽，船贴着圆走时不必逐点压进 1.5 米）；绕圆方向。
+    "navigation.guard_radius": 20.0,
+    "navigation.guard_orbit_spacing": 10.0,
+    "navigation.guard_orbit_waypoint_radius": 3.0,
+    "navigation.guard_orbit_clockwise": True,
     C + "control_frequency": 10.0, C + "controller_name": "pid",
     C + "pid_controller.goal_distance_tolerance": 1.5,
     C + "pid_controller.goal_speed_tolerance": 0.25,

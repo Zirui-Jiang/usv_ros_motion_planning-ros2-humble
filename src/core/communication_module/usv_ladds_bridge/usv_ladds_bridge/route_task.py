@@ -31,8 +31,10 @@ UNTYPED_POINT_WARNING = "航点 type 为 null，按点线（1）处理"
 GUARD_CENTER_POINT = 9
 # 值守艏向 361 表示不限制。
 GUARD_HEADING_FREE = 361
-# 值守类型（1110 版新增，只对 80 有意义）：1 绕圆值守、2 随漂值守。
-GUARD_TYPE_NAMES = {1: "绕圆值守", 2: "随漂值守"}
+# 值守类型（1110 版新增，只对 80 有意义）：1 绕圆值守（以值守中心为圆心、guardingRadius 为半径绕圈）、
+# 2 随漂值守（到点后零推力随漂，漂出 guardingRadius 就开回值守中心）。没带或不认识时按定点值守保持位置。
+GUARD_CIRCLE, GUARD_DRIFT = 1, 2
+GUARD_TYPE_NAMES = {GUARD_CIRCLE: "绕圆值守", GUARD_DRIFT: "随漂值守"}
 PATROL_WARNING = "巡逻任务（0x12）暂按一次性航渡执行：走完最后一个点就结束，不循环"
 NO_AVOIDANCE_WARNING = "航渡-避碰关闭（17）按航渡执行：本分支没有动态避碰；0141 目标仍画进代价地图、照样绕开"
 TIMED_TRANSIT_WARNING = "航渡-轨迹跟踪（20，时间航渡）暂按普通航渡执行：不按时间跟踪轨迹"
@@ -84,8 +86,10 @@ class RouteTask:
     # 报文 areas 里的禁航区（地图坐标多边形）；执行时画进障碍栅格。
     keepouts: tuple = ()
     guard_heading: Optional[float] = None
-    # 0211 的值守类型 guardingType（1 绕圆、2 随漂）；没带时为 None。目前只记录，到点后都按定点值守保持。
+    # 0211 的值守类型 guardingType（1 绕圆、2 随漂）；没带时为 None，按定点值守保持。
     guard_type: Optional[int] = None
+    # 绕圆半径或随漂允许半径（米，取自 guardingRadius）；没带时为 None，由航路适配器换成默认值。
+    guard_radius: Optional[float] = None
     warnings: Tuple[str, ...] = ()
     protocol: str = "0211"
     task_finish: int = 1
@@ -237,7 +241,7 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         raise ValueError("count must match the number of points")
 
     guard_heading = None
-    guard_type = None
+    guard_type = guard_radius = None
     warnings = []
     keepouts, area_warnings = parse_keepouts(content, "0211", origin)
     warnings.extend(area_warnings)
@@ -252,8 +256,9 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         guard_type = content.get('guardingType')
         if guard_type is not None:
             _require_exact_integer('guardingType', guard_type)
-            name = GUARD_TYPE_NAMES.get(guard_type, "未知值守类型")
-            warnings.append(f'guardingType {guard_type}（{name}）未适配：到点后仍按定点值守保持位置')
+            if guard_type not in GUARD_TYPE_NAMES:
+                warnings.append(f'guardingType {guard_type}（未知值守类型）：按定点值守保持位置')
+                guard_type = None
         heading = content.get('guardingHeading')
         if heading is not None:
             heading = _require_finite_number('guardingHeading', heading)
@@ -261,8 +266,19 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
                 raise ValueError('guardingHeading must be true-north clockwise degrees in [0, 360] or 361')
             if heading != GUARD_HEADING_FREE:
                 guard_heading = heading_to_yaw(heading)
-        if content.get('guardingRadius') is not None:
-            warnings.append('guardingRadius 未适配：不会用作允许漂移半径或定点控制精度')
+        radius = content.get('guardingRadius')
+        if guard_type is None:
+            if radius is not None:
+                warnings.append('guardingRadius 未适配：不会用作允许漂移半径或定点控制精度')
+        else:
+            if radius is not None:
+                # JSON 里按工程量（米）填，协议 UDP 表的 0.1 米是二进制编码的精度。
+                guard_radius = _require_finite_number('guardingRadius', radius)
+                if guard_radius < 0:
+                    raise ValueError('guardingRadius must not be negative')
+            if guard_heading is not None:
+                warnings.append(f'{GUARD_TYPE_NAMES[guard_type]}不看值守艏向 guardingHeading')
+                guard_heading = None
 
     # Validate every protocol field before any coordinate conversion. A bad
     # later point rejects the packet without producing a partially usable task.
@@ -339,6 +355,7 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         # 只在带了值守类型时写进指纹，没带时与旧版指纹一致。
         if guard_type is not None:
             summary['guardingType'] = guard_type
+            summary['guardingRadius'] = guard_radius
     canonical = json.dumps(
         summary, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
@@ -352,6 +369,7 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         platform=platform,
         guard_heading=guard_heading,
         guard_type=guard_type,
+        guard_radius=guard_radius,
         warnings=tuple(warnings),
         task_finish=2 if task_type == 80 else 1,
         keepouts=keepouts,

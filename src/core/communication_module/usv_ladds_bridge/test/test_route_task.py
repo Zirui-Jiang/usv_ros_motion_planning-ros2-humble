@@ -186,19 +186,39 @@ def test_route_task_types(task_type, warning):
         assert len(route.warnings) == 1 and warning in route.warnings[0]
 
 
-# 1110 版新增的值守类型：值守任务里记下并提示未适配（到点仍定点保持），换了类型算不同的任务；航渡里不看。
-@pytest.mark.parametrize('guard_type, name', [(1, '绕圆值守'), (2, '随漂值守'), (3, '未知值守类型')])
-def test_guard_type_is_recorded_and_warned(guard_type, name):
-    route = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=guard_type)), ORIGIN)
-    assert route.guard_type == guard_type and route.guard_on_arrival
-    assert any(name in warning and '未适配' in warning for warning in route.warnings)
+# 1110 版新增的值守类型：1 绕圆、2 随漂记下值守类型和半径（米），不再提示未适配；不认识的类型按定点值守并告警。
+@pytest.mark.parametrize('guard_type', [1, 2])
+def test_guard_type_and_radius_are_recorded(guard_type):
+    route = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=guard_type,
+                                        guardingRadius=35.5)), ORIGIN)
+    assert route.guard_type == guard_type and route.guard_radius == 35.5 and route.guard_on_arrival
+    assert route.warnings == ()
 
 
-def test_guard_type_changes_the_fingerprint_only_when_given():
+def test_unknown_guard_type_falls_back_to_position_hold():
+    route = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=3, guardingRadius=10)), ORIGIN)
+    assert route.guard_type is None and route.guard_radius is None
+    assert any('未知值守类型' in warning for warning in route.warnings)
+    assert any('guardingRadius 未适配' in warning for warning in route.warnings)
+
+
+# 绕圆、随漂不看值守艏向（提示一句），半径不能为负；没给半径时为 None，由决策用默认半径。
+def test_orbit_and_drift_drop_the_guard_heading_and_check_the_radius():
+    route = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=1, guardingHeading=90)), ORIGIN)
+    assert route.guard_heading is None and route.guard_radius is None
+    assert any('不看值守艏向' in warning for warning in route.warnings)
+    free = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=2, guardingHeading=361)), ORIGIN)
+    assert free.warnings == ()
+    with pytest.raises(ValueError, match='guardingRadius'):
+        parse_route(json.dumps(dict(_content(), taskType=80, guardingType=2, guardingRadius=-1)), ORIGIN)
+
+
+def test_guard_type_and_radius_change_the_fingerprint_only_when_given():
     plain = parse_route(json.dumps(dict(_content(), taskType=80)), ORIGIN)
     circle = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=1)), ORIGIN)
     drift = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=2)), ORIGIN)
-    assert len({plain.fingerprint, circle.fingerprint, drift.fingerprint}) == 3
+    wide = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=2, guardingRadius=50)), ORIGIN)
+    assert len({plain.fingerprint, circle.fingerprint, drift.fingerprint, wide.fingerprint}) == 4
     assert plain.guard_type is None and plain.warnings == ()
 
 

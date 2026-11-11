@@ -24,7 +24,7 @@ from .envelope import SEND_PLATFORM
 from .leg_state import LegBook
 from .route_locate import locate_vessel, make_segment_report, parse_full_route
 from .keepout import keepout_containing, segment_hits_keepouts
-from .route_task import parse_position_hold, parse_route, parse_task_terminate
+from .route_task import GUARD_CIRCLE, GUARD_DRIFT, parse_position_hold, parse_route, parse_task_terminate
 from .single_leg import KNOT_TO_METRES_PER_SECOND, make_completion, make_progress
 from .stop_task import StopExecution
 from .task_feedback import (BERTHING, EXECUTION_BERTH, EXECUTION_DYNAMIC_POSITIONING, EXECUTION_UNBERTH, GUARDING,
@@ -47,6 +47,8 @@ FULL_ROUTE_POSE_WAIT = 10.0
 FULL_ROUTE_OFF_ROUTE_WARNING = 100.0
 # 前进速度不低于该值（米/秒）时才用艏向区分往返航线的去程和返程；低速、倒车时艏向不代表航迹方向。
 FULL_ROUTE_HEADING_SPEED = 0.5
+# 0211 值守类型 → 决策航路请求的值守方式（绕圆、随漂）；没带值守类型时为定点保持。
+GUARD_REQUEST_MODES = {GUARD_CIRCLE: NavigateRoute.Request.GUARD_ORBIT, GUARD_DRIFT: NavigateRoute.Request.GUARD_DRIFT}
 
 
 # 0211 航路适配：把完整 points 提交到 NavigateRoute。
@@ -68,7 +70,7 @@ class RouteNode(Node):
                         position_hold_topic='/ladds/position_hold', position_hold_speed=4.0,
                         keepout_topic='/ladds/keepout', keepout_margin=5.0,
                         drive_mode=0, control_permission=6,
-                        waypoint_radius=1.5)
+                        guard_min_radius=10.0, waypoint_radius=1.5)
         values = {k: self.declare_parameter(
             k, v, ParameterDescriptor(read_only=True)).value for k, v in defaults.items()}
         self.origin = GeoReference(values['origin_latitude'], values['origin_longitude'])
@@ -95,6 +97,11 @@ class RouteNode(Node):
         if not math.isfinite(self.position_hold_speed) or self.position_hold_speed <= 0:
             raise ValueError('position_hold_speed must be a positive finite number')
         self.holding_record = None
+        # 0211 绕圆值守、随漂值守的最小半径（米）：报文给的 guardingRadius 比它小时按它执行。绕圆、随漂回位的航速
+        # 用 position_hold_speed；报文不给半径时由决策参数 navigation.guard_radius 决定。
+        self.guard_min_radius = float(values['guard_min_radius'])
+        if not math.isfinite(self.guard_min_radius) or self.guard_min_radius <= 0:
+            raise ValueError('guard_min_radius must be a positive finite number')
         # 当前任务的禁航区：锁存发给 usv_ladds_rx 画进障碍栅格；是哪次执行的、什么时候发的（等它进代价地图再提交）。
         self.keepout_tx = self.create_publisher(String, values['keepout_topic'], QoSProfile(
             depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -208,6 +215,8 @@ class RouteNode(Node):
                         task_finish=getattr(record.leg, 'task_finish', 1),
                         guard_on_arrival=getattr(record.leg, 'guard_on_arrival', False),
                         guard_heading_yaw=getattr(record.leg, 'guard_heading', None),
+                        guard_type=getattr(record.leg, 'guard_type', None),
+                        guard_radius=getattr(record.leg, 'guard_radius', None),
                         warnings=list(getattr(record.leg, 'warnings', ())))
         elif self.stop_record is not None:
             data.update(protocol='0332', request_id=self.stop_record.request_id,
@@ -485,7 +494,15 @@ class RouteNode(Node):
             self._warning(f'0211 航线拒收：{problem}')
             self._publish_topic('0001', make_receipt(False))
             return
-        self._queue_route(leg)
+        self._queue_route(self._guard_radius_checked(leg))
+
+    # 绕圆、随漂的半径太小时船来回打转（随漂时到点判定的误差就可能超出半径），抬到 guard_min_radius 并告警。
+    def _guard_radius_checked(self, leg):
+        radius = getattr(leg, 'guard_radius', None)
+        if getattr(leg, 'guard_type', None) is None or not radius or radius >= self.guard_min_radius:
+            return leg
+        return replace(leg, guard_radius=self.guard_min_radius, warnings=leg.warnings + (
+            f'guardingRadius {radius:g} 米太小，按 {self.guard_min_radius:g} 米（guard_min_radius）执行',))
 
     def _receive_berth(self, message):
         """0212 靠离泊：与 0211 进同一条执行队列、互相替换；提交到哪个服务由 _client_for 决定。"""
@@ -925,6 +942,12 @@ class RouteNode(Node):
         guard_heading = getattr(record.leg, 'guard_heading', None)
         request.guard_heading_enabled = guard_heading is not None
         request.guard_heading = 0.0 if guard_heading is None else guard_heading
+        guard_type = getattr(record.leg, 'guard_type', None) if request.guard_on_arrival else None
+        if guard_type in GUARD_REQUEST_MODES:
+            # 绕圆、随漂：半径 0 表示用决策的默认半径；航速与 0331 定点位控开过去的航速相同。
+            request.guard_mode = GUARD_REQUEST_MODES[guard_type]
+            request.guard_radius = float(getattr(record.leg, 'guard_radius', None) or 0.0)
+            request.guard_speed_mps = self.position_hold_speed * KNOT_TO_METRES_PER_SECOND
         for point in record.leg.points:
             waypoint = RouteWaypointMessage()
             waypoint.pose.x = point.x

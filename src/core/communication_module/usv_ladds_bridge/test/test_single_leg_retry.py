@@ -15,7 +15,7 @@ from usv_ladds_bridge.leg_state import LegBook
 from usv_ladds_bridge.stop_task import StopExecution
 from usv_ladds_bridge.route_node import RouteNode
 from usv_ladds_bridge.task_feedback import make_permission
-from usv_navigation_interfaces.srv import Berth
+from usv_navigation_interfaces.srv import Berth, NavigateRoute
 from common.geodesy import GeoReference
 
 
@@ -150,6 +150,7 @@ class _Harness:
         self.permission = make_permission(1001, 0, 6)
         self.terminate_pending = False
         self.terminating = None
+        self.guard_min_radius = 10.0
 
     def __getattr__(self, name):
         method = getattr(RouteNode, name, None)
@@ -406,6 +407,30 @@ def test_0053_guard_route_reports_final_index_once_with_guard_0052():
         {'travelId': 62, 'taskIndex': 3},
     ]
     assert node.tx.messages == [{'travelId': 62, 'taskType': 80, 'taskFinish': 2}]
+
+
+# 0211 值守类型交给决策：1 绕圆、2 随漂带上半径（太小抬到 guard_min_radius，没给填 0 用决策默认值）和回位航速，
+# 不带值守艏向；没带值守类型时仍是定点保持。
+@pytest.mark.parametrize('changes, mode, radius, warned', [
+    (dict(guardingType=1, guardingRadius=30.0, guardingHeading=90), NavigateRoute.Request.GUARD_ORBIT, 30.0, True),
+    (dict(guardingType=2, guardingRadius=3.0), NavigateRoute.Request.GUARD_DRIFT, 10.0, True),
+    (dict(guardingType=2), NavigateRoute.Request.GUARD_DRIFT, 0.0, False),
+    (dict(guardingHeading=90), NavigateRoute.Request.GUARD_HOLD, 0.0, False),
+])
+def test_guard_type_is_passed_to_the_route_request(changes, mode, radius, warned):
+    node = _Harness()
+    content = json.loads(_message(travel_id=63, points=_multi_points()).data)
+    content.update(taskType=80, **changes)
+    node._receive(SimpleNamespace(data=json.dumps(content)))
+    request = node.client.requests[-1]
+    assert request.guard_on_arrival and request.guard_mode == mode
+    assert request.guard_radius == pytest.approx(radius)
+    if mode == NavigateRoute.Request.GUARD_HOLD:
+        assert request.guard_speed_mps == 0.0 and request.guard_heading_enabled
+    else:
+        assert request.guard_speed_mps == pytest.approx(4.0 * 1852.0 / 3600.0)
+        assert not request.guard_heading_enabled
+    assert any(state == 'UNAPPLIED_CONSTRAINT' for state, _, _ in node.notices) == warned
 
 
 def test_receiving_same_route_after_completion_starts_new_execution():
