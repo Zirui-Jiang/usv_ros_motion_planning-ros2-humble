@@ -23,8 +23,14 @@ def main():
     sdk = ctypes.CDLL(args.library)
     callback_type = ctypes.CFUNCTYPE(None, ctypes.c_uint64, ctypes.c_int, ctypes.c_char_p,
                                    ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32, ctypes.c_uint32)
-    sdk.LaDDS_Create.argtypes = [ctypes.c_int, ctypes.c_uint8, ctypes.c_char_p]
+    sdk.LaDDS_Create.argtypes = []
     sdk.LaDDS_Create.restype = ctypes.c_uint64
+    sdk.LaDDS_SetTTL.argtypes = [ctypes.c_uint64, ctypes.c_uint8]
+    sdk.LaDDS_SetTTL.restype = None
+    sdk.LaDDS_SetBindIp.argtypes = [ctypes.c_uint64, ctypes.c_char_p]
+    sdk.LaDDS_SetBindIp.restype = None
+    sdk.LaDDS_Init.argtypes = [ctypes.c_uint64, ctypes.c_int]
+    sdk.LaDDS_Init.restype = ctypes.c_int
     sdk.LaDDS_Destroy.argtypes = [ctypes.c_uint64]
     sdk.LaDDS_Destroy.restype = None
     sdk.LaDDS_RegSubTopic.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_int]
@@ -42,12 +48,18 @@ def main():
         except queue.Full:
             pass
 
-    handle = sdk.LaDDS_Create(args.domain_id, 1, args.bind_ip.encode() or None)
+    # 1.0.5：无参创建句柄，TTL、绑定 IP 在 LaDDS_Init 入域之前设，订阅主题必须在 Init 之后。
+    handle = sdk.LaDDS_Create()
     if not handle:
         raise RuntimeError('LaDDS_Create returned 0')
     records = []
     try:
         sdk.LaDDS_SetRecvCallback(handle, callback)
+        sdk.LaDDS_SetTTL(handle, 1)
+        if args.bind_ip:
+            sdk.LaDDS_SetBindIp(handle, args.bind_ip.encode())
+        if not sdk.LaDDS_Init(handle, args.domain_id):
+            raise RuntimeError('LaDDS_Init failed')
         if not sdk.LaDDS_RegSubTopic(handle, args.topic.encode(), 2):
             raise RuntimeError('LaDDS_RegSubTopic failed')
         print('Subscribed: domain=%s topic=%s qos=best_effort' % (args.domain_id, args.topic), flush=True)

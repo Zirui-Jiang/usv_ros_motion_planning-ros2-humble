@@ -1,4 +1,4 @@
-"""只检查厂商 SDK 加载/建域能力；不读取或修改许可证。"""
+"""只检查 LaDDS SDK（1.0.5 及以后，不需要授权文件）的加载、建域能力。"""
 import argparse
 import ctypes
 import json
@@ -23,15 +23,26 @@ def main():
         sdk = ctypes.CDLL(args.library)
         sdk.LaDDS_GetVersion.argtypes = []
         sdk.LaDDS_GetVersion.restype = ctypes.c_char_p
-        sdk.LaDDS_Create.argtypes = [ctypes.c_int, ctypes.c_uint8, ctypes.c_char_p]
+        sdk.LaDDS_Create.argtypes = []
         sdk.LaDDS_Create.restype = ctypes.c_uint64
+        sdk.LaDDS_SetTTL.argtypes = [ctypes.c_uint64, ctypes.c_uint8]
+        sdk.LaDDS_SetTTL.restype = None
+        sdk.LaDDS_SetBindIp.argtypes = [ctypes.c_uint64, ctypes.c_char_p]
+        sdk.LaDDS_SetBindIp.restype = None
+        sdk.LaDDS_Init.argtypes = [ctypes.c_uint64, ctypes.c_int]
+        sdk.LaDDS_Init.restype = ctypes.c_int
         sdk.LaDDS_Destroy.argtypes = [ctypes.c_uint64]
         sdk.LaDDS_Destroy.restype = None
         result['version'] = sdk.LaDDS_GetVersion().decode('utf-8', errors='replace')
         result['loaded'] = True
         if args.create:
-            handle = sdk.LaDDS_Create(args.domain_id, 1, args.bind_ip.encode() or None)
-            result['created'] = bool(handle)
+            # 1.0.5：无参创建句柄，TTL、绑定 IP 在 LaDDS_Init 入域之前设。
+            handle = sdk.LaDDS_Create()
+            if handle:
+                sdk.LaDDS_SetTTL(handle, 1)
+                if args.bind_ip:
+                    sdk.LaDDS_SetBindIp(handle, args.bind_ip.encode())
+            result['created'] = bool(handle) and bool(sdk.LaDDS_Init(handle, args.domain_id))
         else:
             result['created'] = None
     except (OSError, AttributeError) as exc:

@@ -99,7 +99,7 @@ class RelayServer:
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             # Windows SO_REUSEADDR permits a second listener on the same port.
-            # Reserve it exclusively before opening another licensed DDS handle.
+            # Reserve it exclusively before opening another DDS handle.
             address_option = getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR)
             listener.setsockopt(socket.SOL_SOCKET, address_option, 1)
             listener.bind((self._listen_host, self._port))

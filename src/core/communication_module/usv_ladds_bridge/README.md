@@ -119,7 +119,7 @@ ROS 图里节点：`/usv_ladds_rx` 接收，`/usv_ladds_tx` 发布，
 
 单段航渡已增加独立入口：见 [0211 单段航渡联调](README.single-leg.md)，包含给定经纬度原点、4节速度、任务执行及0052完成反馈。
 
-当前实测链路：**Windows LaDDS 1.0.3 → 本机 TCP → WSL Ubuntu 22.04 / ROS 2 Humble**，双向可用。
+当前实测链路：**Windows LaDDS SDK 1.0.5 → 本机 TCP → WSL Ubuntu 22.04 / ROS 2 Humble**，双向可用。1.0.5 不需要授权文件；中继默认加载 `local\ladds\LaDDS.dll`，1.0.5 之前的旧版 SDK（没有 `LaDDS_Init`）启动即报错。
 
 用户联调配置：DDS 数据域 **1**、主题字符串 **`0211`**、**`0212`**、**`0254`**、**`0331`**、**`0332`**、**`0051`**、**`0052`**、**`0053`**、**`0054`**、**`0255`**、**`0411`** 和 **`0141`**（均保留前导零）、QoS **尽力传输 / best_effort**、IP 留空使用活动接口。报文为可按 UTF-8 解码的 JSON，现场样本含 `head` 与 `content`。桥接原样接收 0211/0212/0254/0331；发出的 `0051`、`0052`、`0053`、`0054`、`0255`、`0411`、`0141` 在 LaDDS 上带 `head`（`sendPlatform` 1000、`recvPlatform` 1001、`packageType` 0、递增 `packageSeq`、发出时刻 `time`）和 `content`。`0411` 由发布节点把 `nav_msgs/Odometry` 编成 JSON，由接收节点再解回 odom；`0141` 收到后剥外壳解到 `/ladds/targets`，并画成障碍栅格供 costmap 使用。
 
@@ -127,7 +127,7 @@ ROS 图里节点：`/usv_ladds_rx` 接收，`/usv_ladds_tx` 发布，
 
 ## 为什么有 Windows 中继
 
-当前 Windows SDK 能使用原有授权创建通信句柄并收发。提供的麒麟 Linux SDK 在 Ubuntu 中直接加载报告 `undefined symbol: SSL_CTX_free`；在单独探针进程预加载现有 `libssl.so.3` 后能读取版本，但创建句柄仍报告授权失败。未修改或复制厂商授权。
+Windows 上的 SDK 1.0.5 不需要授权就能创建通信句柄并收发。早先提供的麒麟 Linux SDK 在 Ubuntu 中直接加载报告 `undefined symbol: SSL_CTX_free`；在单独探针进程预加载现有 `libssl.so.3` 后能读取版本，但创建句柄仍报告授权失败。未修改或复制厂商授权。
 
 因此当前默认 `backend=tcp`：Windows 使用有效 SDK，WSL 仅运行 ROS 适配。TCP 是本机部署连接，不是将 ROS 2 底层 RMW 换成 LaDDS。Linux 兼容 SDK/授权齐备后，可使用已保留的 `backend=native`。
 
@@ -179,7 +179,7 @@ bash scripts/start_ladds_bridge.bash
 bash scripts/start_ladds_bridge.bash 172.27.128.1
 ```
 
-正常启动会显示 `LaDDS bridge started (rx; TCP relay ... version 1.0.3)`。若端口已被占用，先检查是否已有本桥运行，不要重复启动中继。
+正常启动会显示 `LaDDS bridge started (rx; TCP relay ... version 1.0.5)`。若端口已被占用，先检查是否已有本桥运行，不要重复启动中继。
 
 `ROS_DOMAIN_ID=196` 是本轮隔离测试域，**不要求与 LaDDS 域 1 相同**。需要与现有 ROS 节点同域时，可由你明确选择相同 ROS 域，但本桥仍仅使用 `/ladds/*` 测试话题。
 
@@ -259,7 +259,7 @@ ROS 发布成功只代表提交给 ROS；TCP 的 `sent` 响应代表 SDK 的 `La
 - `Connection refused`：Windows 中继未运行，或 IP/端口不匹配。
 - `relay disconnected`：检查中继终端错误，修复后重启 ROS 桥。
 - 如果工具暂停发送，`ros2 topic echo` 保持等待属于正常现象；不要用历史包中不变的时间戳判断链路是否断开。
-- `LaDDS_Create returned 0`：核对厂商授权、平台、工作目录和绑定 IP；不要修改许可证内容。
+- `LaDDS_Create 返回空句柄`：核对 DLL 是否为 1.0.5、位数和依赖库；`LaDDS_Init 数据域 N 失败`：核对绑定 IP 和网络（1.0.5 数据域最大 232）。
 - 收不到数据：先确认工具确实正在发送，域为 1、主题是字符串 `0211`、QoS 尽力传输。工具显示“添加订阅”本身不表示它在发布。
 - TCP 模式的 DDS 域、主题和 QoS 以 **Windows 中继参数**为准；ROS 同名参数仅对 native 后端生效。
 - 队列默认最多 100 包，满时丢弃新包并计数，适用于本轮低频通信检查；不是可靠任务队列，也不提供状态新鲜度保证。

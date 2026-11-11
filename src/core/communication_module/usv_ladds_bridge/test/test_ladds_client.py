@@ -21,16 +21,22 @@ class FakeLibrary:
     def __init__(self, *, handle=2**40 + 7):
         self.calls = []
         self.callback = None
-        self.LaDDS_GetVersion = FakeFunction(lambda: b"LaDDS 1.0.3")
-        self.LaDDS_Create = FakeFunction(
-            lambda domain_id, ttl, bind_ip: self._record_create(
-                handle, domain_id, ttl, bind_ip
-            )
+        self.LaDDS_GetVersion = FakeFunction(lambda: b"1.0.5")
+        self.LaDDS_Create = FakeFunction(lambda: self._record_create(handle))
+        self.LaDDS_SetTTL = FakeFunction(
+            lambda native_handle, ttl: self.calls.append(("ttl", native_handle, ttl))
+        )
+        self.LaDDS_SetBindIp = FakeFunction(
+            lambda native_handle, bind_ip: self.calls.append(("bind_ip", native_handle, bind_ip))
+        )
+        self.LaDDS_Init = FakeFunction(
+            lambda native_handle, domain_id: self._record_success("init", native_handle, domain_id)
         )
         self.LaDDS_Destroy = FakeFunction(
             lambda native_handle: self.calls.append(("destroy", native_handle))
         )
-        self.LaDDS_EnableEncryption = FakeFunction(
+        # 与 1.0.5 的 DLL 一致：导出名是 SetEncryption（头文件写的是 EnableEncryption）。
+        self.LaDDS_SetEncryption = FakeFunction(
             lambda native_handle, on: self._record_success("encryption", native_handle, on)
         )
         self.LaDDS_RegPubTopic = FakeFunction(
@@ -46,8 +52,8 @@ class FakeLibrary:
         self.LaDDS_SetRecvCallback = FakeFunction(self._set_callback)
         self.LaDDS_SendEx = FakeFunction(self._record_send)
 
-    def _record_create(self, handle, domain_id, ttl, bind_ip):
-        self.calls.append(("create", domain_id, ttl, bind_ip))
+    def _record_create(self, handle):
+        self.calls.append(("create",))
         return handle
 
     def _record_success(self, name, *args):
@@ -140,15 +146,62 @@ def test_start_loads_sdk_and_registers_both_topics_with_64_bit_handle():
     client.start()
 
     assert loaded_paths == ["libLaDDS.so"]
-    assert client.version == "LaDDS 1.0.3"
+    assert client.version == "1.0.5"
     assert library.calls == [
-        ("create", 17, 3, b"192.168.1.51"),
+        ("create",),
         ("callback", 2**40 + 7),
+        ("ttl", 2**40 + 7, 3),
+        ("bind_ip", 2**40 + 7, b"192.168.1.51"),
         ("encryption", 2**40 + 7, 1),
+        ("init", 2**40 + 7, 17),
         ("pub", 2**40 + 7, b"out", 2),
         ("sub", 2**40 + 7, b"in", 2),
     ]
+    assert library.LaDDS_Create.argtypes == []
     assert ctypes.sizeof(library.LaDDS_Create.restype) == 8
+
+
+# 不指定绑定 IP 时不调用 LaDDS_SetBindIp，交给 SDK 用所有活跃网卡；TTL 照常设置。
+def test_start_without_bind_ip_leaves_sdk_default_interfaces():
+    library = FakeLibrary()
+    client = LaDDSClient("LaDDS.dll", library_loader=lambda _path: library)
+    client.start()
+    try:
+        assert library.calls[:4] == [
+            ("create",),
+            ("callback", 2**40 + 7),
+            ("ttl", 2**40 + 7, 1),
+            ("init", 2**40 + 7, 1),
+        ]
+    finally:
+        client.close()
+
+
+# 1.0.5 之前的 SDK 没有 LaDDS_Init：不创建句柄，直接提示换版。
+def test_start_rejects_sdk_without_init_before_creating_handle():
+    library = FakeLibrary()
+    del library.LaDDS_Init
+    client = LaDDSClient("old/LaDDS.dll", library_loader=lambda _path: library)
+
+    with pytest.raises(LaDDSError, match="旧版 LaDDS SDK"):
+        client.start()
+
+    assert library.calls == []
+
+
+# 头文件里的 LaDDS_EnableEncryption 名字同样可用。
+def test_encryption_accepts_header_function_name():
+    library = FakeLibrary()
+    del library.LaDDS_SetEncryption
+    library.LaDDS_EnableEncryption = FakeFunction(
+        lambda native_handle, on: library._record_success("enable_encryption", native_handle, on)
+    )
+    client = LaDDSClient("LaDDS.dll", encryption=True, library_loader=lambda _path: library)
+    client.start()
+    try:
+        assert ("enable_encryption", 2**40 + 7, 1) in library.calls
+    finally:
+        client.close()
 
 
 def test_start_registers_ownship_publish_topic_and_send_can_select_it():
@@ -577,7 +630,8 @@ def test_send_requires_started_client_and_reports_native_failure():
 @pytest.mark.parametrize(
     ("failed_function", "expected_operation"),
     [
-        ("LaDDS_EnableEncryption", "LaDDS_EnableEncryption"),
+        ("LaDDS_SetEncryption", "加密设置失败"),
+        ("LaDDS_Init", "LaDDS_Init"),
         ("LaDDS_RegPubTopic", "LaDDS_RegPubTopic"),
         ("LaDDS_RegSubTopic", "LaDDS_RegSubTopic"),
     ],
@@ -607,11 +661,11 @@ def test_start_wraps_loader_failure_with_dependency_diagnostics():
         client.start()
 
 
-def test_start_reports_zero_handle_with_dependency_and_authorization_hints():
+def test_start_reports_zero_handle_with_dependency_hint():
     library = FakeLibrary(handle=0)
     client = LaDDSClient("libLaDDS.so", library_loader=lambda _path: library)
 
-    with pytest.raises(LaDDSError, match="依赖.*授权.*网络"):
+    with pytest.raises(LaDDSError, match="LaDDS_Create.*依赖库"):
         client.start()
 
 

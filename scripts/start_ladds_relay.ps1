@@ -25,7 +25,7 @@
     # 逐包收包日志（0411/0141 以外每包一行）；默认追加到 %LOCALAPPDATA%\usv_ladds\relay_packets.log。
     [string]$PacketLog = ''
 )
-# 在 Windows 使用原有 LaDDS 授权；本机 TCP 仅绑定 WSL 虚拟网卡。
+# 在 Windows 加载 LaDDS SDK（1.0.5 及以后，不需要授权文件）；本机 TCP 仅绑定 WSL 虚拟网卡。
 $ErrorActionPreference = 'Stop'
 if (-not $ReceiveTopic) { $ReceiveTopic = $Topic }
 if (-not $SendTopic) { $SendTopic = $Topic }
@@ -40,17 +40,11 @@ if (-not $LibraryPath) {
     if ($env:LADDS_LIBRARY_PATH) {
         $LibraryPath = $env:LADDS_LIBRARY_PATH
     } else {
-        $laddsLocalLibrary = Join-Path $laddsRoot 'local\ladds\LaDDS.dll'
-        $laddsLegacyLibrary = 'D:\自主航行设计文档\0. LaDDS说明\dds联调工具\LaDDS.dll'
-        if (Test-Path -LiteralPath $laddsLocalLibrary) {
-            $LibraryPath = $laddsLocalLibrary
-        } elseif (Test-Path -LiteralPath $laddsLegacyLibrary) {
-            $LibraryPath = $laddsLegacyLibrary
-        }
+        $LibraryPath = Join-Path $laddsRoot 'local\ladds\LaDDS.dll'
     }
 }
-if (-not $LibraryPath -or -not (Test-Path -LiteralPath $LibraryPath -PathType Leaf)) {
-    throw '未找到 LaDDS.dll。请把厂商 SDK/授权完整目录放到 local\ladds，设置 LADDS_LIBRARY_PATH，或传入 -LibraryPath。'
+if (-not (Test-Path -LiteralPath $LibraryPath -PathType Leaf)) {
+    throw '未找到 LaDDS.dll。请把 LaDDS SDK 1.0.5 的 lib\LaDDS.dll 放到 local\ladds，设置 LADDS_LIBRARY_PATH，或传入 -LibraryPath。'
 }
 $laddsPackage = Join-Path $laddsRoot 'src\core\communication_module\usv_ladds_bridge'
 $laddsLibrary = (Resolve-Path -LiteralPath $LibraryPath).Path
@@ -73,7 +67,7 @@ try {
     $env:PYTHONPATH = $laddsPackage
     if ($laddsPreviousPath) { $env:PYTHONPATH += ';' + $laddsPreviousPath }
     $env:PYTHONIOENCODING = 'utf-8'
-    # SDK 在运行目录查找原有授权；不复制或更改授权文件。
+    # 在 SDK 所在目录运行。
     Push-Location -LiteralPath (Split-Path -Parent $laddsLibrary)
     try {
         Write-Host "LaDDS: domain=$DomainId receive=$ReceiveTopic stop=$StopReceiveTopic berth=$BerthReceiveTopic full-route=$FullRouteReceiveTopic ownship-rx=$OwnshipReceiveTopic obstacle-rx=$ObstacleReceiveTopic send=$SendTopic ownship=$OwnshipSendTopic obstacle=$ObstacleSendTopic status=$StatusSendTopic progress=$ProgressSendTopic segment=$SegmentSendTopic thrust=$ThrustSendTopic qos=$Qos; TCP=$ListenAddress`:$Port; packet log=$PacketLog"
