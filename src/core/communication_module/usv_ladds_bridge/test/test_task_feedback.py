@@ -1,12 +1,13 @@
-"""算法发布协议 0001、0234、0236、0237 的业务对象。"""
+"""算法发布协议 0001、0234、0236、0237、0612 的业务对象。"""
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 
 from common.geodesy import GeoReference
-from usv_ladds_bridge.task_feedback import (make_execution, make_hold_feedback, make_path_feedback, make_receipt, make_route_execution,
-                                            route_remaining, sample_path, track_error)
+from usv_ladds_bridge.task_feedback import (make_execution, make_hold_feedback, make_path_feedback, make_permission,
+                                            make_platform_status,
+                                            make_receipt, make_route_execution, route_remaining, sample_path, track_error)
 
 ORIGIN = GeoReference(30.5, 114.4)
 KNOT = 1852.0 / 3600.0
@@ -22,8 +23,8 @@ ROUTE = (point(1000.0, 0.0), point(1000.0, 1000.0, 20.0), point(2000.0, 1000.0, 
 def test_receipt_and_execution_field_names_follow_the_document():
     assert make_receipt(True) == {"state": 1} and make_receipt(False) == {"state": 0}
     assert make_execution(False, 2, 3, True, False) == {
-        "taskstate": 1, "tasktype": 2, "taskPointIndex": 3, "trackErrorAlarm": 1, "isAvoidingObstacle": 0}
-    assert make_execution(True, 7, 1, False, True)["taskstate"] == 2
+        "taskState": 1, "taskType": 2, "taskPointIndex": 3, "trackErrorAlarm": 1, "isAvoidingObstacle": 0}
+    assert make_execution(True, 7, 1, False, True)["taskState"] == 2
 
 
 def test_path_feedback_keeps_point_types_and_speeds():
@@ -70,13 +71,24 @@ def test_sample_path_keeps_both_ends_and_the_limit():
 
 def test_route_execution_times_are_seconds_of_the_day():
     remaining = route_remaining(ROUTE, 1, 1000.0, 500.0, start=(0.0, 0.0))
-    execution = make_route_execution(remaining, datetime(2026, 11, 6, 1, 0, 0), [(0.0, 0.0), (5.0, 5.0)], 20.0, ORIGIN)
+    execution = make_route_execution(remaining, datetime(2026, 11, 6, 1, 0, 0), [(0.0, 0.0), (5.0, 5.0)], 20.0, ORIGIN,
+                                     1001)
+    # 1111 版 0237 第一项是执行平台编码。
+    assert list(execution)[0] == "platform" and execution["platform"] == 1001
     assert execution["currentLeg"] == 1 and execution["totalProgress"] == 50
     assert execution["remainVoyage"] == 500 and execution["totalRemainVoyage"] == 1500
     assert execution["arriveTime"] == 3600 + execution["remainTime"]
     assert execution["totalArriveTime"] == 3600 + execution["totalRemainTime"]
     assert execution["count"] == 2 and [item["type"] for item in execution["points"]] == [0, 6]
     assert execution["points"][0]["speed"] == 20.0
+
+
+# 0612 推进设备权限状态：字段名按 1111 版文档；驾驶模式只有 0、1，控制权 1～7。
+def test_permission_report():
+    assert make_permission(1001, 0, 6) == {"platform": 1001, "driveMode": 0, "currentPermission": 6}
+    for drive_mode, permission in ((2, 6), (0, 0), (0, 8), (1, -1)):
+        with pytest.raises(ValueError, match="0612"):
+            make_permission(1001, drive_mode, permission)
 
 
 # 阵位保持形式的 0236；期望艏向不限制时填 361。
@@ -86,3 +98,29 @@ def test_hold_feedback():
     latitude, longitude, _ = ORIGIN.to_geographic(1000.0, 0.0)
     assert feedback["expectedLatitude"] == pytest.approx(latitude) and feedback["expectedLongitude"] == pytest.approx(longitude)
     assert make_hold_feedback(point(0.0, 0.0), None, 0, 1000, ORIGIN)["expectedHeading"] == 361
+
+
+# 0236 的任务状态可指定：0235 终止后发 2（结束），默认 1（执行中）。
+def test_feedback_task_state():
+    assert make_path_feedback(ROUTE, 7, 1001, 3.0, ORIGIN, 0.0)["taskState"] == 1
+    assert make_path_feedback(ROUTE, 7, 1001, 3.0, ORIGIN, 0.0, 2)["taskState"] == 2
+    assert make_hold_feedback(point(0.0, 0.0), None, 0, 1001, ORIGIN, 2)["taskState"] == 2
+
+
+# 0236 的 taskType 由调用方给（前端要求回 0211 下发的编码）；不给时仍是协议 0236 表的 2 / 6。
+def test_feedback_task_type_follows_caller():
+    assert make_path_feedback(ROUTE, 7, 1001, 3.0, ORIGIN, 0.0)["taskType"] == 2
+    assert make_path_feedback(ROUTE, 7, 1001, 3.0, ORIGIN, 0.0, 1, 16)["taskType"] == 16
+    assert make_hold_feedback(point(0.0, 0.0), None, 0, 1001, ORIGIN)["taskType"] == 6
+    assert make_hold_feedback(point(0.0, 0.0), None, 0, 1001, ORIGIN, 1, 48)["taskType"] == 48
+
+
+# 0012 平台状态：六个转速字段都按 25.5 × 航速（节）+ 600；只有自主航控报正常，没有错误。
+def test_platform_status():
+    status = make_platform_status(16.0)
+    assert {status[key] for key in ("dieselEngineRPML", "dieselEngineRPMR", "electricMotorRPML",
+                                    "electricMotorRPMR", "propellerRPM1", "propellerRPM2")} == {1008}
+    assert make_platform_status(0.0)["propellerRPM2"] == 600
+    assert make_platform_status(float("nan"))["propellerRPM1"] == 600
+    assert status["autoNavigationState"] == 1 and status["LiDARState"] == 0
+    assert status["errorNum"] == 0 and status["errorInfo"] == []

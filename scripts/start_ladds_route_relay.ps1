@@ -8,6 +8,7 @@ $routeTopics = @{
     ReceiveTopic         = '0211'
     StopReceiveTopic     = '0332'
     PositionHoldReceiveTopic = '0331'
+    TerminateReceiveTopic = '0235'
     BerthReceiveTopic    = '0212'
     FullRouteReceiveTopic = '0254'
     OwnshipReceiveTopic  = '0411'
@@ -19,7 +20,7 @@ $routeTopics = @{
     ThrustSendTopic      = '0054'
     OwnshipSendTopic     = '0411'
     ObstacleSendTopic    = '0141'
-    # 任务回报 0001、0234、0236、0237 和发给 CCS 平台的四条报文。
-    ExtraSendTopics      = '0001,0234,0236,0237,COLTYP,OSBHV,OSCA,OSJET'
+    # 任务回报 0001、0234、0236、0237，推进设备权限状态 0612，平台状态 0012，和发给 CCS 平台的四条报文。
+    ExtraSendTopics      = '0001,0234,0236,0237,0612,0012,COLTYP,OSBHV,OSCA,OSJET'
 }
 & $relay @routeTopics @args

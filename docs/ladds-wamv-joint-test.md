@@ -51,7 +51,7 @@ bash scripts/start_ladds_wamv.bash --relay-host <中继地址> --headless false
   ```
 
 - 两个脚本的 `--robot` 必须一致。默认是 `otter`，不加参数就是原来的 Otter 联调。
-- **出生船位**取 `src/user_config/user_config.yaml` 的 `robot1_x_pos`、`robot1_y_pos`（地图坐标，米）和 `robot1_yaw`（弧度，正东为 0）。现在填的是现场给定的联调初始泊位：船就在泊位中心，纬度 39.941483710845375、经度 116.33994070434356，地图 (487.998, -400.415)；船头朝北（`robot1_yaw` 1.5707963），左舷靠西侧码头。现场若船头朝南，改成 -1.5707963。这个文件启动时直接从源码读，改完不用重新构建，重启仿真即可。
+- **出生船位**取 `src/user_config/user_config.yaml` 的 `robot1_x_pos`、`robot1_y_pos`（地图坐标，米）和 `robot1_yaw`（弧度，正东为 0）。现在填的是联调初始泊位：船就在泊位中心，纬度 38.830842、经度 118.079308（2026-11-10 起，原为 39.941483710845375 / 116.33994070434356），地图 (487.998, -400.415)；船头朝北（`robot1_yaw` 1.5707963），左舷靠西侧码头。现场若船头朝南，改成 -1.5707963。这个文件启动时直接从源码读，改完不用重新构建，重启仿真即可。
 - RViz 的视角中心跟着出生点走：出生点不是默认的 (23, -10) 时，启动时生成一份临时 RViz 配置，把视角中心挪到出生点，打开就能看到船。
 - 离泊时船保持当前艏向横移到离泊点，再原地转到 `berthHeading`；报文不给 `berthCenter` 时以船的当前位置为泊位（见第 3 节）。临时换位置可以不改文件，加 `--start-pose 纬度,经度,艏向`（艏向真北顺时针度），脚本按桥的坐标原点换成地图坐标，启动时打印 `start pose: ... -> map (x, y)`。
 - 出生点不在仿真的码头旁时，离泊、靠泊就在开阔水面上做（船体横移照常，只是旁边没有岸壁）。
@@ -83,9 +83,9 @@ ros2 topic echo /ladds/tx                 # 发给上位机的 0052 原文
 | 项 | 值 |
 | --- | --- |
 | DDS 域 | 1 |
-| 坐标原点（仿真地图 (0, 0)） | 纬度 39.9450901，经度 116.3342309 |
-| 船的出生点（泊位中心） | 纬度 39.941483710845375，经度 116.33994070434356（地图 (487.998, -400.415)），船头朝北；见 `user_config.yaml` |
-| 离泊点（前端界面的起点） | 纬度 39.94148371，经度 116.34016105（地图 (506.830, -400.413)），在泊位中心正东 18.8 米 |
+| 坐标原点（仿真地图 (0, 0)） | 纬度 38.8344490782，经度 118.0736879939（2026-11-10 起，由出生点反推；原为 39.9450901 / 116.3342309） |
+| 船的出生点（泊位中心） | 纬度 38.830842，经度 118.079308（地图 (487.998, -400.415)），船头朝北；见 `user_config.yaml` |
+| 离泊点（前端界面的起点） | 纬度 38.83084201，经度 118.07952488（地图 (506.830, -400.413)），在泊位中心正东 18.8 米 |
 | 航速单位 | 节；**最高 20 节**，超过 20 节的任务直接被拒收 |
 | 艏向单位 | 度，真北顺时针（90 = 正东） |
 | 报文格式 | JSON，外层 `head` + `content`，经纬度和速度都用工程量（度、节），不是协议表里的整数编码 |
@@ -97,7 +97,7 @@ ros2 topic echo /ladds/tx                 # 发给上位机的 0052 原文
 | 字段 | 填法 |
 | --- | --- |
 | `travelId` | 必填，整数，0052 原样带回 |
-| `taskType` | 16（0x10 航渡） |
+| `taskType` | 16（航渡）；1110 版另有 17（航渡-避碰关闭）、20（时间航渡），这个分支都按 16 走；80 走完后定点值守 |
 | `count` / `points` | 航点数和航点；每点 `type` 1，`latitude`、`longitude`、`speed`（节） |
 | `areasCount` / `areas` | 0 / `[]`（区域不使用） |
 
@@ -110,16 +110,16 @@ ros2 topic echo /ladds/tx                 # 发给上位机的 0052 原文
 | 字段 | 靠泊 | 离泊 |
 | --- | --- | --- |
 | `travelId` | **必填**（协议原文的 0212 没有这个字段，不带会被拒收） | 同左 |
-| `taskType` | 2 | 1 |
-| `outBerthLat` / `outBerthLon` | 泊前点：39.9450450661 / 116.3349914695 | 离泊点，同左 |
-| `berthCenterLat` / `berthCenterLon` | 靠好时的**船心**：39.9451643994 / 116.3349914708 | 船现在靠着的位置，同左 |
+| `taskType` | 64（算法协议 1110 版；旧编码 2 仍照收） | 65（旧编码 1 仍照收） |
+| `outBerthLat` / `outBerthLon` | 泊前点：38.8344040358 / 118.0744366007（地图 (65, -5)） | 离泊点，同左 |
+| `berthCenterLat` / `berthCenterLon` | 靠好时的**船心**：38.8345233919 / 118.0744366019（地图 (65, 8.25)） | 船现在靠着的位置，同左 |
 | `berthHeading` | **必填**，靠好时的艏向（协议原文"靠泊艏向"）：90 | 可不填；到离泊点后要转到的艏向，不填就不转 |
 | `berthSpeed` | 开到泊前点的航速，节，≤ 20 | 不使用 |
 | `berthDir` | 0（左侧靠） | 0 |
 | `berthType` / `berthWidth` / `berthLength` | 2 / 6.5 / 8.0（目前不使用，桥会告警） | 同左 |
 | `areasCount` / `areas` | 0 / `[]` | 同左 |
 
-完成回 0052：靠泊 `{"travelId": …, "taskType": 2, "taskFinish": 4}`，离泊 `{"travelId": …, "taskType": 1, "taskFinish": 3}`。协议原文的 0052 只有 1、2 两个完成码，3、4 是联调约定，要和上位机说清楚。
+完成回 0052：靠泊 `{"travelId": …, "taskType": 64, "taskFinish": 4}`，离泊 `{"travelId": …, "taskType": 65, "taskFinish": 3}`；`taskType` 原样带回收到的值（发旧编码就回旧编码）。完成码 3 离泊、4 靠泊已写进协议的 0052。
 
 约束：
 
@@ -131,11 +131,11 @@ ros2 topic echo /ladds/tx                 # 发给上位机的 0052 原文
 **现场的离泊报文**（船一开始就在泊位中心，从泊位中心直接到离泊点）：
 
 ```json
-{"travelId": …, "taskType": 1, "berthCenterLat": 39.941483710845375, "berthCenterLon": 116.33994070434356,
- "berthHeading": 90, "outBerthLat": 39.94148371, "outBerthLon": 116.34016105, "berthSpeed": 16, ...}
+{"travelId": …, "taskType": 65, "berthCenterLat": 38.830842, "berthCenterLon": 118.079308,
+ "berthHeading": 90, "outBerthLat": 38.83084201, "outBerthLon": 118.07952488, "berthSpeed": 16, ...}
 ```
 
-- 船在泊位中心 1 米内即受理。离泊分两段：先**保持船收到报文时的当前艏向**，从泊位中心平移到离泊点（巡航 0.5 米/秒、最后 1 米 0.1 米/秒）；到点后**原地转到 `berthHeading`**，停稳后回 `{"travelId": …, "taskType": 1, "taskFinish": 3}`。按现在的出生点（船头朝北），先向右舷横移 18.8 米到正东的离泊点，再右转 90 度到船头朝东。船头朝南时是向左舷移、再左转，桥不用改。
+- 船在泊位中心 1 米内即受理。离泊分两段：先**保持船收到报文时的当前艏向**，从泊位中心平移到离泊点（巡航 0.5 米/秒、最后 1 米 0.1 米/秒）；到点后**原地转到 `berthHeading`**，停稳后回 `{"travelId": …, "taskType": 65, "taskFinish": 3}`。按现在的出生点（船头朝北），先向右舷横移 18.8 米到正东的离泊点，再右转 90 度到船头朝东。船头朝南时是向左舷移、再左转，桥不用改。
 - 转艏时 `/wamv/navigation_status` 的 `berth.phase` 是 `TURN`，`reason` 依次是 `ALIGN`（定住位置转艏）、`MOVE`、`SETTLE`。
 - `berthHeading` 可以不填（null 或不带这个字段），这时到离泊点就结束，不转艏；`berthHeading` 与船的艏向相差在 2 度以内时也不转。
 - 协议原文 `berthHeading` 是"靠泊艏向"，即船靠好时船头朝向；离泊时它现在当"离泊后的艏向"用，这是联调约定，要和上位机说清楚。**靠泊必须按协议填**，否则船会按错的艏向进泊位。
@@ -145,7 +145,7 @@ ros2 topic echo /ladds/tx                 # 发给上位机的 0052 原文
 
 - 桥以**船收到报文时的位置**为泊位，保持当前艏向平移到 `outBerth`，再按 `berthHeading` 转艏（不填不转）。
 - 离泊点离船不在 0.5～30 米内（或桥 2 秒内没收到船位）时不平移，改成以 `berthSpeed` 开到离泊点的单点航路，同样回 `taskFinish: 3`；`/ladds/task_status` 里带"离泊不平移"的告警和原因。
-- 靠泊（`taskType` 2/4）不给 `berthCenter` 时按单点航路开到 `outBerth`。
+- 靠泊（`taskType` 64，旧编码 2/4）不给 `berthCenter` 时按单点航路开到 `outBerth`。
 
 ## 4. 推荐的联调顺序
 
@@ -154,8 +154,8 @@ ros2 topic echo /ladds/tx                 # 发给上位机的 0052 原文
 | 顺序 | 文件 | 内容 | 期望的 0052 |
 | --- | --- | --- | --- |
 | 1 | [ladds-wamv-1-route-out.json](examples/ladds-wamv-1-route-out.json) | 0211，3 个航点，从出生点向西开到约 400 米外 | `travelId` 301，`taskFinish` 1 |
-| 2 | [ladds-wamv-2-berth.json](examples/ladds-wamv-2-berth.json) | 0212 靠泊，从 400 米外 20 节开回泊前点，横移进泊位 | 302，`taskType` 2，`taskFinish` 4 |
-| 3 | [ladds-wamv-3-unberth.json](examples/ladds-wamv-3-unberth.json) | 0212 离泊，横移回泊前点 | 303，`taskType` 1，`taskFinish` 3 |
+| 2 | [ladds-wamv-2-berth.json](examples/ladds-wamv-2-berth.json) | 0212 靠泊，从 400 米外 20 节开回泊前点，横移进泊位 | 302，`taskType` 64，`taskFinish` 4 |
+| 3 | [ladds-wamv-3-unberth.json](examples/ladds-wamv-3-unberth.json) | 0212 离泊，横移回泊前点 | 303，`taskType` 65，`taskFinish` 3 |
 | 4 | [ladds-wamv-4-route-away.json](examples/ladds-wamv-4-route-away.json) | 0211，3 个航点，离开泊位区 | 304，`taskFinish` 1 |
 
 每一步等上一步的 0052 回来再发。航点坐标（地图坐标，米）：航路 1 是 (-100, -10) → (-250, -80) → (-400, -10)；航路 4 是 (0, -40) → (-200, -40) → (-350, 40)；泊前点 (65, -5)，靠好船心 (65, 8.25)。

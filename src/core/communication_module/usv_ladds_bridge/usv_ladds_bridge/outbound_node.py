@@ -16,7 +16,7 @@ from usv_navigation_interfaces.msg import ModuleHeartbeat
 from .config import BridgeConfig, HeaderCache, split_topics, validate_obstacle_payload
 from .envelope import ENVELOPE_TOPICS, prepare_outbound_payload
 from .module_status import STATUS_CHECK_PERIOD, ModuleStatusTracker
-from .ownship import ownship_payload_from_odometry
+from .ownship import OwnshipEncoder
 from .thrust import WATCHDOG_PERIOD, ThrustForwarder, zero_thrust_content
 from common.geodesy import GeoReference
 
@@ -51,6 +51,8 @@ class LaDDSOutboundNode(Node):
             config.origin_longitude,
             config.origin_altitude,
         )
+        # 0411 的加速度和艏向角加速度由相邻两条里程计差分得到，编码器要跨消息保留上一条。
+        self._ownship_encoder = OwnshipEncoder(self._origin)
         self._ownship_json_publisher = None
         if config.ownship_json_topic:
             self._ownship_json_publisher = self.create_publisher(
@@ -282,7 +284,7 @@ class LaDDSOutboundNode(Node):
     def _on_ownship(self, message: Odometry) -> None:
         """仿真真值 odom 编成 0411 发到 LaDDS，并发布给接收节点订阅。"""
         try:
-            payload = ownship_payload_from_odometry(message, self._origin)
+            payload = self._ownship_encoder.encode(message)
             encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             self._header_cache.store(
                 message.header.stamp,

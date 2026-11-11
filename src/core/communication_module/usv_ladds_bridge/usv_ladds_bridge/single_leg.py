@@ -147,8 +147,8 @@ def parse_single_leg(text: str, origin: GeoReference) -> SingleLeg:
 def make_completion(leg: SingleLeg) -> dict:
     """Build the documented bare completion business object.
 
-    0212 echoes its task type; departure (1 or 3) finishes with 3 and berthing
-    (2 or 4) with 4. 0211 taskType 80
+    0212 echoes its task type as received; departure (65, legacy 1 or 3) finishes
+    with 3 and berthing (64, legacy 2 or 4) with 4. 0211 taskType 80
     echoes 80. Ordinary routes stay travelId plus taskFinish only.
     """
     payload = {

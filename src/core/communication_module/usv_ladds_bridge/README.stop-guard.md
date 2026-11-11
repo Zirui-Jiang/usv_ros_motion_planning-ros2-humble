@@ -9,9 +9,9 @@
 | --- | --- | --- |
 | `0211` | `taskType: 16`、1–255 个航点 | 正常航路；最终点到达且低速后回一次 `0052`，`taskFinish: 1` |
 | `0211` | `taskType: 80`、1–255 个航点 | 到最终点进入值守时回一次 `0052`，`taskType: 80`、`taskFinish: 2`，随后持续定点微控 |
-| `0212` | `outBerthLat`/`outBerthLon` 格式：`taskType` `1`/`3` 离泊、`2`/`4` 靠泊；旧 `points` 格式：`3` 离泊或 `4` 靠泊、`count: 1` 的单导航点 | `berthCenterLat`/`berthCenterLon` 都为 null 时：离泊以船当前位置为泊位平移离泊（离泊点须在船 0.5～30 米内，否则退回单点航路），靠泊当普通单点航路；给了泊位中心（只限 `outBerth` 格式）时按矢量平移靠离泊执行，靠泊还必须给 `berthHeading`。离泊先保持船的当前艏向平移，到离泊点再原地转到 `berthHeading`（可不给，不给不转）。两种方式都在停稳后回一次 `0052`，离泊 `taskFinish: 3`、靠泊 `taskFinish: 4`，并回传本次 `taskType` |
+| `0212` | `outBerthLat`/`outBerthLon` 格式：`taskType` `65` 离泊、`64` 靠泊（1110 版），旧编码 `1`/`3` 离泊、`2`/`4` 靠泊仍照收；旧 `points` 格式：`65`/`3` 离泊或 `64`/`4` 靠泊、`count: 1` 的单导航点 | `berthCenterLat`/`berthCenterLon` 都为 null 时：离泊以船当前位置为泊位平移离泊（离泊点须在船 0.5～30 米内，否则退回单点航路），靠泊当普通单点航路；给了泊位中心（只限 `outBerth` 格式）时按矢量平移靠离泊执行，靠泊还必须给 `berthHeading`。离泊先保持船的当前艏向平移，到离泊点再原地转到 `berthHeading`（可不给，不给不转）。两种方式都在停稳后回一次 `0052`，离泊 `taskFinish: 3`、靠泊 `taskFinish: 4`，并回传本次 `taskType` |
 | `0332` | 不看内容，空包也算 | 立即打断航路/值守/定点位控/0212，主动刹停；停稳后零输出，不保持原地 |
-| `0331` | `taskId`、`cmdNum`、`platform`、`longitude`、`latitude`、`heading` | 定点位控：开到该点并保持，见 [README](README.md#算法协议-1109-版) |
+| `0331` | `taskId`、`cmdNum`、`platform`、`longitude`、`latitude`、`heading` | 定点位控：开到该点并保持，见 [README](README.md#算法协议-1109--1110--1111-版) |
 
 0332 不要求经纬度、艏向或时长，也不校验内容。
 

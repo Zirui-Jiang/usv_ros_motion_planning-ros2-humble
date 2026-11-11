@@ -28,6 +28,8 @@ class BridgeConfig:
     stop_receive_topic: str = ""
     # 0331 定点位控；为空时不订阅。停船主题（stop_receive_topic，0332）不看内容，收到就刹停。
     position_hold_receive_topic: str = ""
+    # 0235 任务终止（1111 版）；为空时不订阅。
+    terminate_receive_topic: str = ""
     berth_receive_topic: str = ""
     ownship_receive_topic: str = "0411"
     obstacle_receive_topic: str = "0141"
@@ -109,6 +111,7 @@ class BridgeConfig:
             receive_topic=str(values.get("receive_topic", "0211")),
             stop_receive_topic=str(values.get("stop_receive_topic", "")),
             position_hold_receive_topic=str(values.get("position_hold_receive_topic", "")),
+            terminate_receive_topic=str(values.get("terminate_receive_topic", "")),
             berth_receive_topic=str(values.get("berth_receive_topic", "")),
             ownship_receive_topic=str(values.get("ownship_receive_topic", "0411")),
             obstacle_receive_topic=str(values.get("obstacle_receive_topic", "0141")),
@@ -315,15 +318,17 @@ class BridgeConfig:
             self.obstacle_receive_topic,
             self.full_route_receive_topic,
         }
-        if self.position_hold_receive_topic:
-            if not self.position_hold_receive_topic.strip():
-                raise ValueError("position_hold_receive_topic must be empty or a non-blank topic")
-            if self.position_hold_receive_topic in receive_topics:
-                raise ValueError(
-                    "position_hold_receive_topic must be different from the other receive topics"
-                )
+        for name in ("position_hold_receive_topic", "terminate_receive_topic"):
+            topic = getattr(self, name)
+            if not topic:
+                continue
+            if not topic.strip():
+                raise ValueError(f"{name} must be empty or a non-blank topic")
+            if topic in receive_topics:
+                raise ValueError(f"{name} must be different from the other receive topics")
+            receive_topics = receive_topics | {topic}
         for topic in split_topics(self.extra_send_topics):
-            if topic in receive_topics | {self.position_hold_receive_topic}:
+            if topic in receive_topics:
                 raise ValueError(f"extra_send_topics must not contain receive topic {topic}")
 
     # 障碍栅格参数：分辨率、半径和系数必须为正的有限数，超时为 0 表示不清空。
@@ -464,10 +469,13 @@ def receive_channel(
     berth_topic: str = "",
     full_route_topic: str = "",
     position_hold_topic: str = "",
+    terminate_topic: str = "",
 ) -> Optional[str]:
     """Route by transport metadata; preserve generic bridge when stop is disabled."""
     if position_hold_topic and topic == position_hold_topic:
         return "position_hold"
+    if terminate_topic and topic == terminate_topic:
+        return "terminate"
     if ownship_topic and topic == ownship_topic:
         return "ownship"
     if obstacle_topic and topic == obstacle_topic:

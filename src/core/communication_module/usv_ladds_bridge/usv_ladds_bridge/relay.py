@@ -293,6 +293,11 @@ def _parser() -> argparse.ArgumentParser:
         help="optional position hold subscription, e.g. 0331",
     )
     parser.add_argument(
+        "--terminate-receive-topic",
+        default="",
+        help="optional task terminate/continue subscription, e.g. 0235",
+    )
+    parser.add_argument(
         "--extra-send-topics",
         default="",
         help="comma-separated extra publications, e.g. 0001,0234,0236,0237",
@@ -364,6 +369,7 @@ def main() -> None:
         full_route_receive_topic=args.full_route_receive_topic,
         segment_send_topic=args.segment_send_topic,
         position_hold_receive_topic=args.position_hold_receive_topic,
+        terminate_receive_topic=args.terminate_receive_topic,
         extra_send_topics=split_topics(args.extra_send_topics),
         src=args.src,
         dst=args.dst,

@@ -152,7 +152,7 @@ bash scripts/start_ladds_route.bash
     "packageSeq": 1,
     "packageType": 0,
     "recvPlatform": 1001,
-    "sendPlatform": 1000,
+    "sendPlatform": 1001,
     "time": "2026-09-01 09:48:43.950"
   },
   "content": {"travelId": 53, "taskFinish": 1}

@@ -26,6 +26,20 @@ def test_library_path_falls_back_to_environment():
     assert config.library_path == "/opt/ladds/lib/libladds.so"
 
 
+# 0235 任务终止（1111 版）有自己的接收主题和分派；不能和其他接收主题重名，也不能出现在发送主题里。
+def test_terminate_subscription_routing_and_validation():
+    config = BridgeConfig.from_mapping({'stop_receive_topic': '0332', 'terminate_receive_topic': '0235'})
+    assert receive_channel('0235', config.receive_topic, config.stop_receive_topic,
+                           terminate_topic=config.terminate_receive_topic) == 'terminate'
+    assert receive_channel('0235', config.receive_topic, config.stop_receive_topic) is None
+    with pytest.raises(ValueError, match='terminate_receive_topic must be different'):
+        BridgeConfig.from_mapping({'stop_receive_topic': '0332', 'terminate_receive_topic': '0332'})
+    with pytest.raises(ValueError, match='terminate_receive_topic must be different'):
+        BridgeConfig.from_mapping({'position_hold_receive_topic': '0331', 'terminate_receive_topic': '0331'})
+    with pytest.raises(ValueError, match='extra_send_topics'):
+        BridgeConfig.from_mapping({'terminate_receive_topic': '0235', 'extra_send_topics': '0001,0235'})
+
+
 def test_optional_stop_subscription_has_explicit_topic_routing():
     config = BridgeConfig.from_mapping({'stop_receive_topic': '0331'})
     assert receive_channel('0331', config.receive_topic, config.stop_receive_topic) == 'stop'
@@ -322,6 +336,10 @@ def test_bridge_yaml_keeps_ladds_topic_ids_as_strings():
         "/ladds/full_route_rx")
     assert route["usv_ladds_route"]["ros__parameters"]["segment_topic"] == "/ladds/segment_tx"
     assert route["usv_ladds_rx"]["ros__parameters"]["extra_send_topics"].endswith("COLTYP,OSBHV,OSCA,OSJET")
+    assert {"0612", "0012"} <= set(route["usv_ladds_rx"]["ros__parameters"]["extra_send_topics"].split(","))
+    assert route["usv_ladds_rx"]["ros__parameters"]["terminate_receive_topic"] == "0235"
+    assert (route["usv_ladds_route"]["ros__parameters"]["drive_mode"],
+            route["usv_ladds_route"]["ros__parameters"]["control_permission"]) == (0, 6)
     assert route["usv_ladds_ccs"]["ros__parameters"]["navigation_namespace"] == "/otter"
     BridgeConfig.from_mapping(route["usv_ladds_rx"]["ros__parameters"])
     for filename in ("bridge.yaml", "route.yaml", "single_leg.yaml"):

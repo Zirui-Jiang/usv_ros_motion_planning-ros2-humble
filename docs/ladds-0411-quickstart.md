@@ -67,8 +67,8 @@ ownship_receive_topic: "0411"
 ownship_input_topic: "/otter/odom_gt"
 ownship_json_topic: "/ladds/ownship"
 ownship_output_topic: "/otter/odom"
-origin_latitude: 30.5453
-origin_longitude: 114.392931
+origin_latitude: 38.8344490782
+origin_longitude: 118.0736879939
 origin_altitude: 0.0
 ```
 
@@ -85,28 +85,52 @@ origin_altitude: 0.0
     "packageSeq": 1,
     "packageType": 0,
     "recvPlatform": 1001,
-    "sendPlatform": 1000,
+    "sendPlatform": 1001,
     "time": "2026-09-01 09:48:43.950"
   },
   "content": {
     "longitude": 114.392931,
     "latitude": 30.5453,
+    "height": 0.0,
     "speed": 3.89,
+    "course": 92.1,
     "heading": 90.0,
-    "angularZ": 5.73
+    "headingAcc": 0.0,
+    "eastSpeed": 3.887,
+    "northSpeed": -0.142,
+    "verticalSpeed": 0.0,
+    "pitch": 0.3,
+    "rolling": -0.1,
+    "angularX": 0.0,
+    "angularY": 0.0,
+    "angularZ": 5.73,
+    "accX": 0.02,
+    "accY": 0.0,
+    "accZ": 0.0,
+    "deviceState": 1
   }
 }
 ```
 
-- `longitude`、`latitude`：WGS84 十进制度；
-- `speed`：节，保留纵向速度的正负号，反向航行时为负值；
-- `heading`：真北为 0°，顺时针增加；
-- `angularZ`：度每秒。
+发布节点按算法协议 1109 发全部 19 个字段，顺序同协议（2026-11-10 起；之前只发经纬度、`speed`、`heading`、`angularZ` 五个）：
 
-业务对象没有时间戳和横漂速度；发出时刻写在 `head.time`。接收节点订内部 `/ladds/ownship` 时，用发布节点缓存的源
+- `longitude`、`latitude`：WGS84 十进制度；`height`：水面艇按协议填 0；
+- `speed`：节，保留纵向速度的正负号，反向航行时为负值；
+- `course`：对地航迹向，真北为 0°、顺时针增加；对地速度低于 0.05 米/秒时取艏向；
+- `heading`：真北为 0°，顺时针增加；
+- `eastSpeed`、`northSpeed`、`verticalSpeed`：对地速度的东、北、上分量，节；
+- `pitch`：度，艏向上为正；`rolling`：度，右舷向下为正（协议定义）；
+- `angularX`、`angularY`、`angularZ`：度每秒，按 ROS 船体轴（X 向前、Y 向左、Z 向上），`angularZ` 逆时针为正。
+  协议没写这三项的正方向；它给纵摇、横摇定的正方向对应"X 向前、Y 向右、Z 向下"，如果协议方确认用那套轴，Y、Z 两项要取反；
+- `accX`、`accY`、`accZ`：米每二次方秒，同一套船体轴，是相邻两条里程计对地速度差分得到的运动加速度，不含重力；
+- `headingAcc`：艏向角速度（顺时针为正）的变化率，度每二次方秒，同样靠差分。协议此项写的单位是"度/s"，按字段名当角加速度处理；
+  两条里程计间隔超过 1 秒、时间不前进或没有时间戳时，差分量报 0；
+- `deviceState`：1（正常），仿真真值始终有效。
+
+业务对象没有时间戳；发出时刻写在 `head.time`。接收节点订内部 `/ladds/ownship` 时，用发布节点缓存的源
 odom 头（stamp / frame_id / child_frame_id）回填，以便和 `fake_localization` 的 TF
 对齐。从 DDS 收到的外部 0411 使用接收节点时钟和配置的 `ownship_frame_id`。
-解回的 `twist.linear.y` 固定为 0。
+接收节点只用经纬度、`speed`、`heading`、`angularZ`，其余字段忽略；解回的 `twist.linear.y` 仍固定为 0。
 
 附件中的二进制定点精度暂不在 ROS JSON 层量化。
 

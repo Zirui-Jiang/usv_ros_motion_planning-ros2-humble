@@ -107,6 +107,9 @@ class LaDDSInboundNode(Node):
         self._position_hold_rx_publisher = self.create_publisher(
             String, "/ladds/position_hold_rx", config.queue_depth
         )
+        self._terminate_rx_publisher = self.create_publisher(
+            String, "/ladds/terminate_rx", config.queue_depth
+        )
         self._berth_rx_publisher = self.create_publisher(
             String, "/ladds/berth_rx", config.queue_depth
         )
@@ -398,10 +401,14 @@ class LaDDSInboundNode(Node):
                 config.berth_receive_topic,
                 config.full_route_receive_topic,
                 position_hold_topic=config.position_hold_receive_topic,
+                terminate_topic=config.terminate_receive_topic,
             )
             if channel == "position_hold":
                 self.get_logger().info(f"收到 {packet.topic} 定点位控，交给航路适配节点")
                 self._position_hold_rx_publisher.publish(text_message)
+            elif channel == "terminate":
+                self.get_logger().info(f"收到 {packet.topic} 任务终止/继续，交给航路适配节点")
+                self._terminate_rx_publisher.publish(text_message)
             elif channel == "berth":
                 self._berth_rx_publisher.publish(text_message)
             elif channel == "full_route":
@@ -478,6 +485,7 @@ def _create_client(
         receive_topic=config.receive_topic,
         stop_receive_topic=config.stop_receive_topic,
         position_hold_receive_topic=config.position_hold_receive_topic,
+        terminate_receive_topic=config.terminate_receive_topic,
         berth_receive_topic=config.berth_receive_topic,
         ownship_receive_topic=config.ownship_receive_topic,
         obstacle_receive_topic=config.obstacle_receive_topic,

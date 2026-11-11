@@ -14,6 +14,7 @@ from builtin_interfaces.msg import Time
 from usv_ladds_bridge.leg_state import LegBook
 from usv_ladds_bridge.stop_task import StopExecution
 from usv_ladds_bridge.route_node import RouteNode
+from usv_ladds_bridge.task_feedback import make_permission
 from usv_navigation_interfaces.srv import Berth
 from common.geodesy import GeoReference
 
@@ -134,6 +135,7 @@ class _Harness:
         self.topic_tx = _Publisher()
         self.vessel_pose = None
         self.vessel_pose_at = float('-inf')
+        self.vessel_speed = 0.
         self.track_error_alarm_distance = 50.0
         self.command_number = 0
         self.local_path = ()
@@ -145,6 +147,9 @@ class _Harness:
         self.keepout_at = float('-inf')
         self.keepout_margin = 5.0
         self.position_hold_speed = 4.0
+        self.permission = make_permission(1001, 0, 6)
+        self.terminate_pending = False
+        self.terminating = None
 
     def __getattr__(self, name):
         method = getattr(RouteNode, name, None)
@@ -904,7 +909,7 @@ def _sent(node, topic):
     return [message['content'] for message in node.topic_tx.messages if message['topic'] == topic]
 
 
-# 决策受理时回 0001 接收、0236 和第一包 0234；0001、0236 只发一次，到达后再发一包结束的 0234。
+# 决策受理时回 0001 接收、0236 和第一包 0234；0001、0236 只发一次，到达后再发一包结束的 0234。0236 的 taskType 回 0211 下发的 16。
 def test_acceptance_reports_receipt_feedback_and_execution_once():
     node = _Harness()
     node.vessel_pose, node.vessel_pose_at = (0.0, 0.0, 0.0), time.monotonic()
@@ -914,18 +919,28 @@ def test_acceptance_reports_receipt_feedback_and_execution_once():
     _accept(node)
     assert _sent(node, '0001') == [{'state': 1}]
     feedback = _sent(node, '0236')
-    assert len(feedback) == 1 and feedback[0]['taskType'] == 2 and feedback[0]['cmdNum'] == 0
-    assert feedback[0]['taskState'] == 1 and feedback[0]['platform'] == 1000
+    assert len(feedback) == 1 and feedback[0]['taskType'] == 16 and feedback[0]['cmdNum'] == 0
+    assert feedback[0]['taskState'] == 1 and feedback[0]['platform'] == 1001
     assert feedback[0]['totalCount'] == feedback[0]['pathTrackCount'] == 3
     assert [point['id'] for point in feedback[0]['pathTrackPoints']] == [1, 2, 3]
-    assert _sent(node, '0234') == [{'taskstate': 1, 'tasktype': 2, 'taskPointIndex': 0,
+    assert _sent(node, '0234') == [{'taskState': 1, 'taskType': 16, 'taskPointIndex': 0,
                                     'trackErrorAlarm': 0, 'isAvoidingObstacle': 0}]
     assert record.start_position == (0.0, 0.0)
     node._navigation(_progress_status(record, 1))
     assert len(_sent(node, '0001')) == 1 and len(_sent(node, '0236')) == 1
     node._navigation(_progress_status(record, 3, state='GOAL_REACHED'))
-    assert _sent(node, '0234')[-1]['taskstate'] == 2
+    assert _sent(node, '0234')[-1]['taskState'] == 2
     assert len(_sent(node, '0001')) == 1
+
+
+# 1110 版 0234 的任务类型：0211 原样报 taskType，0212 统一报 64 靠泊 / 65 离泊（旧编码也换算），0331 报 48 动力定位。
+@pytest.mark.parametrize('protocol, task_type, expected', [
+    ('0211', 16, 16), ('0211', 17, 17), ('0211', 20, 20), ('0211', 80, 80),
+    ('0212', 64, 64), ('0212', 65, 65), ('0212', 2, 64), ('0212', 4, 64), ('0212', 1, 65), ('0212', 3, 65),
+    ('0331', 80, 48)])
+def test_execution_task_type_uses_protocol_1110_codes(protocol, task_type, expected):
+    record = SimpleNamespace(leg=SimpleNamespace(protocol=protocol, task_type=task_type))
+    assert _Harness()._execution_type(record) == expected
 
 
 # 报文无效、决策拒绝都回 0001 拒绝，不发 0236、0234。
@@ -960,7 +975,24 @@ def test_superseded_and_stopped_routes():
     _accept(node)
     assert _sent(node, '0001') == [{'state': 0}, {'state': 1}]
     node._receive_stop(SimpleNamespace(data='{}'))
-    assert record.state == 'ABORTED' and _sent(node, '0234')[-1]['taskstate'] == 2
+    assert record.state == 'ABORTED' and _sent(node, '0234')[-1]['taskState'] == 2
+
+
+def _task_reports(node):
+    return [message for message in node.topic_tx.messages if message['topic'] not in ('0612', '0012')]
+
+
+# 0612 推进设备权限状态、0012 平台状态不管有没有任务都每秒发一条：执行平台 1001、无人、自主；
+# 没有新鲜船位时转速按航速 0 估算为 600。
+def test_permission_is_reported_every_second_without_a_task():
+    node = _Harness()
+    node._report_second()
+    node.vessel_speed = 10 * 1852.0 / 3600.0
+    node.vessel_pose, node.vessel_pose_at = (0.0, 0.0, 0.0), time.monotonic()
+    node._report_second()
+    assert _sent(node, '0612') == [{'platform': 1001, 'driveMode': 0, 'currentPermission': 6}] * 2
+    assert [status['propellerRPM1'] for status in _sent(node, '0012')] == [600, 855]
+    assert _task_reports(node) == [] and node.progress_tx.messages == []
 
 
 # 每秒上报：0053 当前航点、0234、0237；还没受理时不发，结束后不发。
@@ -969,7 +1001,7 @@ def test_second_reports_while_active():
     node._receive(_message(travel_id=61, points=_multi_points()))
     record = node.book.active
     node._report_second()
-    assert node.progress_tx.messages == [] and node.topic_tx.messages == []
+    assert node.progress_tx.messages == [] and _task_reports(node) == []
     _accept(node)
     node.vessel_pose, node.vessel_pose_at = (0.0, 0.0, 0.0), time.monotonic()
     node.local_path = ((0.0, 0.0), (40.0, 40.0), (83.0, 91.0))
@@ -979,13 +1011,15 @@ def test_second_reports_while_active():
     assert node.progress_tx.messages[before:] == [{'travelId': 61, 'taskIndex': 1}]
     assert _sent(node, '0234')[-1]['taskPointIndex'] == 1
     execution = _sent(node, '0237')[-1]
+    # 0211 报文头没带 recvPlatform 时，0237 的执行平台填本侧 1001。
+    assert execution['platform'] == 1001
     assert execution['currentLeg'] == 1 and execution['count'] == 3
     assert [point['type'] for point in execution['points']] == [0, 1, 6]
     assert execution['totalRemainVoyage'] >= execution['remainVoyage'] > 0
     node._navigation(_progress_status(record, 3, state='GOAL_REACHED'))
-    before = (len(node.progress_tx.messages), len(node.topic_tx.messages))
+    before = (len(node.progress_tx.messages), len(_task_reports(node)))
     node._report_second()
-    assert (len(node.progress_tx.messages), len(node.topic_tx.messages)) == before
+    assert (len(node.progress_tx.messages), len(_task_reports(node))) == before
 
 
 # 航迹误差过大才报警；避碰机动时船有意离开航线，不报。
@@ -1028,22 +1062,22 @@ def test_position_hold_reports_until_replaced():
     _accept(node)
     assert _sent(node, '0001') == []
     feedback = _sent(node, '0236')
-    assert len(feedback) == 1 and feedback[0]['taskType'] == 6
+    assert len(feedback) == 1 and feedback[0]['taskType'] == 48
     assert (feedback[0]['cmdNum'], feedback[0]['platform'], feedback[0]['expectedHeading']) == (7, 1000, 90.0)
-    assert _sent(node, '0234') == [{'taskstate': 1, 'tasktype': 6, 'taskPointIndex': 0,
+    assert _sent(node, '0234') == [{'taskState': 1, 'taskType': 48, 'taskPointIndex': 0,
                                     'trackErrorAlarm': 0, 'isAvoidingObstacle': 0}]
     assert node.hold_tx.messages[-1]['heading'] == 90.0
     assert node.hold_tx.messages[-1]['x'] == pytest.approx(100.0, abs=0.01)
     node._navigation(_status(request_id=record.request_id, state='GUARDING', task_id=7,
                              waypoint_count=1, waypoint_index=1))
     assert node.tx.messages == [] and node.holding_record is record
-    assert all(item['taskstate'] == 1 for item in _sent(node, '0234'))
+    assert all(item['taskState'] == 1 for item in _sent(node, '0234'))
     before = len(_sent(node, '0234'))
     node._report_second()
-    assert len(_sent(node, '0234')) == before + 1 and _sent(node, '0234')[-1]['taskstate'] == 1
+    assert len(_sent(node, '0234')) == before + 1 and _sent(node, '0234')[-1]['taskState'] == 1
     assert node.progress_tx.messages == [] and _sent(node, '0237') == []
     node._receive(_message())
-    assert _sent(node, '0234')[-1]['taskstate'] == 2 and node.hold_tx.messages[-1] == {}
+    assert _sent(node, '0234')[-1]['taskState'] == 2 and node.hold_tx.messages[-1] == {}
     assert node.holding_record is None
 
 
@@ -1057,7 +1091,7 @@ def test_stop_ends_position_hold():
     node._navigation(_status(request_id=record.request_id, state='GUARDING', task_id=7,
                              waypoint_count=1, waypoint_index=1))
     node._receive_stop(SimpleNamespace(data='{}'))
-    assert node.holding_record is None and _sent(node, '0234')[-1]['taskstate'] == 2
+    assert node.holding_record is None and _sent(node, '0234')[-1]['taskState'] == 2
     assert node.hold_tx.messages[-1] == {} and len(node.stop_client.requests) == 1
 
 
@@ -1067,7 +1101,7 @@ def test_position_hold_replaced_before_arrival():
     node._receive_position_hold(_hold_message())
     _accept(node)
     node._receive_stop(SimpleNamespace(data='{}'))
-    assert _sent(node, '0234')[-1]['taskstate'] == 2 and node.hold_tx.messages[-1] == {}
+    assert _sent(node, '0234')[-1]['taskState'] == 2 and node.hold_tx.messages[-1] == {}
 
 
 # 无效的 0331 不打断正在执行的任务，也不再当刹车。
@@ -1172,3 +1206,93 @@ def test_no_track_alarm_while_detouring_around_a_keepout():
     node.vessel_pose, node.vessel_pose_at = (0.4 * x + 80.0, 0.4 * y - 80.0, 0.0), time.monotonic()
     node._report_second()
     assert _sent(node, '0234')[-1]['trackErrorAlarm'] == 0
+
+
+# 0235 任务终止/继续（1111 版）的报文。
+def _terminate_message(terminate=1):
+    return SimpleNamespace(data=json.dumps({'head': {'sendPlatform': 1000}, 'content': {
+        'platform': 1001, 'taskTerminate': terminate}}))
+
+
+# 0235 终止正在执行的航线：取消导航（零推力，不刹车），确认后发结束的 0234 和 taskState 2 的 0236，不发 0052。
+def test_terminate_cancels_the_running_route_and_reports_it_ended():
+    node = _Harness()
+    node._receive(_message(travel_id=61, points=_multi_points()))
+    record = node.book.active
+    _accept(node)
+    assert [item['taskState'] for item in _sent(node, '0236')] == [1]
+    node._receive_terminate(_terminate_message())
+    assert len(node.cancel_client.requests) == 1 and node.stop_client.requests == []
+    node.cancel_client.futures[0].resolve(success=True, message='zero thrust active')
+    assert node.book.active is None
+    assert (record.state, record.reason) == ('ABORTED', 'Terminated by 0235')
+    assert _sent(node, '0234')[-1]['taskState'] == 2
+    feedback = _sent(node, '0236')
+    assert [item['taskState'] for item in feedback] == [1, 2]
+    assert feedback[-1]['pathTrackCount'] == 3
+    assert node.tx.messages == [] and node.terminating is None
+
+
+# 决策还没受理就收到终止：等受理（有了任务号）再取消，免得迟到的受理把任务顶回来。
+def test_terminate_before_acceptance_waits_for_the_task_id():
+    node = _Harness()
+    node._receive(_message(travel_id=62))
+    node._receive_terminate(_terminate_message())
+    assert node.terminate_pending and node.cancel_client.requests == []
+    _accept(node)
+    node._tick()
+    assert len(node.cancel_client.requests) == 1 and not node.terminate_pending
+
+
+# 还在排队、没开始执行的任务直接作废；后面再来的新任务照常执行。
+def test_terminate_drops_a_queued_route_and_a_later_route_still_runs():
+    node = _Harness()
+    node.client.ready = False
+    node._receive(_message(travel_id=63))
+    queued = node.waiting_record
+    node._receive_terminate(_terminate_message())
+    assert node.waiting_record is None and queued.state == 'ABORTED'
+    assert node.cancel_client.requests == [] and _sent(node, '0001') == [{'state': 0}]
+    node.client.ready = True
+    node._receive(_message(travel_id=64))
+    assert node.book.active is not None and node.book.active.leg.travel_id == 64
+
+
+# 0235 任务继续：不动当前任务，发一次 taskState 1 的 0236；没有任务时什么都不发、不取消。
+def test_continue_resends_the_running_feedback_and_terminate_without_a_task_is_a_no_op():
+    node = _Harness()
+    node._receive_terminate(_terminate_message())
+    node._receive_terminate(_terminate_message(0))
+    assert node.cancel_client.requests == [] and _sent(node, '0236') == []
+    assert [state for state, _, _ in node.notices[-2:]] == ['TASK_TERMINATE', 'TASK_CONTINUE']
+    node._receive(_message(travel_id=65, points=_multi_points()))
+    record = node.book.active
+    _accept(node)
+    node._receive_terminate(_terminate_message(0))
+    assert node.book.active is record and node.cancel_client.requests == []
+    assert [item['taskState'] for item in _sent(node, '0236')] == [1, 1]
+
+
+# 0331 定点位控也能终止：保持目标撤销，发结束的 0234 和阵位保持形式、taskState 2 的 0236。
+def test_terminate_ends_a_position_hold():
+    node = _Harness()
+    node._receive_position_hold(_hold_message())
+    record = node.book.active
+    _accept(node)
+    node._navigation(_status(request_id=record.request_id, state='GUARDING', task_id=7,
+                             waypoint_count=1, waypoint_index=1))
+    node._receive_terminate(_terminate_message())
+    assert node.hold_tx.messages[-1] == {} and _sent(node, '0234')[-1]['taskState'] == 2
+    node.cancel_client.futures[0].resolve(success=True, message='zero thrust active')
+    feedback = _sent(node, '0236')
+    assert [(item['taskType'], item['taskState']) for item in feedback] == [(48, 1), (48, 2)]
+    assert record.reason == 'Terminated by 0235'
+
+
+@pytest.mark.parametrize('content', [{'taskTerminate': 2}, {'taskTerminate': '1'}, {}, {'taskTerminate': True}])
+def test_invalid_terminate_is_dropped(content):
+    node = _Harness()
+    node._receive(_message(travel_id=66))
+    _accept(node)
+    node._receive_terminate(SimpleNamespace(data=json.dumps({'content': content})))
+    assert node.notices[-1][0] == 'INVALID_TASK' and node.cancel_client.requests == []

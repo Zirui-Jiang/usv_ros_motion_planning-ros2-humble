@@ -94,6 +94,6 @@ def test_configured_thrust_topic_gets_the_same_head():
         "packageSeq": 7,
         "packageType": 0,
         "recvPlatform": 1001,
-        "sendPlatform": 1000,
+        "sendPlatform": 1001,
         "time": "2026-09-24 10:15:03.250",
     }

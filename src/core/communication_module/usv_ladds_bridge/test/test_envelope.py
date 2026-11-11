@@ -29,7 +29,7 @@ def test_0411_0141_0052_and_0053_are_wrapped_with_the_same_head():
             "packageSeq": seq - 1,
             "packageType": 0,
             "recvPlatform": 1001,
-            "sendPlatform": 1000,
+            "sendPlatform": 1001,
             "time": "2026-09-01 09:48:43.950",
         }
     assert seq == 5
