@@ -50,3 +50,46 @@ path_planner:
   resample_ratio: 0.5
   # Hybrid A* 参数示例在同目录 hybrid_astar_planner_params.yaml。
   # 仅用 planner_name:=hybrid_astar 覆盖时采用共享默认值；保持本文件兼容旧任务应用。
+
+# 动态目标避碰（决策规划进程）：订阅目标列表，原航线与目标的预测间距不足时在原航线之上选一个机动
+# （改向 + 降速 + 保持时间），驶过让清后回到原航线；可按 COLREGs 8、13–19 分让路/直航。
+# 没有目标发布时不起作用。这里只列常调的项，全部参数、单位和含义见 docs/dynamic-collision-avoidance.md。
+collision_avoidance:
+  enabled: true
+  # 本船命名空间下的目标话题（usv_navigation_interfaces/TrackedTargetArray）。
+  targets_topic: perception/targets
+  # 要求的会遇净距（规则 8(d) 的安全距离）与碰撞净距，米（两船外接圆之间）；规划时再加 tracking_margin 留给跟踪误差。
+  safety_distance: 20.0
+  hard_distance: 5.0
+  tracking_margin: 5.0
+  # 候选机动推演时长与步长，秒。
+  horizon: 120.0
+  rollout_step: 1.0
+  # 候选机动：改向角（度，右舷为正）、航速系数、保持时间（秒）。
+  course_offsets_deg: [-90.0, -60.0, -45.0, -30.0, -15.0, 15.0, 30.0, 45.0, 60.0, 90.0]
+  speed_factors: [1.0, 0.5, 0.25]
+  hold_times: [15.0, 30.0, 60.0, 90.0]
+  # 按海事规则（8、13–19）分让路/直航并计入规则代价；false 时只按安全与代价选机动。
+  colregs_enabled: true
+  # 能见度不良（规则 19）：没有让路/直航之分，改向时不向左转避让正横前的船、不朝正横或正横后的船转。
+  restricted_visibility: false
+  # 直航船：原航线在这么多秒内会进入 硬净距 + stand_on_action_margin（米）时才自行避让（规则 17(b)）。
+  stand_on_action_time: 30.0
+  stand_on_action_margin: 10.0
+  # 局部规划方法（报告 4.5“VO 与 Predictive DWA”）：dwa 为 VO 预筛 + 预测型动态窗口，在可达航速—转艏角速度窗口里采样
+  # “转出 → 平行航线 → 驶过让清后转回”的整段机动，按机会约束与规则筛选、经济代价最小（默认）；vo_v1、dwa_v1、sbmpc 只作对照。
+  local_planner: dwa
+  # 目标预测（报告 4.7.2）：左右转弯模式的合计概率（0 为只按匀速），目标位置/航速/航向的一倍标准差（0 为按确定值）。
+  # 现在是没有感知侧跟踪器时的先验，感知给出模式概率和协方差后应换成实测值。
+  prediction_turn_probability: 0.2
+  position_sigma: 2.0
+  speed_sigma: 0.1
+  course_sigma_deg: 3.0
+  # 动态安全域在目标船首方向的放大倍数（1 为不扩张）。
+  bow_domain_factor: 1.5
+  # 要求净距、跟踪余量随本船计划航速放大：不小于 safety_time / tracking_time 秒的航程（16 节时约 49 米 / 12 米）。
+  safety_time: 6.0
+  tracking_time: 1.5
+  # 三自由度可达性校核、速度障碍预筛的开关。
+  reachability_enabled: true
+  velocity_obstacle_enabled: true

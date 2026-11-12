@@ -9,7 +9,7 @@ workspace="$(cd -- "$script_dir/.." && pwd -P)"
 default_base="$HOME/.local/share/usv_ros_motion_planning/base/install"
 # 显式给出的基线必须存在；未给出且本机旧基线也不存在时不加载底层。
 base_install="${LADDS_BASE_INSTALL:-}"
-packages=(common controller path_planner path_processor trajectory_planner
+packages=(common controller path_planner path_processor collision_avoidance trajectory_planner
           usv_navigation_interfaces usv_navigation usv_decision usv_control usv_ladds_bridge)
 
 usage() {

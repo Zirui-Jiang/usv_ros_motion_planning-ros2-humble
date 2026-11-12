@@ -38,7 +38,7 @@ COMPATIBILITY_MODULES = (
 )
 PROJECT_PACKAGES = (
     "usv_navigation", "usv_navigation_interfaces", "sim_env", "common",
-    "controller", "path_planner", "path_processor", "trajectory_planner", "perception",
+    "controller", "path_planner", "path_processor", "collision_avoidance", "trajectory_planner", "perception",
     "usv_decision", "usv_control", "usv_perception",
 )
 REMOVED_PACKAGES = ("mmwave_perception", "usv_radar_costmap", "usv_radar_interfaces")

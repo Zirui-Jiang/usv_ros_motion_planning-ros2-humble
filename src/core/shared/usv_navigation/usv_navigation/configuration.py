@@ -5,6 +5,7 @@ from dataclasses import asdict
 import math
 from pathlib import Path
 import yaml
+from collision_avoidance.config import DEFAULTS as AVOIDANCE_DEFAULTS, AvoidanceConfig
 from common.models import USVModel
 from controller.controller import validate_goal_distance_tolerance
 from controller.lateral_thrust import LateralThrust
@@ -159,6 +160,9 @@ DEFAULTS = {
 DEFAULTS.update({"dynamics." + k: v for k, v in asdict(USVModel()).items()})
 # 矢量平移控制器（靠离泊）：键和默认值取自控制器自身，内环默认沿用交付代码，船型专用值写在船模的控制 YAML 里。
 DEFAULTS.update({C + "translation_controller." + k: v for k, v in TranslationController.DEFAULTS.items()})
+# 动态目标避碰（决策规划进程使用）：键和默认值取自避碰算法包，YAML 写在 common_planner_params.yaml 的 collision_avoidance 段。
+AVOIDANCE_PREFIX = "collision_avoidance."
+DEFAULTS.update({AVOIDANCE_PREFIX + k: v for k, v in AVOIDANCE_DEFAULTS.items()})
 # 允许在线改动的是 PID 六个增益与 LOS 四个导引参数；模型、频率、容差等保持启动时值。
 HOT_PARAMETERS = frozenset(
     C + "pid_controller." + k for k in
@@ -212,7 +216,8 @@ def normalize_parameters(values):
             result[canonical] = present[0][1]
     # Original LQR YAML uses integer lists, whereas ROS declares double arrays.
     for key in (C + "lqr_controller.Q_matrix_diag", C + "lqr_controller.R_matrix_diag",
-                "path_planner.turning_radius_multipliers"):
+                "path_planner.turning_radius_multipliers",
+                *(AVOIDANCE_PREFIX + k for k, v in AVOIDANCE_DEFAULTS.items() if isinstance(v, list))):
         if key in result:
             value = result[key]
             if not isinstance(value, list) or any(type(v) not in (int, float) for v in value):
@@ -339,6 +344,8 @@ def validate_parameters(values):
     # 矢量平移控制器也随船模校验：内环配置、速度上限和推力包络；没有横向力的船模只校验配置本身。
     # 它的 sample_time 只是首拍和观测中断后的默认步长，实际步长取相邻观测时间戳之差，所以不要求等于控制周期。
     TranslationController(model, section(values, C + "translation_controller."))
+    # 避碰参数的取值范围（距离、时间为正，硬净距小于期望净距，候选集合不过大等）。
+    AvoidanceConfig.from_mapping(section(values, AVOIDANCE_PREFIX))
     return values
 
 

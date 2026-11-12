@@ -12,6 +12,7 @@ install(PROGRAMS
   scripts/usv_ladds_ccs_node
   scripts/usv_ladds_radar_node
   scripts/ladds_single_leg_node
+  scripts/usv_ladds_targets_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
