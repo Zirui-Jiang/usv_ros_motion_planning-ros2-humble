@@ -97,16 +97,22 @@ DEFAULTS = {
     # 能见度不良（规则 19，互不可见、只靠雷达等探测）：没有让路/直航之分，每条有风险的目标都要及早避让；
     # 改向时不向左转避让正横前的船（本船追越的船除外），也不朝正横或正横后的船转。
     "restricted_visibility": False,
-    # 对遇：两船航向接近相反（相差 180 度减 head_on_course_deg 以上），目标在本船艏向左舷 head_on_bearing_deg、
-    # 右舷 head_on_starboard_deg 以内（度）。右舷按 GB/T 46851 附录 C 取 6°，之外是右舷交叉（本船照样让路、向右转）；
-    # 左舷仍取 22.5°：附录 C 的 10° 之外按交叉会让两船都当自己是直航船，规则 14(c) 有疑问按对遇。
+    # 对遇：两船航向接近相反（相差 180 度减 head_on_course_deg 以上），目标在本船航向（见 encounter_reference）左舷
+    # head_on_bearing_deg、右舷 head_on_starboard_deg 以内（度）。右舷按 GB/T 46851 附录 C 取 6°，之外是右舷交叉（本船
+    # 照样让路、向右转）；左舷仍取 22.5°：附录 C 的 10° 之外按交叉会让两船都当自己是直航船，规则 14(c) 有疑问按对遇。
     "head_on_bearing_deg": 22.5,
     "head_on_starboard_deg": 6.0,
     "head_on_course_deg": 30.0,
+    # 判会遇局面时本船的方向（dwa；GB/T 46851 附录 C 按船舶航向划分，文献取速度矢量方向）：course 为船实际运动的方向，
+    # 即船体系速度 (u, v) 算出的对地航向（艏向 + 漂角），航速低于 static_speed 或没有速度时用艏向；heading 为此刻艏向；
+    # route 为沿原航线航行时取航线方向，只作对比。
+    "encounter_reference": "course",
     # 追越：从被追越船正横后 22.5 度以外（相对方位大于此值，度）赶上。
     "overtaking_sector_deg": 112.5,
     # 会遇时最近距离小于 期望净距×rule_distance_factor 才计较从哪一侧、是否横越船首。
     "rule_distance_factor": 3.0,
+    # 对遇、右舷交叉（及右舷特殊船）中继续执行向左的机动也记规则 14/15/18 的左转标志；false 时只记新出手的左转。
+    "rule_port_continue": True,
     # 原航线预测最近距离小于 期望净距×trigger_factor 时进入会遇并锁定局面；
     # 距离拉开且大于 期望净距×release_factor 时解除。目标消失超过 forget_time（秒）也解除。
     "trigger_factor": 1.0,
@@ -191,6 +197,13 @@ DEFAULTS = {
     "dwa_turn_rate": 0.08,
     "dwa_return_angle_deg": 25.0,
     "dwa_smooth": 0.5,
+    # dwa 急转折返（规则 8(b)、GB/T 46851 7.3.1 f）：相邻两次反向转弯都不小于 dwa_hook_turn_deg 度、中间直航不到
+    # dwa_hook_gap 秒的候选，排在没有折返的候选之后（安全上还有别的选择时不选）；gap 为 0 时不检查。
+    "dwa_hook_gap": 0.0,
+    # dwa 出手时机（秒）：>= 0 时，让路对象（和静止物）要到 GB/T 46851 附录 A 的碰撞危险临界时刻 T(DCRC) 前这么多秒才算要避让，
+    # 之前只记会遇局面、保向保速沿航线走；负数不用这道门，TCPA 进入 encounter_tcpa（或推演时域内最近距离不够）就出手。
+    "dwa_action_lead": -1.0,
+    "dwa_hook_turn_deg": 30.0,
     "dwa_speed_time_constant": 2.0,
     # dwa：评价时域（秒，回归段多半在 horizon 之外）、规划用不确定度传播到的时刻（秒，之后每拍用新测量重规划）、
     # 机会约束（安全域被突破的概率上限）与执行中复核时放宽到的概率（迟滞，免得在边界上来回换）。
@@ -198,6 +211,10 @@ DEFAULTS = {
     "dwa_uncertainty_time": 30.0,
     "dwa_breach_probability": 0.15,
     "dwa_keep_probability": 0.3,
+    # dwa 舷别锁定跟着会遇局面走：记住改向舷别时同时记下所针对各目标当时的局面。之后其中任一目标的局面变了（例如先按静止物
+    # 避让、随后判成对遇），或正在向左偏时出现了不在其内、规则要求向右的会遇，锁定作废：这一拍不只在原舷别找、刚开始的机动
+    # 也按规则复核、换舷不算规则 8 的换舷；仍决定继续原机动的，按此刻的局面重新锁定。false 时舷别锁定到目标不再被跟踪为止。
+    "dwa_side_by_situation": True,
     # dwa 的经济代价（米）：多走的航程 + weight_time × 耽误的时间按原航速折成的航程 + weight_turn × 累计转艏（弧度）。
     "dwa_weight_time": 1.0,
     "dwa_weight_turn": 20.0,
@@ -229,6 +246,7 @@ DEFAULTS = {
 
 # 局部规划方法：dwa 为默认，其余只作对照。
 LOCAL_PLANNERS = ("dwa", "vo_v1", "dwa_v1", "sbmpc")
+ENCOUNTER_REFERENCES = ("course", "heading", "route")
 
 # 角度类参数的取值范围（开区间下限、闭区间上限），度。
 _ANGLE_LIMITS = {
@@ -294,8 +312,10 @@ class AvoidanceConfig:
     head_on_bearing_deg: float
     head_on_starboard_deg: float
     head_on_course_deg: float
+    encounter_reference: str
     overtaking_sector_deg: float
     rule_distance_factor: float
+    rule_port_continue: bool
     trigger_factor: float
     release_factor: float
     forget_time: float
@@ -345,11 +365,15 @@ class AvoidanceConfig:
     dwa_turn_rate: float
     dwa_return_angle_deg: float
     dwa_smooth: float
+    dwa_hook_gap: float
+    dwa_action_lead: float
+    dwa_hook_turn_deg: float
     dwa_speed_time_constant: float
     dwa_eval_horizon: float
     dwa_uncertainty_time: float
     dwa_breach_probability: float
     dwa_keep_probability: float
+    dwa_side_by_situation: bool
     dwa_weight_time: float
     dwa_weight_turn: float
     dwa_step: float
@@ -414,7 +438,7 @@ class AvoidanceConfig:
                        "stand_on_action_margin", "commit_time", "resume_margin", "mask_margin",
                        "prediction_turn_rate_deg", "prediction_turn_angle_deg", "position_sigma", "speed_sigma",
                        "course_sigma_deg", "risk_hold_time", "review_sigma", "apparent_margin_deg",
-                       "safety_time", "tracking_time", "min_leg_time",
+                       "safety_time", "tracking_time", "min_leg_time", "dwa_hook_gap", "dwa_hook_turn_deg",
                        *(f.name for f in fields(self) if f.name.startswith("weight_")))
         if any(getattr(self, key) <= 0 for key in positive):
             raise ValueError("collision_avoidance distances, times and factors must be positive")
@@ -432,6 +456,8 @@ class AvoidanceConfig:
             raise ValueError("collision_avoidance.bow_domain_factor must be at least 1")
         if self.local_planner not in LOCAL_PLANNERS:
             raise ValueError(f"collision_avoidance.local_planner must be one of {LOCAL_PLANNERS}")
+        if self.encounter_reference not in ENCOUNTER_REFERENCES:
+            raise ValueError(f"collision_avoidance.encounter_reference must be one of {ENCOUNTER_REFERENCES}")
         if any(not 0.0 < v <= 90.0 for v in self.dwa_offset_angles_deg) \
                 or any(not 0.0 < v <= 1.0 for v in self.dwa_speed_factors + self.dwa_slow_factors) \
                 or any(v <= 0.0 for v in self.dwa_offset_scales) or self.dwa_bisect_steps > 10:

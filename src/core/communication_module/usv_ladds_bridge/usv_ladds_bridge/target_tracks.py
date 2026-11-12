@@ -1,5 +1,5 @@
 # 0141 目标报文转成避碰用的目标列表：经纬度按与 0411 相同的原点换成地图坐标，绝对航速/航向换成地图系速度；
-# 报文不给速度（为 0 或无效）时按同一批号前后两帧的位置差估计。与 ROS 无关。
+# 报文不给速度（为 0 或无效）时按同一批号前后两帧的位置差估计，估出之前（第一帧）缺省不发这个目标。与 ROS 无关。
 """Convert decoded 0141 targets into tracked targets for collision avoidance.
 
 Assumptions, configurable because the feed is produced by another system:
@@ -9,9 +9,14 @@ degrees from north, clockwise; ``batch`` is a per-platform unique target id
 for 0411 decoding. The radius is the larger of half the hull diagonal
 (``shipLength``/``shipWidth``) and ``threatingRadius`` times
 ``threat_radius_scale``; ``default_radius`` is used when neither is known.
+With ``hold_unknown`` a target whose velocity is not known yet (no moving
+report and no previous frame to estimate from) is withheld until the next
+frame instead of being passed on as stationary.
 """
 from dataclasses import dataclass
 import math
+
+from .obstacle_grid import is_obstacle_target
 
 KNOT = 1852.0 / 3600.0
 VELOCITY_SOURCES = ("auto", "report", "estimate")
@@ -35,7 +40,7 @@ class _Track:
 # 逐包转换并保留各批号的历史，用于估计速度；超过 max_gap 秒没出现的批号被忘掉。
 class TrackConverter:
     def __init__(self, origin, *, speed_scale=KNOT, velocity_source="auto", default_radius=5.0,
-                 threat_radius_scale=1.0, smoothing=0.5, max_gap=5.0):
+                 threat_radius_scale=1.0, smoothing=0.5, max_gap=5.0, hold_unknown=True):
         if velocity_source not in VELOCITY_SOURCES:
             raise ValueError(f"velocity_source must be one of {VELOCITY_SOURCES}")
         values = (speed_scale, default_radius, threat_radius_scale, smoothing, max_gap)
@@ -49,12 +54,15 @@ class TrackConverter:
         self.threat_radius_scale = float(threat_radius_scale)
         self.smoothing = float(smoothing)
         self.max_gap = float(max_gap)
+        self.hold_unknown = bool(hold_unknown)
         self.tracks = {}
 
     # content 为已校验的 0141 业务对象（count/targets），stamp 为收到的时刻（秒）。返回 (目标字典列表, 跳过数)。
     def convert(self, content, stamp):
         result, skipped, seen = [], 0, set()
         for index, target in enumerate(content["targets"]):
+            if not is_obstacle_target(target):
+                continue
             latitude, longitude = target.get("latitude"), target.get("longitude")
             if not (_number(latitude) and _number(longitude) and -90 <= latitude <= 90 and -180 <= longitude <= 180):
                 skipped += 1
@@ -73,6 +81,12 @@ class TrackConverter:
             seen.add(ident)
             reported = self._reported(target)
             estimate = self._estimate(ident, x, y, stamp)
+            moving = reported is not None and math.hypot(*reported) > 0
+            if (self.hold_unknown and self.velocity_source != "report" and estimate is None
+                    and not (self.velocity_source == "auto" and moving)):
+                # 速度还不知道（报文没给航速、也还没有前一帧可估计）：这一帧先不发。按静止物发出去会让避碰按静止障碍
+                # 选舷别，随后判成对遇也改不回来（11-01 CCS 对遇先向左转）。
+                continue
             if self.velocity_source == "report":
                 vx, vy = reported or (0.0, 0.0)
             elif self.velocity_source == "estimate":
