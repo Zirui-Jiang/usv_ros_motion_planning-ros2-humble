@@ -173,17 +173,58 @@ def test_guard_regions_and_radius_are_explicitly_unapplied():
     assert route.guard_heading is None
 
 
-# 1110 版：16 航渡、17 航渡-避碰关闭、20 时间航渡都按航路走（17、20 提示按普通航渡执行）；
+# 1110 版：16 航渡、17 航渡-避碰关闭都按航路走（17 提示按普通航渡执行）；
 # 1110 版从 0211 去掉的 0 修改航路、0x12 巡逻仍照收（巡逻提示不循环）；不认识的类型不受理。
 @pytest.mark.parametrize('task_type, warning', [
-    (0, None), (16, None), (17, '避碰关闭'), (0x12, '巡逻'), (20, '时间航渡')])
+    (0, None), (16, None), (17, '避碰关闭'), (0x12, '巡逻')])
 def test_route_task_types(task_type, warning):
     route = parse_route(json.dumps(dict(_content(), taskType=task_type)), ORIGIN)
     assert route.task_type == task_type and not route.guard_on_arrival and route.task_finish == 1
+    assert not route.timed and all(point.arrive_time is None for point in route.points)
     if warning is None:
         assert route.warnings == ()
     else:
         assert len(route.warnings) == 1 and warning in route.warnings[0]
+
+
+def _timed_content(times, speed=0):
+    points = [dict(point, speed=speed, time=value) for point, value in zip(POINTS, times)]
+    for point in points:
+        if point['time'] is None:
+            del point['time']
+    return dict(_content(points), taskType=20)
+
+
+# 时间航渡（20）：按各点的 time（相对开始时间的秒数）走，不看 speed（前端置 0）；time 为 0、全 1 或没带时该点不限时。
+def test_timed_transit_takes_arrival_times_and_ignores_speed():
+    route = parse_route(json.dumps(_timed_content([60, 0xFFFFFFFF, 200.0])), ORIGIN)
+    assert route.timed and route.task_type == 20 and route.warnings == ()
+    assert [point.arrive_time for point in route.points] == [60.0, None, 200.0]
+    assert [point.speed_mps for point in route.points] == [0.0, 0.0, 0.0]
+    untimed = parse_route(json.dumps(_timed_content([0, None, 200])), ORIGIN)
+    assert [point.arrive_time for point in untimed.points] == [None, None, 200.0]
+    # 到达耗时不同就是不同的航线。
+    assert route.fingerprint != untimed.fingerprint
+    # 带着航速也不看。
+    assert parse_route(json.dumps(_timed_content([60, 120, 200], speed=8)), ORIGIN).points[0].speed_mps == 0.0
+
+
+@pytest.mark.parametrize('times, match', [
+    ([0, 0, 0], 'at least one'), ([None, None, 0xFFFFFFFF], 'at least one'),
+    ([100, 100, 200], 'increase'), ([100, 0, 50], 'increase'), ([-1, 100, 200], 'negative'),
+    (['60', 100, 200], 'time')])
+def test_timed_transit_rejects_unusable_times(times, match):
+    with pytest.raises(ValueError, match=match):
+        parse_route(json.dumps(_timed_content(times)), ORIGIN)
+
+
+# 其余任务不看 time：置 0、乱填都不影响，指纹也不变。
+def test_other_task_types_ignore_time():
+    plain = parse_route(json.dumps(_content()), ORIGIN)
+    points = [dict(point, time=value) for point, value in zip(POINTS, (0, 'x', -5))]
+    route = parse_route(json.dumps(_content(points)), ORIGIN)
+    assert route.fingerprint == plain.fingerprint
+    assert all(point.arrive_time is None for point in route.points)
 
 
 # 1110 版新增的值守类型：1 绕圆、2 随漂记下值守类型和半径（米），不再提示未适配；不认识的类型按定点值守并告警。

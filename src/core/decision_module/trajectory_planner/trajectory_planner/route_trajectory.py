@@ -36,6 +36,19 @@ def _disk_entry(start, end, point, radius, after=0.):
     return hit if hit <= min(1., (-b+root)/(2.*a))+1e-12 else None
 
 
+# 航路预测的减速度上限，米/秒²（船模的 acceleration_min 更小时取船模的）；时间航渡估算终点停船耗时也用它。
+ROUTE_BRAKE_LIMIT = .3
+
+
+# 航路拐角的过点限速（米/秒）：转角 angle（弧度）不超过 0.1 时不限速（返回无穷大）；否则留出航点到达圆的一半
+# 给预瞄和转弯。航路预测和时间航渡的时刻表共用这一条。
+def corner_speed(angle, radius, yaw_rate_max, preview):
+    """Conservative passing speed at a route corner; sharp corners are slow but nonzero."""
+    if angle <= .1:
+        return math.inf
+    return .45*radius/(angle/yaw_rate_max + preview)
+
+
 class RouteTrajectoryPlanner:
     def __init__(self, model, config=None, waypoint_radius=1.5, preview_time=2.6):
         self.model = model
@@ -82,7 +95,7 @@ class RouteTrajectoryPlanner:
         # real controller's preview, tracking lag and finite turning radius.
         switch = min(.3, .2*self.radius)
         stop_radius = min(.5, .5*cfg['goal_tolerance'])
-        brake = min(-self.model.acceleration_min, .3)
+        brake = min(-self.model.acceleration_min, ROUTE_BRAKE_LIMIT)
         accel = self.model.acceleration_max
         nodes = np.asarray(nodes)
         if len(nodes) == 1:
@@ -96,9 +109,7 @@ class RouteTrajectoryPlanner:
         caps = np.array(limits, dtype=float)
         for i in range(len(caps)-1):
             angle = abs(wrap_angle(headings[i+1]-headings[i]))
-            if angle > .1:
-                turn_time = angle/cfg['yaw_rate_max'] + self.preview
-                caps[i] = min(caps[i], .45*self.radius/turn_time)
+            caps[i] = min(caps[i], corner_speed(angle, self.radius, cfg['yaw_rate_max'], self.preview))
             caps[i] = min(caps[i], limits[i+1])
         caps[-1] = 0.
         index, elapsed, travelled = 0, 0., 0.

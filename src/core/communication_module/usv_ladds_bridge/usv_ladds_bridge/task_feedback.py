@@ -117,6 +117,34 @@ def make_path_feedback(points: Sequence, cmd_num: int, platform: int, turn_radiu
     }
 
 
+# 0236 航控任务反馈的轨迹跟踪形式（时间航渡）：start_time 为受理时刻（1970 年起的秒数），各点的 arriveTime 是
+# 相对它的到达耗时（秒），不限定的点填全 1。task_type 与路径跟踪形式一样回 0211 下发的 taskType（20）。
+ARRIVE_TIME_UNKNOWN = 0xFFFFFFFF
+
+
+def make_trajectory_feedback(points: Sequence, cmd_num: int, platform: int, origin, start_time: float,
+                             task_state: int = TASK_RUNNING, task_type: int = 20) -> dict:
+    items = []
+    for point in points:
+        latitude, longitude, _ = origin.to_geographic(point.x, point.y)
+        arrive = getattr(point, "arrive_time", None)
+        items.append({
+            "type": getattr(point, "point_type", POINT_LINE),
+            "longitude": longitude,
+            "latitude": latitude,
+            "arriveTime": ARRIVE_TIME_UNKNOWN if arrive is None else int(round(arrive)),
+        })
+    return {
+        "taskState": int(task_state),
+        "cmdNum": int(cmd_num),
+        "platform": int(platform),
+        "taskType": int(task_type),
+        "trajectoryTrackTime": int(start_time),
+        "trajectoryTrackCount": len(items),
+        "trajectoryTrackPoints": items,
+    }
+
+
 # 0236 航控任务反馈的阵位保持形式。期望艏向不限制时填 361，与 0211 的值守艏向同一约定。
 # task_type：协议 0236 表里阵位保持是 6，航路适配器按与 0234 相同的新编码传 48（动力定位）。
 def make_hold_feedback(point, heading: Optional[float], cmd_num: int, platform: int, origin,
@@ -147,17 +175,19 @@ class RouteRemaining:
 
 # 船在 (x, y)、正前往第 index 个航点（从 0 起）时的剩余航程和航时；各段航速取该段终点的航速。
 # 总完成度按 start（接任务时的船位）算起的总航程；没有 start 时只算航点之间的航程。
+# 给了 speed（米/秒）时各段都按它估航时：时间航渡的点不带航速，用决策当前给的航速。
 def route_remaining(points: Sequence, index: int, x: float, y: float,
-                    start: Optional[Tuple[float, float]] = None) -> RouteRemaining:
+                    start: Optional[Tuple[float, float]] = None,
+                    speed: Optional[float] = None) -> RouteRemaining:
     index = max(0, min(index, len(points) - 1))
     target = points[index]
     leg_voyage = math.hypot(target.x - x, target.y - y)
-    leg_time = leg_voyage / target.speed_mps
+    leg_time = leg_voyage / (speed or target.speed_mps)
     total_voyage, total_time = leg_voyage, leg_time
     for previous, point in zip(points[index:], points[index + 1:]):
         length = math.hypot(point.x - previous.x, point.y - previous.y)
         total_voyage += length
-        total_time += length / point.speed_mps
+        total_time += length / (speed or point.speed_mps)
     whole = sum(math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(points, points[1:]))
     if start is not None:
         whole += math.hypot(points[0].x - start[0], points[0].y - start[1])

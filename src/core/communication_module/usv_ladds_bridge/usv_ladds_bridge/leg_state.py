@@ -24,6 +24,8 @@ class LegRecord:
     finish_reported: bool = False
     # 受理时的船位 (x, y)：第一段的起点。
     start_position: object = None
+    # 受理时刻（1970 年起的秒数）：时间航渡各点到达耗时的起点，0236 的 trajectoryTrackTime。
+    started_wall: float = 0.
 
 
 class LegBook:

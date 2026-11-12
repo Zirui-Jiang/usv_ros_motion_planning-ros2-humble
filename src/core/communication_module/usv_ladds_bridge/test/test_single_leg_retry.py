@@ -1298,6 +1298,34 @@ def test_continue_resends_the_running_feedback_and_terminate_without_a_task_is_a
     assert [item['taskState'] for item in _sent(node, '0236')] == [1, 1]
 
 
+# 新 0211 还在排队（旧任务未取消、新任务未受理）时收到 0235 继续：不拿旧任务回 0236，新任务受理时那包（taskType 20）就是回复。
+def test_continue_while_a_newer_route_is_queued_waits_for_its_acceptance():
+    node = _Harness()
+    node._receive(_message(travel_id=20, points=_multi_points(), task_type=16))
+    _accept(node)
+    node._receive(_message(travel_id=21, task_type=20, points=[
+        {'type': 1, 'longitude': 114.3938, 'latitude': 30.546127, 'speed': 0, 'time': 90}]))
+    assert node.waiting_record is not None and node.book.active.leg.task_type == 16
+    node._receive_terminate(_terminate_message(0))
+    node._receive_terminate(_terminate_message(0))
+    assert [item['taskType'] for item in _sent(node, '0236')] == [16]
+    assert node.notices[-1][0] == 'TASK_CONTINUE'
+    node.cancel_client.futures[0].resolve(success=True, message='zero thrust active')
+    node._tick()
+    _accept(node, task_id=8)
+    feedback = _sent(node, '0236')
+    # 时间航渡的 0236 是轨迹跟踪形式；提交给决策的航点带到达耗时、航速为 0。
+    assert [item['taskType'] for item in feedback] == [16, 20] and feedback[-1]['trajectoryTrackCount'] == 1
+    assert feedback[-1]['trajectoryTrackPoints'][0]['arriveTime'] == 90 and 'pathTrackPoints' not in feedback[-1]
+    waypoint = node.client.requests[-1].waypoints[0]
+    assert waypoint.arrival_time_s == 90. and waypoint.desired_speed_mps == 0.
+    node._receive_terminate(_terminate_message(0))
+    again = _sent(node, '0236')
+    assert [item['taskType'] for item in again] == [16, 20, 20]
+    # 任务继续时再发的那包，开始时间不变。
+    assert again[-1]['trajectoryTrackTime'] == again[-2]['trajectoryTrackTime']
+
+
 # 0331 定点位控也能终止：保持目标撤销，发结束的 0234 和阵位保持形式、taskState 2 的 0236。
 def test_terminate_ends_a_position_hold():
     node = _Harness()

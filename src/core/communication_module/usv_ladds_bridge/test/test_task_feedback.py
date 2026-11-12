@@ -7,7 +7,8 @@ import pytest
 from common.geodesy import GeoReference
 from usv_ladds_bridge.task_feedback import (make_execution, make_hold_feedback, make_path_feedback, make_permission,
                                             make_platform_status,
-                                            make_receipt, make_route_execution, route_remaining, sample_path, track_error)
+                                            make_receipt, make_route_execution, make_trajectory_feedback,
+                                            route_remaining, sample_path, track_error)
 
 ORIGIN = GeoReference(30.5, 114.4)
 KNOT = 1852.0 / 3600.0
@@ -37,6 +38,27 @@ def test_path_feedback_keeps_point_types_and_speeds():
     assert (last["id"], last["type"], last["speed"], last["precision"]) == (3, 6, 5.0, 60)
     latitude, longitude, _ = ORIGIN.to_geographic(2000.0, 1000.0)
     assert last["latitude"] == pytest.approx(latitude) and last["longitude"] == pytest.approx(longitude)
+
+
+# 时间航渡的 0236 用轨迹跟踪形式：受理时刻加各点的到达耗时，不限时的点填全 1。
+def test_trajectory_feedback_reports_start_time_and_arrival_times():
+    route = (SimpleNamespace(x=1000.0, y=0.0, point_type=0, arrive_time=60.4),
+             SimpleNamespace(x=1000.0, y=1000.0, point_type=6, arrive_time=None))
+    feedback = make_trajectory_feedback(route, 7, 1001, ORIGIN, 1234.9)
+    assert (feedback["taskState"], feedback["taskType"], feedback["cmdNum"], feedback["platform"]) == (1, 20, 7, 1001)
+    assert feedback["trajectoryTrackTime"] == 1234 and feedback["trajectoryTrackCount"] == 2
+    first, last = feedback["trajectoryTrackPoints"]
+    assert (first["type"], first["arriveTime"]) == (0, 60) and (last["type"], last["arriveTime"]) == (6, 0xFFFFFFFF)
+    latitude, longitude, _ = ORIGIN.to_geographic(1000.0, 1000.0)
+    assert last["latitude"] == pytest.approx(latitude) and last["longitude"] == pytest.approx(longitude)
+    assert "pathTrackPoints" not in feedback
+
+
+# 时间航渡的点不带航速（speed_mps 为 0）：各段都按给定的航速估航时。
+def test_route_remaining_with_one_speed_for_timed_points():
+    route = tuple(SimpleNamespace(x=p.x, y=p.y, speed_mps=0.0) for p in ROUTE)
+    remaining = route_remaining(route, 1, 1000.0, 500.0, start=(0.0, 0.0), speed=5.0)
+    assert remaining.leg_time == pytest.approx(100.0) and remaining.total_time == pytest.approx(300.0)
 
 
 # 各段航速取该段终点的航速；总航程从接任务时的船位算起。

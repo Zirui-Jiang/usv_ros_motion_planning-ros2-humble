@@ -37,7 +37,9 @@ GUARD_CIRCLE, GUARD_DRIFT = 1, 2
 GUARD_TYPE_NAMES = {GUARD_CIRCLE: "绕圆值守", GUARD_DRIFT: "随漂值守"}
 PATROL_WARNING = "巡逻任务（0x12）暂按一次性航渡执行：走完最后一个点就结束，不循环"
 NO_AVOIDANCE_WARNING = "航渡-避碰关闭（17）按航渡执行：本分支没有动态避碰；0141 目标仍画进代价地图、照样绕开"
-TIMED_TRANSIT_WARNING = "航渡-轨迹跟踪（20，时间航渡）暂按普通航渡执行：不按时间跟踪轨迹"
+# 时间航渡（20）路径点的 time：到达耗时，相对开始时间的秒数，精度 1 秒，4 字节无符号全 1 表示未知。
+# 开始时间取本系统受理任务的时刻。这类任务不看 speed，其余任务不看 time；不用的字段前端置 0（2026-11-11 用户定）。
+ARRIVE_TIME_UNKNOWN = 0xFFFFFFFF
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,9 @@ class RouteWaypoint:
     speed_mps: float
     # 报文里的路径点类型，0236 原样上报。
     point_type: int = 1
+    # 时间航渡（taskType 20）的到达耗时，相对任务开始的秒数；未知（全 1、0 或没带）和其余任务为 None。
+    # 时间航渡的点不看航速，speed_knots、speed_mps 为 0。
+    arrive_time: Optional[float] = None
 
 
 # 0212 矢量靠离泊的泊位：operation 为 BERTH（靠泊）或 UNBERTH（离泊）；x/y 为靠好时船心的 ENU 坐标（米），
@@ -99,6 +104,11 @@ class RouteTask:
     @property
     def guard_on_arrival(self) -> bool:
         return self.protocol != "0212" and self.task_type == 80
+
+    # 时间航渡：按各点的到达耗时走，不看航速。
+    @property
+    def timed(self) -> bool:
+        return self.protocol == "0211" and self.task_type == TIMED_TRANSIT
 
     @property
     def identity(self) -> Tuple[Optional[int], int]:
@@ -249,8 +259,7 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         warnings.append(PATROL_WARNING)
     if task_type == TRANSIT_NO_AVOIDANCE:
         warnings.append(NO_AVOIDANCE_WARNING)
-    if task_type == TIMED_TRANSIT:
-        warnings.append(TIMED_TRANSIT_WARNING)
+    timed = task_type == TIMED_TRANSIT
     if task_type == GUARD:
         # 非值守任务里的 guardingType 不看（UDP 定长报文转来的 JSON 可能照样带着这一项）。
         guard_type = content.get('guardingType')
@@ -303,19 +312,37 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         longitude = _require_finite_number(
             f"{label}.longitude", _required_point(point, "longitude", label)
         )
-        speed_knots = _require_finite_number(
-            f"{label}.speed", _required_point(point, "speed", label)
-        )
         if not -90.0 <= latitude <= 90.0:
             raise ValueError(f"{label}.latitude must be in [-90, 90]")
         if not -180.0 <= longitude <= 180.0:
             raise ValueError(f"{label}.longitude must be in [-180, 180]")
-        if speed_knots <= 0.0:
-            raise ValueError(f"{label}.speed must be positive")
-        normalized.append((latitude, longitude, speed_knots, point_type))
+        arrive_time = None
+        if timed:
+            # 时间航渡不看 speed（前端置 0）；time 没带、为 0 或全 1 时这个点不限定到达时间。
+            speed_knots = 0.0
+            value = point.get("time")
+            if value is not None:
+                value = _require_finite_number(f"{label}.time", value)
+                if value < 0.0:
+                    raise ValueError(f"{label}.time must not be negative")
+                if value not in (0.0, ARRIVE_TIME_UNKNOWN):
+                    arrive_time = value
+        else:
+            speed_knots = _require_finite_number(
+                f"{label}.speed", _required_point(point, "speed", label)
+            )
+            if speed_knots <= 0.0:
+                raise ValueError(f"{label}.speed must be positive")
+        normalized.append((latitude, longitude, speed_knots, point_type, arrive_time))
+    if timed:
+        known = [item[4] for item in normalized if item[4] is not None]
+        if not known:
+            raise ValueError("taskType 20 (timed transit) needs at least one point with a known time")
+        if any(later <= earlier for earlier, later in zip(known, known[1:])):
+            raise ValueError("points[].time must increase along the route")
 
     waypoints = []
-    for index, (latitude, longitude, speed_knots, point_type) in enumerate(normalized):
+    for index, (latitude, longitude, speed_knots, point_type, arrive_time) in enumerate(normalized):
         try:
             x, y, _ = origin.to_local(latitude, longitude)
         except (AttributeError, TypeError, ValueError) as exc:
@@ -328,16 +355,19 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
             speed_knots=speed_knots,
             speed_mps=speed_knots * KNOT_TO_METRES_PER_SECOND,
             point_type=point_type,
+            arrive_time=arrive_time,
         ))
 
+    # 只有时间航渡把到达耗时写进指纹，其余任务的指纹与旧版一致。
     point_summaries = [
         {
             "latitude": latitude,
             "longitude": longitude,
             "speed": speed_knots,
             "type": point_type,
+            **({"time": arrive_time} if timed else {}),
         }
-        for latitude, longitude, speed_knots, point_type in normalized
+        for latitude, longitude, speed_knots, point_type, arrive_time in normalized
     ]
     # Preserve the established one-point fingerprint contract. Multi-point
     # fingerprints cover the complete ordered route.

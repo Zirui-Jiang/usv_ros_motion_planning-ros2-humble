@@ -31,7 +31,7 @@ from .task_feedback import (BERTHING, EXECUTION_BERTH, EXECUTION_DYNAMIC_POSITIO
                             PATH_TRACKING, POSITION_HOLD, TASK_FINISHED, TASK_RUNNING, make_execution,
                             make_hold_feedback, make_path_feedback, make_permission, make_platform_status,
                             make_receipt,
-                            make_route_execution, route_remaining, track_error)
+                            make_route_execution, make_trajectory_feedback, route_remaining, track_error)
 
 
 NAVIGATION_STATUS_FRESHNESS = 2.5
@@ -286,6 +286,7 @@ class RouteNode(Node):
                 self._publish_topic('0001', make_receipt(started))
             if started:
                 record.started = True
+                record.started_wall = time.time()
                 if self.vessel_pose is not None and record.start_position is None:
                     record.start_position = self.vessel_pose[:2]
                 if is_route and self._task_type(record) == PATH_TRACKING:
@@ -365,13 +366,29 @@ class RouteNode(Node):
             return EXECUTION_UNBERTH if task_type in UNBERTH_TASK_TYPES else EXECUTION_BERTH
         return task_type
 
+    # 0211 的 0236：时间航渡（taskType 20）用轨迹跟踪形式，带受理时刻和各点的到达耗时；其余用路径跟踪形式。
     def _send_path_feedback(self, record, task_state=TASK_RUNNING):
         leg = record.leg
         platform = getattr(leg, 'platform', None)
-        self._publish_topic('0236', make_path_feedback(
-            leg.points, self.command_number, SEND_PLATFORM if platform is None else platform,
-            self.waypoint_radius, self.origin, time.time(), task_state, self._execution_type(record)))
+        platform = SEND_PLATFORM if platform is None else platform
+        if getattr(leg, 'timed', False):
+            content = make_trajectory_feedback(
+                leg.points, self.command_number, platform, self.origin, record.started_wall or time.time(),
+                task_state, self._execution_type(record))
+        else:
+            content = make_path_feedback(
+                leg.points, self.command_number, platform,
+                self.waypoint_radius, self.origin, time.time(), task_state, self._execution_type(record))
+        self._publish_topic('0236', content)
         self.command_number = (self.command_number + 1) % 65536
+
+    # 时间航渡的点不带航速：0237 的航时和航速按决策当前给的航速估，没有时用船的实际航速；都太小时返回 None（这一拍不发）。
+    def _timed_speed(self, record):
+        status = self._correlated_status(record)
+        speed = status.get('desired_speed_mps') if status is not None else None
+        if type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0.:
+            speed = abs(self.vessel_speed)
+        return speed if speed > 1e-3 else None
 
     # 0331 的 0236；受理时把保持目标发给 CCS 适配节点（到点后它负责保持位置和艏向，主目录由决策的值守模式负责）。
     def _send_hold_feedback(self, record, task_state=TASK_RUNNING, publish_target=True):
@@ -464,11 +481,16 @@ class RouteNode(Node):
         if self._task_type(record) == PATH_TRACKING and position is not None:
             points = record.leg.points
             index = self._target_index(record)
-            remaining = route_remaining(points, index, *position, start=record.start_position)
+            speed = None
+            if getattr(record.leg, 'timed', False):
+                speed = self._timed_speed(record)
+                if speed is None:
+                    return
+            remaining = route_remaining(points, index, *position, start=record.start_position, speed=speed)
             platform = getattr(record.leg, 'platform', None)
             self._publish_topic('0237', make_route_execution(
                 remaining, datetime.now(), self.local_path,
-                points[remaining.leg].speed_mps / KNOT_TO_METRES_PER_SECOND, self.origin,
+                (speed or points[remaining.leg].speed_mps) / KNOT_TO_METRES_PER_SECOND, self.origin,
                 SEND_PLATFORM if platform is None else platform))
 
     def _on_local_path(self, message):
@@ -601,7 +623,8 @@ class RouteNode(Node):
 
     # 0235（1111 版）：taskTerminate 1 终止当前任务，0 任务继续（什么都不改）。终止走取消导航：航控零推力、船靠阻力减速，
     # 不主动刹车（刹车用 0332），不发 0052。收到后发一次 0236：终止时在决策确认取消后发 2（结束），继续时发 1（执行中）；
-    # 没有任务时只在 /ladds/task_status 记一笔。
+    # 没有任务时只在 /ladds/task_status 记一笔。继续时若有新任务在排队（前端常在 0211 后紧跟 0235），不拿将被替换的旧任务回，
+    # 新任务受理时发的那包 0236 就是回复（2026-11-11 联调：曾把 taskType 20 的新航线回成旧航线的 16）。
     def _receive_terminate(self, message):
         try:
             terminate, _ = parse_task_terminate(message.data)
@@ -610,6 +633,10 @@ class RouteNode(Node):
             self._warning(f'0235 任务终止报文无效，已丢弃：{error}')
             return
         if not terminate:
+            if self.waiting_record is not None:
+                self._notice('TASK_CONTINUE', '0235 taskTerminate=0: a newer task is queued; '
+                             'its 0236 is sent when it is accepted', self.waiting_record)
+                return
             record = self.book.active or self.holding_record
             if record is not None and record.started and not record.finish_reported:
                 self._send_task_feedback(record, TASK_RUNNING)
@@ -955,6 +982,8 @@ class RouteNode(Node):
             # A type=1 point has no heading constraint in this protocol subset.
             waypoint.pose.theta = 0.0
             waypoint.desired_speed_mps = point.speed_mps
+            # 时间航渡：到达耗时相对决策受理这次请求的时刻；不限定的点和其余任务填 0。
+            waypoint.arrival_time_s = float(getattr(point, 'arrive_time', None) or 0.0)
             request.waypoints.append(waypoint)
         self._call(self.client, request, record, generation)
 

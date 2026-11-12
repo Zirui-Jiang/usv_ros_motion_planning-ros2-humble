@@ -63,6 +63,41 @@ def test_actual_passage_changes_revision_and_speed_but_keeps_controller_task(dec
     assert decision.route_progress.terminal
 
 
+# 时间航渡：带到达时间的航路不看航速（可为 0），规划请求里各段的航速按时刻表算；到达时间须递增。
+def test_timed_route_ignores_speeds_and_plans_from_the_timetable(decision):
+    def timed(times, request_id):
+        value = request(decision, points=((100., 0., 0.), (200., 0., 0.)), request_id=request_id)
+        for waypoint, seconds in zip(value.waypoints, times):
+            waypoint.arrival_time_s = seconds
+        return value
+
+    assert not send(decision, timed((80., 40.), 'timed-backwards')).accepted
+    assert decision.goal is None and decision.schedule is None
+    # 测试船模的最大航速是 1 米/秒：100 米给 125 秒，应按 0.8 米/秒走。
+    assert send(decision, timed((125., 0.), 'timed')).accepted
+    begun = decision.schedule.deadlines[0] - 125.
+    assert decision.schedule.deadlines[1] is None
+    offered = []
+    decision.worker.offer = offered.append
+    decision.grid = type('Grid', (), dict(stamp=begun, frame_id=decision.frame))()
+    # 两个点在一条直线上（没有拐角减速），船已在按 0.8 走（没有加速段）。
+    decision.state = VesselState(x=0., u=.8, stamp=begun, frame_id=decision.frame)
+    decision.now_seconds = lambda: begun
+    decision._planning()
+    assert [point[3] for point in offered[-1].waypoints] == pytest.approx([.8, .8])
+    assert decision.desired_speed_mps == pytest.approx(.8)
+    assert decision.schedule_lag == pytest.approx(0., abs=1e-6)
+    # 过了 25 秒只走了 10 米：剩 90 米、100 秒，提速到 0.9。
+    decision.state = VesselState(x=10., u=.9, stamp=begun + 25., frame_id=decision.frame)
+    decision.grid.stamp = begun + 25.
+    decision.now_seconds = lambda: begun + 25.
+    decision._planning()
+    assert offered[-1].waypoints[0][3] == pytest.approx(.9)
+    # 任务结束后时刻表清掉。
+    decision._reset_task('CANCELLED')
+    assert decision.schedule is None
+
+
 def test_closed_route_cannot_finish_early_or_from_previous_phase_report(decision):
     send(decision, request(decision, points=((5., 0., .4), (0., 0., .7))))
     decision.peers['control'].observe('control', 1, 0.)

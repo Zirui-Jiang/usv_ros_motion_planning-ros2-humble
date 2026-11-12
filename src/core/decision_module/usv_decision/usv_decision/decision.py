@@ -23,11 +23,13 @@ from usv_navigation_interfaces.msg import NavigationReference, ControlReport
 from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth
 from usv_navigation.configuration import DEFAULTS, HOT_PARAMETERS, C, T, validate_update
 from trajectory_planner.trajectory import restart_trajectory_clock
+from trajectory_planner.route_trajectory import ROUTE_BRAKE_LIMIT, corner_speed
 from .guard import (GUARD_HOLD, GUARD_MODES, GUARD_ORBIT, ORBIT_LAPS, GuardTask, entry_angle, orbit_point_count,
                     orbit_points)
 from .guide import build_guide_grid
 from .runtime import LatestPlanWorker, PlanningRequest
 from .route_progress import RouteProgress
+from .schedule import RouteSchedule
 from usv_navigation.state_rules import fresh
 from usv_navigation.protocol import set_message_trajectory, route_window, PEER_TIMEOUT
 from usv_navigation.ros_support import NavigationInputs, seconds, yaw
@@ -79,6 +81,9 @@ class DecisionNode(NavigationInputs):
         self.guard = None
         self.route_progress = None
         self.route_summary = {}
+        # 时间航渡的时刻表（普通航路为 None）和下一个限时点的预计滞后（秒，正为晚到）。
+        self.schedule = None
+        self.schedule_lag = None
         # 靠离泊任务及其平移折线（N×2，末点为平移终点）；普通导航时都为 None。
         self.berth_task = None
         self.translation_path = None
@@ -215,6 +220,7 @@ class DecisionNode(NavigationInputs):
     def _reset_task(self, mode, reason='', clear_inputs=False, publish=True):
         self._snapshot_route_progress()
         self.route_progress = None
+        self.schedule = self.schedule_lag = None
         self._terminal_reference_sequence = None
         self.version += 1
         self.task_id += 1
@@ -323,9 +329,17 @@ class DecisionNode(NavigationInputs):
             if not request.request_id.strip():
                 raise ValueError('request_id must not be empty')
             points = []
+            # 时间航渡：只要有一个点带到达时间就按时刻表走，各点的航速不看，先用巡航航速占位。
+            times = tuple(float(waypoint.arrival_time_s) for waypoint in request.waypoints)
+            if not all(math.isfinite(value) and value >= 0. for value in times):
+                raise ValueError('Waypoint arrival times must be finite and not negative')
+            timed = any(value > 0. for value in times)
+            known = [value for value in times if value > 0.]
+            if any(later <= earlier for earlier, later in zip(known, known[1:])):
+                raise ValueError('Waypoint arrival times must increase along the route')
             for waypoint in request.waypoints:
                 values = (waypoint.pose.x, waypoint.pose.y, waypoint.pose.theta,
-                          waypoint.desired_speed_mps)
+                          self.model.cruising_speed if timed else waypoint.desired_speed_mps)
                 if not all(map(math.isfinite, values)):
                     raise ValueError('Waypoint fields must be finite')
                 if not 0. < values[3] <= self.model.velocity_max:
@@ -356,7 +370,7 @@ class DecisionNode(NavigationInputs):
             response.accepted, response.reason = False, str(error)
             return response
         signature = ('route', progress.points, progress.radius, guard, heading_enabled, heading,
-                     guard_mode, guard_radius, guard_speed)
+                     guard_mode, guard_radius, guard_speed, times if timed else ())
         previous = self._accepted_requests.get(request.request_id)
         if previous is not None:
             self._accepted_requests.move_to_end(request.request_id)
@@ -370,6 +384,17 @@ class DecisionNode(NavigationInputs):
             return response
         self._reset_task('WAITING_REFERENCE', publish=False)
         self.route_progress = progress
+        if timed:
+            # 时刻表的起点是受理任务的这一刻（决策时钟）。
+            accepted = self.now_seconds()
+            # 拐角限速、减速度、预瞄时间与航路预测（RouteTrajectoryPlanner）用的是同一组数。
+            preview = self.config[C + self.controller_name + '_controller.lookahead_time']
+            yaw_rate, radius = self.config[T + 'los.yaw_rate_max'], progress.radius
+            self.schedule = RouteSchedule(
+                [accepted + value if value > 0. else None for value in times], self.model.velocity_max,
+                min(-self.model.acceleration_min, ROUTE_BRAKE_LIMIT), self.model.cruising_speed,
+                acceleration=self.model.acceleration_max, preview=preview,
+                corner=lambda angle: corner_speed(angle, radius, yaw_rate, preview))
         self.guard_on_arrival, self.guard_heading_enabled = guard, heading_enabled
         self.guard_heading = heading
         if guard_mode != GUARD_HOLD:
@@ -790,6 +815,16 @@ class DecisionNode(NavigationInputs):
         else:
             self._reset_task('MODULE_RESTART', role + ' restarted; submit a new goal')
 
+    # 时刻表只管原航路：进入绕圆、随漂之后航路进度换成了值守用的航点，不再按它调速。
+    def _active_schedule(self):
+        if self.schedule is None or self.route_progress is None:
+            return None
+        if self.guard is not None and self.guard.phase != 'ROUTE':
+            return None
+        if len(self.schedule.deadlines) != len(self.route_progress.points):
+            return None
+        return self.schedule
+
     # 只在目标、状态和地图都存在且时间新鲜时投递副本，执行中的旧工作不阻塞回调。
     def _planning(self):
         now = self.now_seconds()
@@ -806,11 +841,20 @@ class DecisionNode(NavigationInputs):
         if not fresh(self.state.stamp, now, self.config['navigation.state_timeout']) or not fresh(
                 self.grid.stamp, now, self.config['navigation.map_timeout']):
             return
+        waypoints = self.route_progress.remaining if self.route_progress else ()
+        schedule = self._active_schedule()
+        if schedule is not None and waypoints:
+            # 时间航渡：每次规划按时刻表重算后面各段的航速，原航点里占位的航速不用。
+            speeds, self.schedule_lag = schedule.speeds(
+                now, (self.state.x, self.state.y), self.route_progress.points, self.route_progress.index,
+                speed=math.hypot(self.state.u, self.state.v))
+            waypoints = tuple((*point[:3], speed) for point, speed in zip(waypoints, speeds))
+            self.desired_speed_mps = speeds[0]
         try:
             self.worker.offer(PlanningRequest(self.version, self.goal, self.state, self.grid,
                                                self.route.copy(), dict(self.config),
                                                self.desired_speed_mps,
-                                               self.route_progress.remaining if self.route_progress else (),
+                                               waypoints,
                                                self.route_progress.radius if self.route_progress else 1.5,
                                                guide_grid=self.guide_grid))
         except Exception as error:
@@ -1065,6 +1109,8 @@ class DecisionNode(NavigationInputs):
             guard_heading_enabled=self.guard_heading_enabled, guard_heading=self.guard_heading,
             guard=None if guard is None else guard.summary(),
             desired_speed_mps=self.desired_speed_mps,
+            # 时间航渡：下一个限时点的预计滞后（秒，正为晚到）；普通航路为 None。
+            schedule=None if self._active_schedule() is None else dict(lag_s=self.schedule_lag),
             costmap_profile=self.costmap_profile,
             berth=None if self.berth_task is None else dict(
                 operation=self.berth_task.operation, phase=self.berth_task.phase,
