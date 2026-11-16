@@ -17,6 +17,11 @@ uint8 guard_mode
 float64 guard_radius
 # 绕圆、随漂回位的航速，米/秒；0 表示用最后一个必经点的航速。
 float64 guard_speed_mps
+# 循环寻迹：整条航路走 loop_count 遍，每遍走完最后一个必经点接着回第一个必经点，中间不停船；0、1 都是只走一遍。
+# loop_forever 为 true 时一直循环（不看 loop_count），任务不会自己结束。到达后的值守在最后一遍走完后才开始。
+# 循环要求 2～254 个必经点，且不能是时间航渡。
+uint32 loop_count
+bool loop_forever
 ---
 bool accepted
 string reason

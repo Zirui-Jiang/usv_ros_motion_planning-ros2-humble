@@ -30,6 +30,8 @@ class BridgeConfig:
     position_hold_receive_topic: str = ""
     # 0235 任务终止（1111 版）；为空时不订阅。
     terminate_receive_topic: str = ""
+    # 0221 目标跟踪；为空时不订阅。
+    track_receive_topic: str = ""
     berth_receive_topic: str = ""
     ownship_receive_topic: str = "0411"
     obstacle_receive_topic: str = "0141"
@@ -112,6 +114,7 @@ class BridgeConfig:
             stop_receive_topic=str(values.get("stop_receive_topic", "")),
             position_hold_receive_topic=str(values.get("position_hold_receive_topic", "")),
             terminate_receive_topic=str(values.get("terminate_receive_topic", "")),
+            track_receive_topic=str(values.get("track_receive_topic", "")),
             berth_receive_topic=str(values.get("berth_receive_topic", "")),
             ownship_receive_topic=str(values.get("ownship_receive_topic", "0411")),
             obstacle_receive_topic=str(values.get("obstacle_receive_topic", "0141")),
@@ -318,7 +321,7 @@ class BridgeConfig:
             self.obstacle_receive_topic,
             self.full_route_receive_topic,
         }
-        for name in ("position_hold_receive_topic", "terminate_receive_topic"):
+        for name in ("position_hold_receive_topic", "terminate_receive_topic", "track_receive_topic"):
             topic = getattr(self, name)
             if not topic:
                 continue
@@ -470,8 +473,11 @@ def receive_channel(
     full_route_topic: str = "",
     position_hold_topic: str = "",
     terminate_topic: str = "",
+    track_topic: str = "",
 ) -> Optional[str]:
     """Route by transport metadata; preserve generic bridge when stop is disabled."""
+    if track_topic and topic == track_topic:
+        return "track"
     if position_hold_topic and topic == position_hold_topic:
         return "position_hold"
     if terminate_topic and topic == terminate_topic:

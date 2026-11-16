@@ -23,7 +23,7 @@ WAM-V 用两台艉部全回转桨合成横向力，保持艏向整体横移进�
 
 完成后推力归零，状态为 `GOAL_REACHED`，代价地图切回航路配置。**不锁船**，之后船只靠阻尼停着。
 
-**离泊**（`UNBERTH`）没有航渡段：要求船就在泊位点 1 米以内。受理后立即切细代价地图，等它就位、扫掠检查通过，再保持艏向横移到离泊点。停稳后同样推力归零、`GOAL_REACHED`、切回航路配置，之后可以直接发普通导航目标出航。
+**离泊**（`UNBERTH`）没有航渡段：要求船在泊位点 60 米以内（`translation_start_tolerance`，2026-11-12 由 1 米放宽；平移从船的当前位置出发，不先回泊位点）。受理后立即切细代价地图，等它就位、扫掠检查通过，再保持艏向横移到离泊点。停稳后同样推力归零、`GOAL_REACHED`、切回航路配置，之后可以直接发普通导航目标出航。
 
 准备阶段的检查不通过，或者 15 秒内等不到细代价地图，任务以 `BERTH_FAILED` 结束，不会开始平移。平移过程中航控每拍还会筛查当前船体和滑行尾迹。
 
@@ -161,7 +161,7 @@ WAM-V 平时用的航路档代价地图是 0.5 米一格、窗口 400 米（2026
 | `berthCenterLat` / `berthCenterLon` | 靠好时的船心 |
 | `berthHeading` | 靠好时的艏向（协议原文"靠泊艏向"），真北顺时针度，90 是正东。靠泊必填。离泊时是到离泊点后要转到的艏向，可不填（不转） |
 | `berthSpeed` | 靠泊航渡段航速，节 |
-| `taskType` | 64 靠泊、65 离泊（算法协议 1110 版）；旧编码 2 或 4 靠泊、1 或 3 离泊仍照收 |
+| `taskType` | 63 抵泊、64 离泊、65 靠泊（2026-11-12 前端定，与协议文档 1110、1111 写的相反）；旧编码 2 或 4 靠泊、1 或 3 离泊仍照收。抵泊只按单点航路开到 `outBerth`，不进泊位，完成回 `taskFinish: 1` |
 
 完成后回 `0052`：靠泊 `taskFinish: 4`，离泊 `taskFinish: 3`。样例见 [`examples/ladds-0212-vector-berth.json`](examples/ladds-0212-vector-berth.json)（经纬度按航路适配器的默认原点换算自上面的泊位坐标）。
 
@@ -170,7 +170,7 @@ WAM-V 平时用的航路档代价地图是 0.5 米一格、窗口 400 米（2026
 - 协议原文（东湖协议整理，不在仓库里）只写了 `berthCenter` "泊位中心点"、`berthHeading` "靠泊艏向"（0.1 度）、`berthDir` "靠泊方向"（0 左侧、1 右侧），没说 `berthCenter` 是船心还是泊位几何中心，这一点联调前要和上位机确认。
 - `outBerth` 要按“泊前点怎么选”来给，离泊位太近的点切回航路档后可能走不掉。
 - 离泊先保持船开始平移时的实际艏向平移到离泊点（船本来就靠在泊位上，在泊位里转艏可能碰码头），到点后再原地转到 `berthHeading`：决策换一个内部任务号，以离泊点为唯一折线点、以 `berthHeading` 为艏向再做一段平移（状态里 `berth.phase` 为 `TURN`），平移控制器先定住位置转艏（`ALIGN`），转完停稳才回 0052。离泊服务请求里的 `berth.theta` 就是这个离泊后的艏向，与船的艏向相差不超过 `translation_controller.heading_tolerance_deg`（2 度）时不转。`berthHeading` 可以不给：航路适配器订阅 `<namespace>/odom`，把船的当前艏向填进去，到点不转。
-- `berthCenterLat`、`berthCenterLon` 都为 null 的离泊（`taskType` 65，旧编码 1/3）以船收到报文时的位置为泊位平移离泊：航路适配器订阅 `<namespace>/odom`，离泊点离船 0.5～30 米时把泊位填成船位；超出范围或 2 秒内没有船位时退回单点航路并告警。靠泊不给泊位中心时仍按单点航路。给了泊位中心却缺另一项，或靠泊缺艏向，会被拒收。
+- `berthCenterLat`、`berthCenterLon` 都为 null 的离泊（`taskType` 64，旧编码 1/3）以船收到报文时的位置为泊位平移离泊：航路适配器订阅 `<namespace>/odom`，离泊点离船 0.5～30 米时把泊位填成船位；超出范围或 2 秒内没有船位时退回单点航路并告警。靠泊不给泊位中心时仍按单点航路。给了泊位中心却缺另一项，或靠泊缺艏向，会被拒收。
 - `berthDir`、`berthType`、`berthLength`、`berthWidth` 没有使用，有值时给告警。
 - 按矢量平移执行的 0212 发给 Otter 会被决策拒绝（没有横向力），不会退回单点航路。
 - 用 WAM-V 联调时，`start_ladds_route_sim.bash` 和 `start_ladds_route.bash` 都加 `--robot wamv`（见 [LaDDS 多航点快速联调](ladds-multi-waypoint-quickstart.md)）。`start_ladds_all.bash` 和分容器脚本仍只按 Otter 写。

@@ -21,7 +21,7 @@ from common.collision import footprint_path_is_clear
 from common.math_helper import translation_polyline, wrap_angle
 from common.visualizer import make_path
 from usv_navigation_interfaces.msg import NavigationReference, ControlReport, TrackedTargetArray
-from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth
+from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth, TrackTarget
 from usv_navigation.configuration import DEFAULTS, HOT_PARAMETERS, C, T, validate_update
 from trajectory_planner.trajectory import restart_trajectory_clock
 from trajectory_planner.route_trajectory import ROUTE_BRAKE_LIMIT, corner_speed
@@ -30,8 +30,9 @@ from .guard import (GUARD_HOLD, GUARD_MODES, GUARD_ORBIT, ORBIT_LAPS, GuardTask,
 from .avoidance import AvoidanceInput, AvoidanceOutcome, avoidance_config
 from .guide import build_guide_grid
 from .runtime import LatestPlanWorker, PlanningRequest
-from .route_progress import RouteProgress
+from .route_progress import RouteLoop, RouteProgress
 from .schedule import RouteSchedule
+from .tracking import TrackSettings, TrackTask
 from usv_navigation.state_rules import fresh
 from usv_navigation.protocol import set_message_trajectory, route_window, PEER_TIMEOUT
 from usv_navigation.ros_support import NavigationInputs, seconds, yaw
@@ -45,6 +46,10 @@ STABLE_MAP_COUNT = 3
 # 靠泊航渡段按单航点航路规划时用的航点半径，米（Berth 服务不带这一项）；与单航段联调配置一致。
 # 只有一个航点时它不决定到点，到点仍按航控的终点判定；它只影响轨迹在路径拐角处的限速。
 APPROACH_WAYPOINT_RADIUS = 1.5
+# 目标跟踪：目标没报船长船宽时，算最小跟踪距离用的目标外接圆半径不超过这么多米（报文里的半径可能是威胁半径，不是船体大小）。
+UNKNOWN_HULL_RADIUS = 10.
+# 只供目标跟踪用的目标话题（本船命名空间下）；避碰用的目标话题由 collision_avoidance.targets_topic 给出，跟踪两路都看。
+TRACK_TARGETS_TOPIC = 'perception/track_targets'
 
 
 # 一次靠离泊任务：operation 为 BERTH 或 UNBERTH；berth 为泊位 (x, y, yaw)，approach 为泊前点/离泊点 (x, y)，
@@ -81,7 +86,19 @@ class DecisionNode(NavigationInputs):
         self.guard_heading = 0.
         # 绕圆值守、随漂值守的任务（guard_mode 1、2）；定点保持和普通航路为 None。
         self.guard = None
+        # 目标跟踪任务（TrackTarget 服务）；其余任务为 None。
+        self.track = None
+        self.track_settings = TrackSettings(
+            time_constant=self.config['navigation.track_time_constant'],
+            min_speed=self.config['navigation.track_min_speed'],
+            lead_time=self.config['navigation.track_lead_time'], lead_min=self.config['navigation.track_lead_min'],
+            hold_radius=self.config['navigation.track_hold_radius'],
+            direction_time=self.config['navigation.track_direction_time'],
+            static_speed=self.config['collision_avoidance.static_speed'],
+            brake=min(-self.model.acceleration_min, ROUTE_BRAKE_LIMIT))
         self.route_progress = None
+        # 循环寻迹的记录（RouteLoop）；航路只走一遍时为 None。
+        self.loop = None
         self.route_summary = {}
         # 时间航渡的时刻表（普通航路为 None）和下一个限时点的预计滞后（秒，正为晚到）。
         self.schedule = None
@@ -137,16 +154,26 @@ class DecisionNode(NavigationInputs):
                 OccupancyGrid, self.config['navigation.chart_topic'], self._on_chart,
                 QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                            durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        # 动态目标避碰：最近一份目标快照、跨规划周期的避碰记忆（当前机动与会遇局面）和最近一次结果；关闭时不订阅目标。
+        # 动态目标避碰：最近一份目标快照、跨规划周期的避碰记忆（当前机动与会遇局面）和最近一次结果。
+        # 目标列表一直订阅（目标跟踪也要用）；避碰关闭时只是不拿它做避碰。
         self.avoidance = avoidance_config(self.config)
         self.targets = ()
+        # 各目标报的艏向（没报的不在里面）和船体外接圆半径，目标跟踪用。
+        self.target_headings = {}
+        self.target_hulls = {}
+        # 只供目标跟踪用的第二路目标列表（perception/track_targets，格式相同）：上面的目标不参与避碰。
+        # LaDDS 联调把 0141 目标发到这一路，跟踪能用，又不改变原来“0141 只当代价地图障碍”的行为。
+        self.track_feed = ((), {}, {})
         self.avoidance_memory = Memory()
         self.avoidance_status = {}
         self.avoidance_polyline = None
         self.avoidance_path_pub = self.create_publisher(Path, 'avoidance_path', 1)
-        if self.avoidance.enabled:
-            self.create_subscription(TrackedTargetArray, self.avoidance.targets_topic, self._on_targets,
-                                     QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT))
+        # 目标跟踪的阵位（位置加目标船头方向），只供显示。
+        self.station_pub = self.create_publisher(PoseStamped, 'track_station', 1)
+        self.create_subscription(TrackedTargetArray, self.avoidance.targets_topic, self._on_targets,
+                                 QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.create_subscription(TrackedTargetArray, TRACK_TARGETS_TOPIC, self._on_track_targets,
+                                 QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.service_group = ReentrantCallbackGroup()
         self.create_service(NavigateTo, 'navigation/navigate_to', self._navigate,
                             callback_group=self.service_group)
@@ -156,6 +183,8 @@ class DecisionNode(NavigationInputs):
         self.create_service(StopNavigation, 'navigation/stop', self._stop,
                             callback_group=self.service_group)
         self.create_service(Berth, 'navigation/berth', self._berth, callback_group=self.service_group)
+        self.create_service(TrackTarget, 'navigation/track_target', self._track_target,
+                            callback_group=self.service_group)
         self.create_service(Trigger, 'export_parameters', self._export)
         self.create_timer(1. / self.config['navigation.planning_frequency'], self._planning)
         self.create_timer(1. / self.config[C + 'control_frequency'], self._tick, clock=self.steady_clock)
@@ -188,19 +217,49 @@ class DecisionNode(NavigationInputs):
     # 收到目标快照：坐标系须是本船 map；每条消息替换上一份完整快照，测量时刻取 header.stamp。
     def _on_targets(self, message):
         try:
-            if message.header.frame_id != self.frame:
-                raise ValueError('target frame mismatch')
-            stamp = seconds(message.header.stamp)
-            targets = []
-            for item in message.targets:
-                radius = max(float(item.radius), .5 * math.hypot(item.length, item.width))
-                targets.append(Target(item.id or '?', float(item.x), float(item.y), float(item.vx), float(item.vy),
-                                      radius, stamp, item.source, item.category.strip().lower()))
-            self.targets = tuple(targets)
+            self.targets, self.target_headings, self.target_hulls = self._parse_targets(message)
             self.counters['target_updates'] += 1
         except (ValueError, TypeError) as error:
             self.counters['invalid_targets'] += 1
             self.reason = str(error)
+
+    # 只供目标跟踪用的那一路目标快照，校验和格式与避碰那一路相同。
+    def _on_track_targets(self, message):
+        try:
+            self.track_feed = self._parse_targets(message)
+            self.counters['track_target_updates'] += 1
+        except (ValueError, TypeError) as error:
+            self.counters['invalid_targets'] += 1
+            self.reason = str(error)
+
+    # 目标快照换成 (目标元组, 各目标报的艏向, 各目标的船体外接圆半径)。
+    def _parse_targets(self, message):
+        if message.header.frame_id != self.frame:
+            raise ValueError('target frame mismatch')
+        stamp = seconds(message.header.stamp)
+        targets, headings, hulls = [], {}, {}
+        for item in message.targets:
+            hull = .5 * math.hypot(item.length, item.width)
+            radius = max(float(item.radius), hull)
+            targets.append(Target(item.id or '?', float(item.x), float(item.y), float(item.vx), float(item.vy),
+                                  radius, stamp, item.source, item.category.strip().lower()))
+            hulls[targets[-1].id] = hull if item.length > 0. else min(radius, UNKNOWN_HULL_RADIUS)
+            if item.heading_known and math.isfinite(item.heading):
+                headings[targets[-1].id] = float(item.heading)
+        return tuple(targets), headings, hulls
+
+    # 按编号在两路目标列表里找目标，取测量时刻新的那一份；返回 (目标, 报的艏向或 None, 船体外接圆半径)，找不到为 None。
+    def _tracked_target(self, target_id):
+        found = None
+        for targets, headings, hulls in ((self.targets, self.target_headings, self.target_hulls), self.track_feed):
+            for target in targets:
+                if target.id == target_id and (found is None or target.stamp > found[0].stamp):
+                    found = (target, headings.get(target_id), hulls.get(target_id, UNKNOWN_HULL_RADIUS))
+        return found
+
+    # 两路目标列表里现有的全部编号（拒绝跟踪请求时写进原因，方便核对批号）。
+    def _known_target_ids(self):
+        return sorted({t.id for t in self.targets} | {t.id for t in self.track_feed[0]})
 
     # 未过期的目标（相对当前时钟，超过 target_timeout 的整份快照作废）。
     def _fresh_targets(self, now):
@@ -211,6 +270,9 @@ class DecisionNode(NavigationInputs):
     # 规划请求里的避碰输入：没有新鲜目标、也没有正在进行的机动和会遇记录时不带（规划与原来完全一样）。
     def _avoidance_input(self, now):
         targets = self._fresh_targets(now)
+        if self.track is not None:
+            # 被跟踪的目标不是要避让的船：靠阵位和航速调节与它保持距离，不交给避碰层。
+            targets = tuple(t for t in targets if t.id != self.track.target_id)
         memory = self.avoidance_memory
         if not targets and memory.maneuver is None and not memory.encounters:
             return None
@@ -220,8 +282,19 @@ class DecisionNode(NavigationInputs):
     def _checking_grid(self):
         targets = self._fresh_targets(self.now_seconds())
         if not targets or self.grid is None:
-            return self.grid
-        return mask_moving_targets(self.grid, targets, self.grid.stamp, margin=self.avoidance.mask_margin,
+            return self._track_masked(self.grid)
+        return self._track_masked(mask_moving_targets(
+            self.grid, targets, self.grid.stamp, margin=self.avoidance.mask_margin,
+            static_speed=self.avoidance.static_speed))
+
+    # 目标跟踪时从地图里抹掉被跟踪目标此刻的痕迹（它在走时）：阵位航线可能穿过它现在的位置，
+    # 等本船到那里它早已走开；静止的目标留在地图里当普通障碍。避碰关闭时也要抹。
+    def _track_masked(self, grid):
+        if self.track is None or grid is None:
+            return grid
+        found = self._tracked_target(self.track.target_id)
+        tracked = () if found is None else (found[0],)
+        return mask_moving_targets(grid, tracked, grid.stamp, margin=self.avoidance.mask_margin,
                                    static_speed=self.avoidance.static_speed)
 
     # 吸收规划结果里的避碰部分：更新记忆与状态；开始、结束机动时各记一次日志并发布机动折线。
@@ -330,7 +403,7 @@ class DecisionNode(NavigationInputs):
     # 增加版本与任务号，失效化排队规划，清空可视化和运行状态，再发布当前任务快照。
     def _reset_task(self, mode, reason='', clear_inputs=False, publish=True):
         self._snapshot_route_progress()
-        self.route_progress = None
+        self.route_progress = self.loop = None
         self.schedule = self.schedule_lag = None
         self._terminal_reference_sequence = None
         self.version += 1
@@ -342,6 +415,7 @@ class DecisionNode(NavigationInputs):
         self.guard_on_arrival = self.guard_heading_enabled = False
         self.guard_heading = 0.
         self.guard = None
+        self.track = None
         self.route = np.empty((0, 3))
         self.mode, self.reason = mode, reason
         self.control_report = None
@@ -481,11 +555,18 @@ class DecisionNode(NavigationInputs):
                 pose.orientation.w = math.cos(request.guard_heading / 2.)
                 heading = self._pose(pose, request.header.frame_id, request.header.stamp)[2]
             guard_mode, guard_radius, guard_speed = self._guard_request(request, guard, progress)
+            # 循环寻迹：0 表示一直循环，1 表示只走一遍（不建循环记录）。
+            loops = 0 if request.loop_forever else max(int(request.loop_count), 1)
+            if loops != 1:
+                if timed:
+                    raise ValueError('A timed route cannot loop')
+                if not 2 <= len(points) <= 254:
+                    raise ValueError('A looping route requires 2..254 waypoints')
         except (ValueError, TransformException) as error:
             response.accepted, response.reason = False, str(error)
             return response
         signature = ('route', progress.points, progress.radius, guard, heading_enabled, heading,
-                     guard_mode, guard_radius, guard_speed, times if timed else ())
+                     guard_mode, guard_radius, guard_speed, times if timed else (), loops)
         previous = self._accepted_requests.get(request.request_id)
         if previous is not None:
             self._accepted_requests.move_to_end(request.request_id)
@@ -499,6 +580,10 @@ class DecisionNode(NavigationInputs):
             return response
         self._reset_task('WAITING_REFERENCE', publish=False)
         self.route_progress = progress
+        if loops != 1:
+            self.loop = RouteLoop(progress.points, loops)
+            self._extend_loop()
+            progress = self.route_progress
         if timed:
             # 时刻表的起点是受理任务的这一刻（决策时钟）。
             accepted = self.now_seconds()
@@ -620,6 +705,182 @@ class DecisionNode(NavigationInputs):
         guard.angle = math.atan2(more[-1][1] - guard.center[1], more[-1][0] - guard.center[0])
         self.route_progress = RouteProgress(progress.remaining + tuple(more), progress.radius,
                                             max_speed=self.model.velocity_max, frame_id=self.frame)
+
+    # 循环寻迹：排着的必经点不多于一遍时接上下一遍，最后一遍之前航路一直不进终段，船过每遍的最后一个点时不停。
+    # 必经点总数不超过 RouteProgress 的 255 个，所以一遍的点多于 127 个时要等剩得更少才接。
+    def _extend_loop(self):
+        loop, progress = self.loop, self.route_progress
+        if loop is None or progress is None or not loop.more:
+            return
+        count = len(loop.points)
+        if len(progress.remaining) > min(count, 255 - count):
+            return
+        loop.dropped += progress.index
+        loop.appended += 1
+        self.route_progress = RouteProgress(progress.remaining + loop.points, progress.radius,
+                                            max_speed=self.model.velocity_max, frame_id=self.frame)
+
+    # 目标跟踪入口：全部校验通过后才改任务。目标必须在当前目标列表里；阵位离目标不能近于两船外接圆半径之和再加余量。
+    def _track_target(self, request, response):
+        """Validate a target-tracking request before changing the active task."""
+        response.planner_session, response.task_id = self.session, 0
+        if self._request_is_stopped(request.request_id):
+            response.accepted, response.reason = False, 'Request superseded by an active stop'
+            return response
+        now = self.now_seconds()
+        try:
+            if not request.request_id.strip():
+                raise ValueError('request_id must not be empty')
+            target_id = request.target_id.strip()
+            if not target_id:
+                raise ValueError('target_id must not be empty')
+            values = (request.offset_forward, request.offset_left, request.duration_s, request.max_speed_mps)
+            if not all(map(math.isfinite, values)):
+                raise ValueError('Tracking fields must be finite')
+            forward, left, duration, limit = map(float, values)
+            if duration < 0.:
+                raise ValueError('duration_s must not be negative')
+            if limit < 0. or limit > self.model.velocity_max:
+                raise ValueError('max_speed_mps must not be negative and must be within velocity_max')
+            limit = limit or self.config['navigation.track_max_speed'] or self.model.velocity_max
+            limit = min(limit, self.model.velocity_max)
+            if limit < self.track_settings.min_speed:
+                raise ValueError('max_speed_mps is below navigation.track_min_speed')
+            found = self._tracked_target(target_id)
+            if found is None or not fresh(found[0].stamp, now, self.config['navigation.track_lost_timeout']):
+                known = ', '.join(self._known_target_ids()) or 'none'
+                raise ValueError(f'Target {target_id} is not in the current target list (known: {known})')
+            target, heading, hull = found
+            own = .5 * math.hypot(self.config['navigation.footprint_length'],
+                                  self.config['navigation.footprint_width'])
+            clearance = self.config['navigation.track_clearance']
+            minimum = own + hull + clearance
+            distance = math.hypot(forward, left)
+            if distance < minimum:
+                raise ValueError(f'Tracking distance {distance:.1f} m is closer than the minimum {minimum:.1f} m '
+                                 f'(own radius {own:.1f} + target radius {hull:.1f} + clearance {clearance:g})')
+        except ValueError as error:
+            response.accepted, response.reason = False, str(error)
+            return response
+        signature = ('track', target_id, forward, left, duration, limit)
+        previous = self._accepted_requests.get(request.request_id)
+        if previous is not None:
+            self._accepted_requests.move_to_end(request.request_id)
+            response.task_id = previous[1]
+            response.accepted = previous[0] == signature
+            response.reason = ('IDEMPOTENT' if response.accepted else
+                               'request_id was already accepted with different parameters')
+            return response
+        if self.goal is not None or self.motion_mode == 'BRAKE':
+            response.accepted, response.reason = False, 'BUSY: an active navigation goal already exists'
+            return response
+        self._reset_task('WAITING_REFERENCE', publish=False)
+        track = TrackTask(target_id, forward, left, duration, limit, now,
+                          safe_distance=own + hull + .5 * clearance)
+        track.observe(target.x, target.y, target.vx, target.vy, target.stamp, heading, self.track_settings)
+        self.track = track
+        # 航路适配器按航点数核对状态：跟踪任务对外算一个航点、一直没到。
+        self.route_summary = dict(waypoint_count=1, waypoint_index=0, passed_waypoints=0,
+                                  waypoint_radius=self._track_radius())
+        self.request_id, self.accepted_task_id = request.request_id, self.task_id
+        self._accepted_requests[request.request_id] = (signature, self.task_id)
+        if len(self._accepted_requests) > 256:
+            self._accepted_requests.popitem(last=False)
+        self.goal = (*track.station_at(now), track.bow)
+        self.desired_speed_mps = limit
+        self.mode, self.reason = 'TRACKING', track.reason
+        self.get_logger().info(
+            f'Tracking target {target_id}: station {forward:+.1f} m ahead, {left:+.1f} m to port, '
+            f'duration {duration:g} s, speed limit {limit:.2f} m/s')
+        self._update_track()
+        self._publish_reference()
+        self._planning()
+        response.accepted, response.reason, response.task_id = True, 'ACCEPTED', self.accepted_task_id
+        return response
+
+    # 跟踪航点的到达半径，米：只影响轨迹在引导点处的拐角限速，取引导距离下限的一半。
+    def _track_radius(self):
+        return max(APPROACH_WAYPOINT_RADIUS, .5 * self.track_settings.lead_min)
+
+    # 跟踪任务换阶段时换一个内部任务号（航控已关闭上一段，或要从零推力等待转回跟踪），对外的请求号、任务号不变。
+    def _restart_track(self, phase):
+        track = self.track
+        self._reset_task('TRACKING', publish=False)
+        self.track = track
+        track.phase = phase
+        track.holding_since = self.now_seconds() if phase == 'HOLDING' else None
+        self.mode, self.reason = 'TRACKING', track.reason
+
+    # 每拍更新跟踪任务：吸收目标快照，时长用完或目标丢失时结束任务，否则按阵位换航点和航速。
+    # 目标在走时给两个航点（引导点、远端点），不进终段，航控不会到点结束；目标静止时只给阵位一个点，到点停下。
+    def _update_track(self):
+        track = self.track
+        if track is None or self.goal is None or self.motion_mode != 'NAVIGATE':
+            return
+        now = self.now_seconds()
+        found = self._tracked_target(track.target_id)
+        if found is not None:
+            target, heading, _ = found
+            track.observe(target.x, target.y, target.vx, target.vy, target.stamp, heading, self.track_settings)
+        if track.duration > 0. and now - track.accepted >= track.duration:
+            self.get_logger().info(f'Tracking target {track.target_id}: duration {track.duration:g} s elapsed')
+            self._reset_task('GOAL_REACHED', 'Tracking duration elapsed')
+            return
+        silent = now - track.stamp
+        if silent > self.config['navigation.track_lost_timeout']:
+            reason = f'Target {track.target_id} has not been reported for {silent:.0f} s'
+            self.get_logger().warning(f'Tracking ended: {reason}')
+            self._reset_task('TARGET_LOST', reason)
+            return
+        if self.state is None or not fresh(self.state.stamp, now, self.config['navigation.state_timeout']):
+            return
+        plan = track.plan((self.state.x, self.state.y), now, self.track_settings)
+        station = PoseStamped()
+        station.header.frame_id, station.header.stamp = self.frame, self.get_clock().now().to_msg()
+        station.pose.position.x, station.pose.position.y = plan.station
+        station.pose.orientation.z = math.sin(plan.direction / 2.)
+        station.pose.orientation.w = math.cos(plan.direction / 2.)
+        self.station_pub.publish(station)
+        restarted = False
+        if track.phase == 'HOLDING':
+            if not plan.moving and plan.distance <= self.track_settings.hold_radius:
+                self.goal = (*plan.station, self.state.psi)
+                # 结束条件：目标停着、本船在位，连续满 track_finish_hold_time 秒，任务正常结束（0 为不因此结束）。
+                finish = self.config['navigation.track_finish_hold_time']
+                if finish > 0. and track.holding_since is not None and now - track.holding_since >= finish:
+                    self.get_logger().info(f'Tracking target {track.target_id}: target stopped and the vessel '
+                                           f'has been on station for {finish:g} s; task finished')
+                    self._reset_task('GOAL_REACHED', 'Target stopped and the vessel is on station')
+                return
+            # 目标又走了，或船漂出了在位半径：换任务号重新跟上去。
+            self._restart_track('FOLLOW')
+            restarted = True
+        single = self.route_progress is not None and len(self.route_progress.points) == 1
+        self.route_progress = RouteProgress(plan.points, self._track_radius(),
+                                            max_speed=self.model.velocity_max, frame_id=self.frame)
+        if single != (len(plan.points) == 1):
+            # 目标由走变停或由停变走：终段参考要重新认定，旧的到点回报不算数。
+            self._terminal_reference_sequence = None
+        self.goal, self.desired_speed_mps = plan.points[0][:3], plan.speed
+        if restarted:
+            self._publish_reference()
+            self._planning()
+
+    # 航控报到点结束（目标静止时开到了阵位；或目标刚起步、终段参考还没换掉时误到点）：这一段任务号已被航控关闭。
+    # 目标静止就转入在位等待（零推力），否则换任务号接着跟。
+    def _track_arrived(self):
+        track = self.track
+        plan = track.last
+        if plan is not None and not plan.moving:
+            self._restart_track('HOLDING')
+            self.goal = (*plan.station, self.state.psi if self.state is not None else track.bow)
+            self._publish_reference()
+            return
+        self._restart_track('FOLLOW')
+        self.goal = (*track.station_at(self.now_seconds()), track.bow)
+        self._update_track()
+        self._publish_reference()
+        self._planning()
 
     # 靠离泊入口：全部校验通过后才改任务。靠泊先按单航点航路去泊前点，到点后再平移；离泊直接开始平移。
     def _berth(self, request, response):
@@ -861,16 +1122,26 @@ class DecisionNode(NavigationInputs):
 
     def _snapshot_route_progress(self):
         progress = self.route_progress
+        # 目标跟踪的航点每拍都在换，对外的进度摘要固定为“一个航点、还没到”。
+        if self.track is not None:
+            return
         # 进入绕圆、随漂之后航路进度换成了绕圆航点或回位点，对外的进度摘要停在原航路走完时的样子。
         if self.guard is not None and self.guard.phase != 'ROUTE':
             return
-        if progress is not None:
+        if progress is not None and self.loop is not None:
+            # 循环寻迹：航点数和序号都按一遍算，另给出正在走第几遍和总遍数（0 为一直循环）。
+            lap, index = self.loop.position(progress.index, progress.index >= len(progress.points))
+            self.route_summary = dict(waypoint_count=len(self.loop.points), waypoint_index=index,
+                                      passed_waypoints=index, waypoint_radius=progress.radius,
+                                      loop_index=lap, loop_count=self.loop.total)
+        elif progress is not None:
             self.route_summary = dict(waypoint_count=len(progress.points),
                 waypoint_index=progress.index, passed_waypoints=progress.passed_count,
                 waypoint_radius=progress.radius)
 
     def _update_route_progress(self):
-        if self.motion_mode != 'NAVIGATE':
+        if self.motion_mode != 'NAVIGATE' or self.track is not None:
+            # 目标跟踪的航点由 _update_track 每拍重给，不按到达盘推进。
             return
         progress = self.route_progress
         if progress is None or self.state is None or not fresh(
@@ -878,6 +1149,7 @@ class DecisionNode(NavigationInputs):
             return
         if progress.update(self.state):
             self._extend_orbit()
+            self._extend_loop()
             progress = self.route_progress
             self.goal, self.desired_speed_mps = progress.remaining[0][:3], progress.remaining[0][3]
             # A waypoint is a planning revision, not a new control task. Keep the
@@ -951,6 +1223,9 @@ class DecisionNode(NavigationInputs):
         if self.guard is not None and self.guard.phase == 'DRIFTING':
             # 随漂时零推力，不规划；漂出半径后换成回位任务再规划。
             return
+        if self.track is not None and (self.track.phase == 'HOLDING' or self.route_progress is None):
+            # 目标跟踪在位等待时零推力，不规划；航点还没算出来（没有新鲜船位）时也不规划。
+            return
         if self.goal is None or self.state is None or self.grid is None:
             return
         if not fresh(self.state.stamp, now, self.config['navigation.state_timeout']) or not fresh(
@@ -966,7 +1241,7 @@ class DecisionNode(NavigationInputs):
             waypoints = tuple((*point[:3], speed) for point, speed in zip(waypoints, speeds))
             self.desired_speed_mps = speeds[0]
         try:
-            self.worker.offer(PlanningRequest(self.version, self.goal, self.state, self.grid,
+            self.worker.offer(PlanningRequest(self.version, self.goal, self.state, self._track_masked(self.grid),
                                                self.route.copy(), dict(self.config),
                                                self.desired_speed_mps,
                                                waypoints,
@@ -1042,7 +1317,8 @@ class DecisionNode(NavigationInputs):
         # 也不会拿还没切过来的粗格地图去判当前船体压到障碍。平移开始时换新的任务号。
         preparing = self.berth_task is not None and self.berth_task.phase == 'PREPARE'
         # 随漂阶段同样发非活动参考，航控零推力。
-        drifting = self.guard is not None and self.guard.phase == 'DRIFTING'
+        drifting = (self.guard is not None and self.guard.phase == 'DRIFTING') or (
+            self.track is not None and self.track.phase == 'HOLDING')
         # 只有定点保持要航控在终点接管值守；绕圆、随漂由决策在终点换阶段，航控按普通终点到点结束。
         hold_guard = self.guard_on_arrival and self.guard is None
         message = NavigationReference(
@@ -1126,6 +1402,15 @@ class DecisionNode(NavigationInputs):
             # persistent task into an ordinary completed voyage.
             self.counters['unexpected_guard_completion'] += 1
             return
+        if (message.task_finished and self.track is not None and self.goal is not None
+                and self.motion_mode == 'NAVIGATE' and not message.clock_reset):
+            # 目标跟踪：航控到点结束只是换阶段，整项任务一直执行到时长用完、取消、停船或新任务。
+            if not 0 < message.reference_sequence <= self.sequence:
+                self.counters['stale_control_reports'] += 1
+                return
+            self.control_report, self.control_report_wall = message, time.monotonic()
+            self._track_arrived()
+            return
         if message.task_finished and self.route_progress is not None:
             if (not self.route_progress.terminal or self._terminal_reference_sequence is None
                     or message.reference_sequence < self._terminal_reference_sequence
@@ -1187,6 +1472,7 @@ class DecisionNode(NavigationInputs):
         self._consume_odom()
         self._update_route_progress()
         self._update_guard()
+        self._update_track()
         self._update_costmap_profile()
         self._advance_prepare()
         self._consume_plan()
@@ -1222,6 +1508,11 @@ class DecisionNode(NavigationInputs):
             current = report is not None and report.task_id == self.task_id
             detail = '' if not current or mode in (guard.phase, 'NAVIGATING') else f'; {mode}: {reason}'
             mode, reason = 'GUARDING', f'{guard.phase}: {guard.reason}{detail}'
+        track = self.track
+        if track is not None and self.goal is not None:
+            # 目标跟踪对外一律报 TRACKING，原因里带上阶段；当前这段不是正常航行时（如无路、等参考）也附上。
+            detail = '' if mode in ('TRACKING', 'NAVIGATING') else f'; {mode}: {reason}'
+            mode, reason = 'TRACKING', f'{track.phase}: {track.reason}{detail}'
         if (self.goal is not None or self.motion_mode == 'BRAKE') and not self.peers_ready('control', 'perception'):
             mode, reason = 'WAITING_MODULE', 'Waiting for onboard modules'
         self.status_pub.publish(String(data=json.dumps(dict(
@@ -1231,6 +1522,7 @@ class DecisionNode(NavigationInputs):
             motion_mode=self.motion_mode, guard_on_arrival=self.guard_on_arrival,
             guard_heading_enabled=self.guard_heading_enabled, guard_heading=self.guard_heading,
             guard=None if guard is None else guard.summary(),
+            track=None if track is None else track.summary(),
             desired_speed_mps=self.desired_speed_mps,
             # 时间航渡：下一个限时点的预计滞后（秒，正为晚到）；普通航路为 None。
             schedule=None if self._active_schedule() is None else dict(lag_s=self.schedule_lag),

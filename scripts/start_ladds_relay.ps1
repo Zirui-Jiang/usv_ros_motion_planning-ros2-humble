@@ -7,6 +7,7 @@
     [string]$StopReceiveTopic = '',
     [string]$PositionHoldReceiveTopic = '',
     [string]$TerminateReceiveTopic = '',
+    [string]$TrackReceiveTopic = '',
     [string]$BerthReceiveTopic = '',
     [string]$FullRouteReceiveTopic = '',
     [string]$SegmentSendTopic = '',
@@ -87,6 +88,7 @@ try {
         if ($PositionHoldReceiveTopic) { $laddsArgs += @('--position-hold-receive-topic', $PositionHoldReceiveTopic) }
         # 0235 任务终止/继续（1111 版）：默认不登记，航路联调入口传入。
         if ($TerminateReceiveTopic) { $laddsArgs += @('--terminate-receive-topic', $TerminateReceiveTopic) }
+        if ($TrackReceiveTopic) { $laddsArgs += @('--track-receive-topic', $TrackReceiveTopic) }
         if ($ExtraSendTopics) { $laddsArgs += @('--extra-send-topics', $ExtraSendTopics) }
         if ($BerthReceiveTopic) { $laddsArgs += @('--berth-receive-topic', $BerthReceiveTopic) }
         # 0254 完整航路 / 0255 当前航段回执：默认不登记，航路联调入口传入。

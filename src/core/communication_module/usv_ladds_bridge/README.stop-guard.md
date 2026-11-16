@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | `0211` | `taskType: 16`、1–255 个航点 | 正常航路；最终点到达且低速后回一次 `0052`，`taskFinish: 1` |
 | `0211` | `taskType: 80`、1–255 个航点 | 到最终点进入值守时回一次 `0052`，`taskType: 80`、`taskFinish: 2`，随后持续定点微控 |
-| `0212` | `outBerthLat`/`outBerthLon` 格式：`taskType` `65` 离泊、`64` 靠泊（1110 版），旧编码 `1`/`3` 离泊、`2`/`4` 靠泊仍照收；旧 `points` 格式：`65`/`3` 离泊或 `64`/`4` 靠泊、`count: 1` 的单导航点 | `berthCenterLat`/`berthCenterLon` 都为 null 时：离泊以船当前位置为泊位平移离泊（离泊点须在船 0.5～30 米内，否则退回单点航路），靠泊当普通单点航路；给了泊位中心（只限 `outBerth` 格式）时按矢量平移靠离泊执行，靠泊还必须给 `berthHeading`。离泊先保持船的当前艏向平移，到离泊点再原地转到 `berthHeading`（可不给，不给不转）。两种方式都在停稳后回一次 `0052`，离泊 `taskFinish: 3`、靠泊 `taskFinish: 4`，并回传本次 `taskType` |
+| `0212` | `outBerthLat`/`outBerthLon` 格式：`taskType` `63` 抵泊、`64` 离泊、`65` 靠泊（2026-11-12 前端定，与协议文档 1110、1111 写的相反），旧编码 `1`/`3` 离泊、`2`/`4` 靠泊仍照收；旧 `points` 格式：`63` 抵泊、`64`/`3` 离泊或 `65`/`4` 靠泊、`count: 1` 的单导航点 | `berthCenterLat`/`berthCenterLon` 都为 null 时：离泊以船当前位置为泊位平移离泊（离泊点须在船 0.5～30 米内，否则退回单点航路），靠泊当普通单点航路；给了泊位中心（只限 `outBerth` 格式）时按矢量平移靠离泊执行，靠泊还必须给 `berthHeading`。离泊先保持船的当前艏向平移，到离泊点再原地转到 `berthHeading`（可不给，不给不转）。两种方式都在停稳后回一次 `0052`，离泊 `taskFinish: 3`、靠泊 `taskFinish: 4`，并回传本次 `taskType`。抵泊只按单点航路开到 `outBerth`，回 `taskFinish: 1` |
 | `0332` | 不看内容，空包也算 | 立即打断航路/值守/定点位控/0212，主动刹停；停稳后零输出，不保持原地 |
 | `0331` | `taskId`、`cmdNum`、`platform`、`longitude`、`latitude`、`heading` | 定点位控：开到该点并保持，见 [README](README.md#算法协议-1109--1110--1111-版) |
 
@@ -45,6 +45,32 @@
 - 结束方式与定点值守相同：新任务（先取消）、0332 刹停、`cancel_navigation`。随漂阶段的取消同样等航控确认零推力。
 - 决策参数（`navigation.` 前缀）：`guard_radius`、`guard_orbit_spacing`（10 米）、`guard_orbit_waypoint_radius`（3 米）、
   `guard_orbit_clockwise`（`true`）。
+
+### 航渡结束后的行为（`endType`）与循环寻迹（`loopCount`）
+
+2026-11-16 按用户说明加的两个 0211 字段，没有对照协议原文核对字段名和取值。
+
+`endType` 只对航渡（`taskType` 16、17）有效，值守（80）、时间航渡（20）带了不看：
+
+| `endType` | 航渡走完后 |
+| --- | --- |
+| 1 | 转随漂值守：与 `taskType: 80`、`guardingType: 2` 的行为相同。半径取 `guardingRadius`，没带或为 0 时用 `navigation.guard_radius`（20 米），小于 `guard_min_radius` 时按 10 米 |
+| 2 | 转定点位控：在最后一个航点保持位置（航控的终点值守），艏向不限制，不看 `guardingHeading` |
+| 3、没带 | 正常结束 |
+
+- 不认识的值按正常结束并告警。
+- 转换时回一次 0052，按航渡完成报（`taskFinish: 1`，不带 `taskType`），同时发结束的 0236 和不带点的 0237 清掉前端航线。
+- 之后任务还在：`navigation_status` 报 `GUARDING`，0234 每秒照发，`taskType` 换成 80（随漂）或 48（定点位控），0237 不再发。
+- 结束方式与值守相同：新任务、0332、0235、取消。
+
+`loopCount` 是整条航线走几遍：0 一直循环，1 或没带走一遍（全小写的 `loopcount` 也收）。只认航渡（`taskType` 16），
+其余任务（17、20 时间航渡、80 值守等）带了不看，只走一遍。
+
+- 每遍走完最后一个航点接着回第一个航点，中间不停船；循环由决策执行（`NavigateRoute` 的 `loop_count`、`loop_forever`），航控没有改动。
+- `endType` 在最后一遍走完后才执行；`loopCount: 0` 时任务不会自己结束，`endType` 不会执行（告警）。
+- 0053 的 `taskIndex` 和 0234 的 `taskPointIndex` 按一遍算，每换一遍从 0 重新数；0052 只在最后一遍走完后发；0236 的 `loopCount` 回下发的值。
+- 决策状态 `navigation_status` 多出 `loop_index`（正在走第几遍，从 1 起）和 `loop_count`（0 为一直循环）。
+- 限制：循环要 2～254 个航点，超过 254 个拒收；单个航点带了循环只走一遍并告警。
 
 ### 控制初值与能力边界
 

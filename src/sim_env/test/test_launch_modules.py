@@ -418,11 +418,9 @@ def test_rviz_configuration_follows_namespace(monkeypatch, tmp_path):
     text = generated.read_text(encoding="utf-8")
     assert "Fixed Frame: wamv/map" in text and "TF Prefix: wamv" in text and "/wamv/global_path" in text
     assert "otter" not in text
-    assert "X: 23\n        Y: -10\n" in text
-    # 换了出生点时视角对准出生点，otter 也生成副本。
-    generated = rviz_config({"robot_type": "wamv", "robot_x": "488", "robot_y": "-390.41"})
-    assert "Focal Point:\n        X: 488\n        Y: -390.41\n" in generated.read_text(encoding="utf-8")
-    assert rviz_config({"robot_x": "100"}) != PACKAGE / "rviz/sim_env.rviz"
+    # 视角挂在船体坐标系上跟着船走，不随出生点改配置。
+    assert "Target Frame: wamv/base_link" in text and "Focal Point:\n        X: 0\n        Y: 0\n" in text
+    assert rviz_config({"robot_x": "100"}) == PACKAGE / "rviz/sim_env.rviz"
     # 无界面启动不生成副本。
     generated.unlink()
     _launch_graph(monkeypatch, "simulation_support.launch.py", {"headless": "true", "robot_type": "wamv"})

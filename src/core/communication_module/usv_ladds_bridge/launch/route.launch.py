@@ -31,6 +31,16 @@ def generate_launch_description():
         Node(package='usv_ladds_bridge', executable='usv_ladds_ccs_node', output='screen',
              parameters=[parameters, {'use_sim_time': ParameterValue(
                  LaunchConfiguration('use_sim_time'), value_type=bool)}]),
+        # 0141 → 决策的目标列表（只供 0221 目标跟踪用的一路，见 route.yaml 的 usv_ladds_targets）。
+        Node(package='usv_ladds_bridge', executable='usv_ladds_targets_node', name='usv_ladds_targets',
+             output='screen',
+             parameters=[parameters, {'use_sim_time': ParameterValue(
+                 LaunchConfiguration('use_sim_time'), value_type=bool)}]),
+        # 探测到的目标 → 0141 上行（联调目标跟踪时让前端看到仿真目标）。
+        Node(package='usv_ladds_bridge', executable='usv_ladds_target_report_node',
+             name='usv_ladds_target_report', output='screen',
+             parameters=[parameters, {'use_sim_time': ParameterValue(
+                 LaunchConfiguration('use_sim_time'), value_type=bool)}]),
         Node(package='usv_ladds_bridge', executable='usv_ladds_route_node',
              output='screen',
              parameters=[parameters, {'use_sim_time': ParameterValue(

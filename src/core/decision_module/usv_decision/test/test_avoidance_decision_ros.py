@@ -119,12 +119,13 @@ def test_outcome_memory_path_and_status():
         stop(node, helper)
 
 
-# 验证：关闭避碰时不订阅目标，规划请求不带避碰输入。
+# 验证：关闭避碰时目标列表照收（目标跟踪要按编号找目标），但不拿它做避碰：规划请求不带避碰输入，地图也不抹。
 def test_disabled_avoidance_ignores_targets():
     node, helper, publisher, executor, _, _ = start('collision_avoidance.enabled:=false')
     try:
         publisher.publish(targets_message(node))
-        spin_until(executor, lambda: False, timeout=1.0)
-        assert node.counters['target_updates'] == 0 and node._avoidance_input(node.now_seconds()) is None
+        assert spin_until(executor, lambda: node.counters['target_updates'] == 1)
+        assert node._fresh_targets(node.now_seconds()) == ()
+        assert node._avoidance_input(node.now_seconds()) is None
     finally:
         stop(node, helper)

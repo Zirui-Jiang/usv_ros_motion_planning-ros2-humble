@@ -92,3 +92,14 @@ def test_final_cannot_be_marked_complete_while_previous_points_unpassed():
 def test_invalid_route_is_rejected(points, radius):
     with pytest.raises(ValueError):
         RouteProgress(points, radius)
+
+
+# 循环寻迹的对外进度：按一遍的点数折算成（第几遍, 这一遍里已过的点数）；最后一遍走完时停在（总遍数, 点数）。
+def test_route_loop_position():
+    from usv_decision.route_progress import RouteLoop
+    loop = RouteLoop(((0., 0., 0., 1.),) * 3, 2, appended=2, dropped=2)
+    assert loop.position(0, False) == (1, 2)
+    assert loop.position(1, False) == (2, 0)
+    assert loop.position(3, False) == (2, 2)
+    assert loop.position(4, True) == (2, 3)
+    assert not loop.more and RouteLoop(loop.points, 0, appended=9).more

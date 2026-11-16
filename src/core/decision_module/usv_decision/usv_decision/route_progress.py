@@ -1,5 +1,27 @@
 """Ordered mandatory-point progress from actual odometry, independent of planning."""
+from dataclasses import dataclass
 import math
+
+
+# 循环寻迹：points 为一遍的必经点；total 为总遍数，0 表示一直循环；appended 为已经排进航路进度的遍数；
+# dropped 为重建航路进度时丢掉的已过点数（已过点总数 = dropped + RouteProgress.index）。
+@dataclass
+class RouteLoop:
+    points: tuple
+    total: int
+    appended: int = 1
+    dropped: int = 0
+
+    @property
+    def more(self):
+        return self.total == 0 or self.appended < self.total
+
+    # 对外的进度：(第几遍（从 1 起）, 这一遍里已过的点数)；finished 为最后一遍已走完。
+    def position(self, index, finished):
+        count = len(self.points)
+        if finished:
+            return self.appended, count
+        return divmod(self.dropped + index, count)[0] + 1, (self.dropped + index) % count
 
 
 class RouteProgress:

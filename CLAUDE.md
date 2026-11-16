@@ -65,6 +65,7 @@ python3 scripts/validation/ros_acceptance.py --workspace "$(pwd)" --distributed 
 - **决策节点**（`usv_decision/decision.py`）对外节点名仍为 `usv_simulation`，以保持参数名兼容（参数前缀 `usv_simulation.controller.` / `usv_simulation.trajectory_planner.`，代码里分别是常量 `C` / `T`）。
 - **规划在独立子进程中执行**：`runtime.py` 的 `LatestPlanWorker` 用 spawn 模式的单进程 `ProcessPoolExecutor`，最多一个运行中 + 一个可被覆盖的待处理 `PlanningRequest`（冻结快照）。`plan_navigation` / `plan_route_navigation` 是纯函数；过期结果靠 `version` 过滤。流程：修剪并在最新地图上复核旧路线 → 失败才重新搜索 → LOS 生成轨迹 → 完整船体扫掠碰撞检查。
 - **动态避碰**（`docs/dynamic-collision-avoidance.md`）：决策订阅 `perception/targets`（`TrackedTargetArray`，仿真由 `sim_env/target_vessels` 发真值，实船由 `usv_ladds_targets` 从 0141 转换）；请求带 `avoidance`（目标 + 避碰记忆）时，`usv_decision/avoidance.py` 先在抹掉运动目标的代价地图上照常规划原航线，再由 `collision_avoidance.tactical.decide` 推演候选机动（改向 × 降速 × 保持时间）、按 COLREGs 13–17 计代价并带保持/恢复逻辑选一个，机动时用普通 LOS 沿“船位 → 避让点 → 回归点 → 原航线”出轨迹；缓存的全局路线不变，机动期间横向环用机动折线。没有目标时行为与原来完全相同。参数前缀 `collision_avoidance.`。
+- **目标跟踪**（`docs/target-tracking.md`）：服务 `navigation/track_target`（LaDDS 0221，taskType 32）让本船保持在某个目标周围的阵位上。`usv_decision/tracking.py` 每拍按目标位置、航向给出两个不进终段的航点和航速，复用航路规划，航控没有改动；目标静止时开到阵位后零推力等着。被跟踪的目标不交给避碰层、在走时从规划地图里抹掉。目标从 `perception/targets` 和只供跟踪用的 `perception/track_targets`（LaDDS 联调的 0141 走这一路）两路里找。参数前缀 `navigation.track_`。
 - **任务身份**：`task_id`（目标生命周期）、`revision/version`（规划版本）、`sequence`（快照内容），加上 planner/control/perception 三方进程 `session`（经心跳发现）。任一模块重启后旧任务不会恢复，必须重新下发目标；同一任务内参考替换不重置 PID。
 - **碰撞检查位置**（ADR 0002）：轨迹扫掠检查在决策侧；当前船体占用检查在航控的每个控制周期。航控也读取 costmap，但地图所有权属于感知。
 - **完成判定**用用户请求的精确目标坐标，而非栅格中心；LOS 停止半径会据此收缩。

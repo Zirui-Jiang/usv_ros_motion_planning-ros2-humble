@@ -298,6 +298,11 @@ def _parser() -> argparse.ArgumentParser:
         help="optional task terminate/continue subscription, e.g. 0235",
     )
     parser.add_argument(
+        "--track-receive-topic",
+        default="",
+        help="optional target tracking subscription, e.g. 0221",
+    )
+    parser.add_argument(
         "--extra-send-topics",
         default="",
         help="comma-separated extra publications, e.g. 0001,0234,0236,0237",
@@ -370,6 +375,7 @@ def main() -> None:
         segment_send_topic=args.segment_send_topic,
         position_hold_receive_topic=args.position_hold_receive_topic,
         terminate_receive_topic=args.terminate_receive_topic,
+        track_receive_topic=args.track_receive_topic,
         extra_send_topics=split_topics(args.extra_send_topics),
         src=args.src,
         dst=args.dst,

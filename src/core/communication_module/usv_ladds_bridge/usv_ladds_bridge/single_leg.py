@@ -147,9 +147,9 @@ def parse_single_leg(text: str, origin: GeoReference) -> SingleLeg:
 def make_completion(leg: SingleLeg) -> dict:
     """Build the documented bare completion business object.
 
-    0212 echoes its task type as received; departure (65, legacy 1 or 3) finishes
-    with 3 and berthing (64, legacy 2 or 4) with 4. 0211 taskType 80
-    echoes 80. Ordinary routes stay travelId plus taskFinish only.
+    0212 echoes its task type as received; departure (64, legacy 1 or 3) finishes
+    with 3, berthing (65, legacy 2 or 4) with 4 and arriving at the berth (63)
+    with 1. 0211 taskType 80 echoes 80. Ordinary routes stay travelId plus taskFinish only.
     """
     payload = {
         "travelId": leg.travel_id,
@@ -162,7 +162,7 @@ def make_completion(leg: SingleLeg) -> dict:
             "taskType": task_type,
             "taskFinish": payload["taskFinish"],
         }
-    return payload
+    return _with_task_id(payload, leg)
 
 
 # 0053 任务执行情况：航线号取自下发报文，taskIndex 为已抵达的航点数。
@@ -174,7 +174,13 @@ def make_progress(leg: SingleLeg, task_index: int) -> dict:
     """
     if type(task_index) is not int or task_index < 0:
         raise ValueError("taskIndex must be a non-negative integer")
-    return {"travelId": leg.travel_id, "taskIndex": task_index}
+    return _with_task_id({"travelId": leg.travel_id, "taskIndex": task_index}, leg)
+
+
+# 任务报文带了 taskId（任务编号）时，反馈里原样带回；没带时不加这一项。
+def _with_task_id(payload: dict, leg) -> dict:
+    task_id = getattr(leg, "echo_task_id", None)
+    return payload if task_id is None else dict(payload, taskId=task_id)
 
 
 def _required(mapping: dict, name: str):

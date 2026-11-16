@@ -16,6 +16,8 @@ frame instead of being passed on as stationary.
 from dataclasses import dataclass
 import math
 
+from common.geodesy import heading_to_yaw
+
 from .obstacle_grid import is_obstacle_target
 
 KNOT = 1852.0 / 3600.0
@@ -100,8 +102,12 @@ class TrackConverter:
             threat = target.get("threatingRadius")
             threat = float(threat) * self.threat_radius_scale if _number(threat) and threat > 0 else 0.0
             radius = max(size, threat) or self.default_radius
+            # 艏向（正北起顺时针，度；负数或无效为未知）换成地图系 yaw，目标跟踪用它定静止目标的船头方向。
+            heading = target.get("heading")
+            known = _number(heading) and 0 <= heading <= 360
             result.append(dict(id=ident, x=float(x), y=float(y), vx=float(vx), vy=float(vy), radius=radius,
-                               length=length, width=width))
+                               length=length, width=width, heading=heading_to_yaw(float(heading)) if known else 0.0,
+                               heading_known=bool(known)))
         self.tracks = {key: track for key, track in self.tracks.items() if stamp - track.stamp <= self.max_gap}
         return result, skipped
 

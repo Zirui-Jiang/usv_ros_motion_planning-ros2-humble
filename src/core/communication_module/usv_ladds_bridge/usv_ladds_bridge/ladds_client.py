@@ -56,6 +56,7 @@ class LaDDSClient:
         position_hold_receive_topic: str = "",
         extra_send_topics: Sequence[str] = (),
         terminate_receive_topic: str = "",
+        track_receive_topic: str = "",
     ) -> None:
         _require_c_string("library_path", library_path, allow_empty=False)
         _require_integer("domain_id", domain_id, 0, 2**31 - 1)
@@ -78,6 +79,7 @@ class LaDDSClient:
         _require_c_string("segment_send_topic", segment_send_topic, allow_empty=True)
         _require_c_string("position_hold_receive_topic", position_hold_receive_topic, allow_empty=True)
         _require_c_string("terminate_receive_topic", terminate_receive_topic, allow_empty=True)
+        _require_c_string("track_receive_topic", track_receive_topic, allow_empty=True)
         for topic in extra_send_topics:
             _require_c_string("extra_send_topics", topic, allow_empty=False)
         if stop_receive_topic == receive_topic:
@@ -152,7 +154,8 @@ class LaDDSClient:
         if stop_receive_topic:
             self._receive_topics.append(stop_receive_topic.encode("utf-8"))
         for extra in (berth_receive_topic, ownship_receive_topic, obstacle_receive_topic,
-                      full_route_receive_topic, position_hold_receive_topic, terminate_receive_topic):
+                      full_route_receive_topic, position_hold_receive_topic, terminate_receive_topic,
+                      track_receive_topic):
             encoded = extra.encode("utf-8") if extra else b""
             if extra and encoded not in self._receive_topics:
                 self._receive_topics.append(encoded)

@@ -22,7 +22,7 @@ from std_srvs.srv import Trigger
 from visualization_msgs.msg import Marker, MarkerArray
 from usv_navigation_interfaces.msg import TrackedTarget, TrackedTargetArray
 
-from sim_env.target_scenario import load_scenario, model_sdf
+from sim_env.target_scenario import TARGET_MODELS, load_scenario, model_sdf
 
 
 # 节点：读取场景、生成模型、定时更新位置并发布真值。
@@ -137,7 +137,8 @@ class TargetVessels(Node):
                 noise_y = random.gauss(0.0, self.noise) if self.noise > 0 else 0.0
                 message.targets.append(TrackedTarget(
                     id=plan.id, source="sim_truth", x=x + noise_x, y=y + noise_y, vx=vx, vy=vy,
-                    radius=plan.radius, length=plan.length, width=plan.width, category=plan.category))
+                    radius=plan.radius, length=plan.length, width=plan.width, category=plan.category,
+                    heading=heading, heading_known=True))
             markers.markers.extend(self._markers(index, plan, x, y, heading, vx, vy, stamp, visible))
         if elapsed is not None:
             self.targets_pub.publish(message)
@@ -150,6 +151,15 @@ class TargetVessels(Node):
         hull.pose.position.x, hull.pose.position.y, hull.pose.position.z = x, y, 0.5
         hull.pose.orientation.z, hull.pose.orientation.w = math.sin(heading / 2), math.cos(heading / 2)
         hull.scale.x, hull.scale.y, hull.scale.z = plan.length, plan.width, plan.height
+        if plan.model:
+            # 指定了外形：RViz 里画船模网格，用网格自带的材质。
+            mesh, lift, turn = TARGET_MODELS[plan.model]
+            hull.type, hull.mesh_resource, hull.mesh_use_embedded_materials = (
+                Marker.MESH_RESOURCE, "package://sim_env/" + mesh, True)
+            hull.pose.position.z = lift
+            hull.pose.orientation.z = math.sin((heading + turn) / 2)
+            hull.pose.orientation.w = math.cos((heading + turn) / 2)
+            hull.scale.x = hull.scale.y = hull.scale.z = 1.0
         arrow = Marker(type=Marker.ARROW, action=Marker.ADD, ns="target_velocity", id=index)
         arrow.points = [Point(x=x, y=y, z=1.0), Point(x=x + 10.0 * vx, y=y + 10.0 * vy, z=1.0)]
         arrow.scale.x, arrow.scale.y, arrow.scale.z = 0.4, 0.9, 0.9
@@ -162,6 +172,9 @@ class TargetVessels(Node):
         for marker in (hull, arrow, text):
             marker.header.frame_id, marker.header.stamp = self.frame, stamp
             marker.color.r, marker.color.g, marker.color.b, marker.color.a = color
+        if plan.model:
+            # 颜色全 0 时 RViz 才按网格自带的材质显示。
+            hull.color.r = hull.color.g = hull.color.b = hull.color.a = 0.0
         return hull, arrow, text
 
 

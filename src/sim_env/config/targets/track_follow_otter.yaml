@@ -1,0 +1,18 @@
+# 目标跟踪：目标船是一条 Otter（编号 b7，对应 0221 的批号 7；外形用 Otter 网格，尺寸 2.0×1.08 米），
+# 运动与 track_follow.yaml 相同：在本船前方 100 米停 30 秒，以 1.5 米/秒向东走 200 米，左转 45 度再走约 141 米后停下。
+# 给 WAM-V 当跟踪对象用。启动时加 autostart_speed:=0.0、detection_range:=0.0。
+targets:
+  - id: b7
+    model: otter
+    x: 123.0
+    y: -10.0
+    heading_deg: 0.0
+    speed: 1.5
+    length: 2.0
+    width: 1.08
+    height: 1.0
+    start_delay: 30.0
+    waypoints:
+      - [323.0, -10.0]
+      - [423.0, 90.0]
+    end: stop

@@ -61,5 +61,6 @@ navigation:
   # 允许开始平移的最粗分辨率（米/格），以及等细代价地图就位的最长时间（秒）；超时任务以 BERTH_FAILED 结束。
   translation_max_resolution: 0.25
   berth_map_timeout: 15.0
-  # 离泊下发时允许船位偏离泊位点的最大距离，米。
-  translation_start_tolerance: 1.0
+  # 离泊下发时允许船位偏离泊位点的最大距离，米。离泊是从船的当前位置直接平移到离泊点，报文里的泊位点只用来做这项检查；
+  # 前端给的泊位中心和船实际停的位置常差几十米（2026-11-12 联调差 38.6 米），放宽到 60 米（原 1 米）。
+  translation_start_tolerance: 60.0

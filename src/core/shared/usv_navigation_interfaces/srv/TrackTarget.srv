@@ -1,0 +1,18 @@
+# 目标跟踪：本船保持在目标周围的一个阵位上，跟着目标走，直到时长用完、被取消、停船或换成新任务。
+# 目标取自决策订阅的目标列表（perception/targets），按编号找；受理时目标必须在列表里。
+string request_id
+# 目标编号，与 TrackedTarget.id 一致（0141 来的目标是 "b<批号>"）。
+string target_id
+# 阵位相对目标的偏移，米，按目标的船头方向量：offset_forward 为目标正前方为正，offset_left 为目标左舷为正。
+# 目标在走时船头方向取它的对地航向，静止时取它报的艏向（没有就沿用它最后一次在走时的航向）。
+float64 offset_forward
+float64 offset_left
+# 跟踪时长，秒，从受理时算起；0 表示不限时。
+float64 duration_s
+# 跟踪时本船的航速上限，米/秒；0 表示用决策参数 navigation.track_max_speed（它为 0 时用船模的最高航速）。
+float64 max_speed_mps
+---
+bool accepted
+string reason
+string planner_session
+uint64 task_id

@@ -59,6 +59,24 @@ DEFAULTS = {
     "navigation.guard_orbit_spacing": 10.0,
     "navigation.guard_orbit_waypoint_radius": 3.0,
     "navigation.guard_orbit_clockwise": True,
+    # 目标跟踪（TrackTarget 服务，0221）：航速调节的时间常数，秒（阵位在前方每远 1 米，航速比目标多 1/时间常数 米每秒）；
+    # 跟踪时的最低航速、航速上限，米/秒（上限为 0 表示用船模的最高航速）。
+    "navigation.track_time_constant": 8.0,
+    "navigation.track_min_speed": 0.5,
+    "navigation.track_max_speed": 0.0,
+    # 引导点在船前方的距离：不小于 track_lead_min 米，也不小于 track_lead_time 秒的航程。
+    "navigation.track_lead_time": 6.0,
+    "navigation.track_lead_min": 15.0,
+    # 目标静止时船离阵位不超过这么多米算在位（零推力等着），漂出去再开回来；须大于航控的到点距离容差。
+    "navigation.track_hold_radius": 5.0,
+    # 被跟踪的目标这么多秒没出现在目标列表里，任务以 TARGET_LOST 结束。
+    "navigation.track_lost_timeout": 10.0,
+    # 跟踪距离至少为两船外接圆半径之和再加这么多米，更近的请求拒绝。
+    "navigation.track_clearance": 5.0,
+    # 目标船头方向（对地航向）的平滑时间常数，秒。
+    "navigation.track_direction_time": 3.0,
+    # 目标跟踪的结束条件：目标停着、本船在阵位上，连续满这么多秒，任务正常结束；0 表示不因此结束。
+    "navigation.track_finish_hold_time": 30.0,
     C + "control_frequency": 10.0, C + "controller_name": "pid",
     C + "pid_controller.goal_distance_tolerance": 1.5,
     C + "pid_controller.goal_speed_tolerance": 0.25,
@@ -273,6 +291,11 @@ def validate_parameters(values):
     positive |= {k for k in DEFAULTS if k.endswith(("tolerance", "control_frequency", "resample_ratio"))}
     nonnegative |= {k for k in DEFAULTS if k.endswith("lookahead_time")}
     positive.discard("path_planner.default_tolerance")
+    # 跟踪航速上限为 0 表示用船模的最高航速。
+    positive.discard("navigation.track_max_speed")
+    nonnegative.add("navigation.track_max_speed")
+    positive.discard("navigation.track_finish_hold_time")
+    nonnegative.add("navigation.track_finish_hold_time")
     positive |= {T + "los." + k for k in ("trajectory_time_interval", "trajectory_time", "switch_dist", "goal_tolerance", "lookahead_distance", "yaw_rate_max")}
     positive |= {C + "lqr_controller." + k for k in ("discrete_dt", "solve_eps", "solve_timeout")}
     positive.add(T + "los.kp_yaw")

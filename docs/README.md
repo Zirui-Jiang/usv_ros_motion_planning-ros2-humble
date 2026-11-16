@@ -16,6 +16,7 @@
 | [编译手册](build-guide.md) | 包组成、标准构建命令、改动后重建哪个包、清理重来、构建失败排查 |
 | [三模块普通导航](distributed-navigation/README.md) | 模块划分、分模块启动、YAML 加载顺序、话题与任务接口全表 |
 | [WAM-V 矢量平移靠离泊](wamv-berthing.md) | 靠泊/离泊流程、启动命令、服务调用、细代价地图、0212 字段对应 |
+| [目标跟踪](target-tracking.md) | 0221（taskType 32）跟着一个目标保持阵位：行为、仿真里怎么试、0221/0236/0238 字段、参数 |
 | [动态避碰](dynamic-collision-avoidance.md) | 目标列表接口、候选机动与海事规则（COLREGs 13–17）、参数、仿真目标船、0141 接入、离线闭环与 Gazebo 验收 |
 | [自动验收入口](../scripts/validation/README.md) | Gazebo 场景验收、重复试验、指标与对比 |
 

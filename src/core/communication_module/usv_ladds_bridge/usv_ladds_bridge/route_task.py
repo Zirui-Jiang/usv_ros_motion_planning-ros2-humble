@@ -36,6 +36,13 @@ GUARD_HEADING_FREE = 361
 GUARD_CIRCLE, GUARD_DRIFT = 1, 2
 GUARD_TYPE_NAMES = {GUARD_CIRCLE: "绕圆值守", GUARD_DRIFT: "随漂值守"}
 PATROL_WARNING = "巡逻任务（0x12）暂按一次性航渡执行：走完最后一个点就结束，不循环"
+# 航渡结束后的行为 endType（只对航渡 16、17 有意义）：1 转随漂值守（到点后不控船，漂出 guardingRadius 就开回终点）、
+# 2 转定点位控（在终点保持位置，艏向不限制）、3 正常结束。没带或不认识时按正常结束。
+END_DRIFT, END_HOLD, END_NORMAL = 1, 2, 3
+END_GUARD_TYPES = (END_DRIFT, END_HOLD)
+END_TYPE_NAMES = {END_DRIFT: "随漂值守", END_HOLD: "定点位控"}
+# 循环寻迹 loopCount（只对航渡 16 有意义）：整条航线走几遍，0 为一直循环；没带时走一遍。循环时航点数的上限（决策的必经点上限 255 减 1）。
+LOOP_MAX_POINTS = 254
 NO_AVOIDANCE_WARNING = "航渡-避碰关闭（17）按航渡执行：本分支没有动态避碰；0141 目标仍画进代价地图、照样绕开"
 # 时间航渡（20）路径点的 time：到达耗时，相对开始时间的秒数，精度 1 秒，4 字节无符号全 1 表示未知。
 # 开始时间取本系统受理任务的时刻。这类任务不看 speed，其余任务不看 time；不用的字段前端置 0（2026-11-11 用户定）。
@@ -95,15 +102,24 @@ class RouteTask:
     guard_type: Optional[int] = None
     # 绕圆半径或随漂允许半径（米，取自 guardingRadius）；没带时为 None，由航路适配器换成默认值。
     guard_radius: Optional[float] = None
+    # 航渡（16、17）的 endType：1 结束后转随漂值守、2 转定点位控；正常结束（3）、没带和其余任务为 None。
+    end_type: Optional[int] = None
+    # 循环寻迹的遍数（loopCount）：0 为一直循环，1 为只走一遍。
+    loop_count: int = 1
     warnings: Tuple[str, ...] = ()
     protocol: str = "0211"
     task_finish: int = 1
     # 只有带泊位中心和泊位艏向的 0212 才有值，此时走决策的靠离泊服务而不是航路服务。
     berth: Optional[BerthTarget] = None
+    # 应用端下发任务带的 taskId（任务编号）；这次任务的反馈（0001、0234、0236、0237、0052、0053）原样带回。
+    # 没带时为 None，反馈不加这一项。
+    echo_task_id: Optional[object] = None
+    # 只有 0221 目标跟踪才有值（track_task.TrackOrder），此时走决策的目标跟踪服务；points 里是一个占位点。
+    track: Optional[object] = None
 
     @property
     def guard_on_arrival(self) -> bool:
-        return self.protocol != "0212" and self.task_type == 80
+        return self.protocol not in ("0212", "0221") and (self.task_type == 80 or self.end_type in END_GUARD_TYPES)
 
     # 时间航渡：按各点的到达耗时走，不看航速。
     @property
@@ -151,6 +167,16 @@ def _load_task(text: str, kind: str) -> Tuple[dict, Optional[dict], bool]:
     if type(content) is not dict:
         raise ValueError("task content must be an object")
     return content, head, wrapped
+
+
+# 任务报文里的 taskId（任务编号，2026-11-12 前端定）：只用来在反馈里原样带回，整数或字符串都收；
+# 别的类型不回传并告警，不因为它拒收任务。没带或为 null 时返回 None。
+def _echo_task_id(content: dict, warnings: list):
+    task_id = content.get("taskId")
+    if task_id is None or type(task_id) in (int, str):
+        return task_id
+    warnings.append(f"taskId {task_id!r} 不是整数或字符串，反馈里不回传")
+    return None
 
 
 # 0235 任务终止（1111 版）：taskTerminate 1 终止当前任务，0 任务继续；返回 (是否终止, platform 或 None)。
@@ -215,6 +241,7 @@ def parse_position_hold(text: str, origin: GeoReference, speed_knots: float) -> 
         hold_heading=heading,
         cmd_num=cmd_num,
         guard_heading=None if heading is None else heading_to_yaw(heading),
+        echo_task_id=content.get("taskId"),
     )
 
 
@@ -255,8 +282,21 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
     warnings = []
     keepouts, area_warnings = parse_keepouts(content, "0211", origin)
     warnings.extend(area_warnings)
+    task_id = _echo_task_id(content, warnings)
+    loop_count = _loop_count(content, count, task_type, warnings)
     if task_type == PATROL:
         warnings.append(PATROL_WARNING)
+    end_type = None
+    if task_type in (TRANSIT, TRANSIT_NO_AVOIDANCE):
+        end_type = content.get('endType')
+        if end_type is not None:
+            _require_exact_integer('endType', end_type)
+            if end_type not in (END_DRIFT, END_HOLD, END_NORMAL):
+                warnings.append(f'endType {end_type}（未知）：按正常结束')
+            if end_type not in END_GUARD_TYPES:
+                end_type = None
+        if end_type is not None and loop_count == 0:
+            warnings.append(f'loopCount 0 一直循环，航渡不会结束，endType {end_type} 不会执行')
     if task_type == TRANSIT_NO_AVOIDANCE:
         warnings.append(NO_AVOIDANCE_WARNING)
     timed = task_type == TIMED_TRANSIT
@@ -288,6 +328,15 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
             if guard_heading is not None:
                 warnings.append(f'{GUARD_TYPE_NAMES[guard_type]}不看值守艏向 guardingHeading')
                 guard_heading = None
+    if end_type == END_DRIFT:
+        # 随漂半径取 guardingRadius；没带或为 0（定长报文的占位）时用决策的默认半径。
+        guard_type = GUARD_DRIFT
+        radius = content.get('guardingRadius')
+        if radius is not None:
+            radius = _require_finite_number('guardingRadius', radius)
+            if radius < 0:
+                raise ValueError('guardingRadius must not be negative')
+            guard_radius = radius or None
 
     # Validate every protocol field before any coordinate conversion. A bad
     # later point rejects the packet without producing a partially usable task.
@@ -386,6 +435,12 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         if guard_type is not None:
             summary['guardingType'] = guard_type
             summary['guardingRadius'] = guard_radius
+    # 只在用到时写进指纹，没带时与旧版指纹一致。
+    if end_type is not None:
+        summary['endType'] = end_type
+        summary['guardingRadius'] = guard_radius
+    if loop_count != 1:
+        summary['loopCount'] = loop_count
     canonical = json.dumps(
         summary, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
@@ -400,10 +455,33 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         guard_heading=guard_heading,
         guard_type=guard_type,
         guard_radius=guard_radius,
+        end_type=end_type,
+        loop_count=loop_count,
         warnings=tuple(warnings),
         task_finish=2 if task_type == 80 else 1,
         keepouts=keepouts,
+        echo_task_id=task_id,
     )
+
+
+# 0211 的 loopCount（也收全小写的 loopcount）：只认航渡（16），其余任务（17、20 时间航渡、80 值守等）带了不看、
+# 只走一遍（2026-11-16 用户定）；没带时走一遍。单个航点没有可循环的航线，带了循环也只走一遍并告警；
+# 循环时航点太多（决策排不下两遍的衔接）拒收。
+def _loop_count(content: dict, count: int, task_type: int, warnings: list) -> int:
+    value = content.get('loopCount', content.get('loopcount'))
+    if value is None or task_type != TRANSIT:
+        return 1
+    _require_exact_integer('loopCount', value)
+    if value < 0:
+        raise ValueError('loopCount must not be negative (0 loops forever)')
+    if value == 1:
+        return 1
+    if count < 2:
+        warnings.append(f'只有一个航点，没有可循环的航线：loopCount {value} 不看，只走一遍')
+        return 1
+    if count > LOOP_MAX_POINTS:
+        raise ValueError(f'a looping route (loopCount {value}) allows at most {LOOP_MAX_POINTS} points')
+    return value
 
 
 def _required_point(point: dict, name: str, label: str):

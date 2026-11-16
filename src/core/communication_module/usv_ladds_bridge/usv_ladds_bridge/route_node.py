@@ -16,21 +16,24 @@ from nav_msgs.msg import Odometry, Path
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from usv_navigation_interfaces.msg import RouteWaypoint as RouteWaypointMessage
-from usv_navigation_interfaces.srv import Berth, NavigateRoute, StopNavigation
+from usv_navigation_interfaces.srv import Berth, NavigateRoute, StopNavigation, TrackTarget
 from common.geodesy import GeoReference
 
-from .berth_task import UNBERTH_TASK_TYPES, parse_berth
+from .berth_task import BERTH_TASK_TYPES, UNBERTH_TASK_TYPES, parse_berth
 from .envelope import SEND_PLATFORM
 from .leg_state import LegBook
 from .route_locate import locate_vessel, make_segment_report, parse_full_route
 from .keepout import keepout_containing, segment_hits_keepouts
-from .route_task import GUARD_CIRCLE, GUARD_DRIFT, parse_position_hold, parse_route, parse_task_terminate
+from .route_task import (END_DRIFT, END_GUARD_TYPES, GUARD_CIRCLE, GUARD_DRIFT, parse_position_hold, parse_route,
+                         parse_task_terminate)
 from .single_leg import KNOT_TO_METRES_PER_SECOND, make_completion, make_progress
 from .stop_task import StopExecution
-from .task_feedback import (BERTHING, EXECUTION_BERTH, EXECUTION_DYNAMIC_POSITIONING, EXECUTION_UNBERTH, GUARDING,
-                            PATH_TRACKING, POSITION_HOLD, TASK_FINISHED, TASK_RUNNING, make_execution,
+from .track_task import parse_track
+from .task_feedback import (BERTHING, EXECUTION_ARRIVE_BERTH, EXECUTION_BERTH, EXECUTION_DYNAMIC_POSITIONING, EXECUTION_UNBERTH, GUARDING,
+                            PATH_TRACKING, POSITION_HOLD, TARGET_TRACKING, TASK_FINISHED, TASK_RUNNING,
+                            EXECUTION_TRACK_TARGET, make_execution, make_track_feedback, make_track_path,
                             make_hold_feedback, make_path_feedback, make_permission, make_platform_status,
-                            make_receipt,
+                            make_receipt, RouteRemaining,
                             make_route_execution, make_trajectory_feedback, route_remaining, track_error)
 
 
@@ -67,6 +70,7 @@ class RouteNode(Node):
                         topic_tx_topic='/ladds/topic_tx', track_error_alarm_distance=50.0,
                         position_hold_receive_topic='/ladds/position_hold_rx',
                         terminate_receive_topic='/ladds/terminate_rx',
+                        track_receive_topic='/ladds/track_rx', track_target_prefix='b',
                         position_hold_topic='/ladds/position_hold', position_hold_speed=4.0,
                         keepout_topic='/ladds/keepout', keepout_margin=5.0,
                         drive_mode=0, control_permission=6,
@@ -82,6 +86,10 @@ class RouteNode(Node):
             NavigateRoute, namespace + '/navigation/navigate_route')
         # 带泊位中心和泊位艏向的 0212 走矢量平移靠离泊服务；应答字段与 NavigateRoute 相同。
         self.berth_client = self.create_client(Berth, namespace + '/navigation/berth')
+        # 0221 目标跟踪走决策的目标跟踪服务；应答字段与 NavigateRoute 相同。
+        self.track_client = self.create_client(TrackTarget, namespace + '/navigation/track_target')
+        # 0141 的批号换成决策目标列表里的编号时加的前缀：usv_ladds_targets 把批号 7 发成 "b7"。
+        self.track_target_prefix = str(values['track_target_prefix'])
         self.cancel_client = self.create_client(Trigger, namespace + '/cancel_navigation')
         self.stop_client = self.create_client(StopNavigation, namespace + '/navigation/stop')
         self.tx = self.create_publisher(String, values['transmit_topic'], 10)
@@ -119,6 +127,7 @@ class RouteNode(Node):
         self.terminate_pending = False
         self.terminating = None
         self.create_subscription(String, values['terminate_receive_topic'], self._receive_terminate, 10)
+        self.create_subscription(String, values['track_receive_topic'], self._receive_track, 10)
         # 0236 的命令流水号：0211 不带它，本节点自增，0~65535 循环。
         self.command_number = 0
         # 决策当前的局部路径（地图坐标），0237 上报；任务结束后不再用。
@@ -178,7 +187,7 @@ class RouteNode(Node):
             f'0211 route adapter: ENU origin {self.origin.latitude}, '
             f'{self.origin.longitude}; frame={self.frame}; speed unit=knots; '
             f'waypoint radius={self.waypoint_radius} m; '
-            'configure DDS receive=0211+0331+0332+0235+0212+0254 and send=0052+0053+0255; '
+            'configure DDS receive=0211+0331+0332+0235+0212+0221+0254 and send=0052+0053+0255; '
             '0212 with berthCenterLat/Lon and berthHeading runs as vector berthing; '
             '0254 is answered once with 0255 from the current pose and starts no navigation; '
             'each received 0211 or 0212 starts a new execution, so send once per execution')
@@ -224,7 +233,28 @@ class RouteNode(Node):
                         task_id=self.stop_record.task_id)
         self.status_pub.publish(String(data=json.dumps(data, ensure_ascii=False)))
         if record is not None:
+            self._log_task_state(record, state, reason)
             self._report_task_state(record, state)
+
+    # 任务被决策受理、拒绝或中途结束时各写一条日志（每次执行每种状态只写一次）：/ladds/task_status 不落盘，
+    # 0212、0331 被拒时也不回 0001，过后只能靠日志查原因（2026-11-12 联调：0212 泊位坐标错，船不动却查不到原因）。
+    def _log_task_state(self, record, state, reason):
+        if state not in ('ACTIVE', 'REJECTED', 'ABORTED', 'COMPLETED'):
+            return
+        logged = record.__dict__.setdefault('logged_states', set())
+        if state in logged:
+            return
+        logged.add(state)
+        leg = record.leg
+        text = (f"{getattr(leg, 'protocol', '0211')} 任务（taskType {getattr(leg, 'task_type', 16)}，"
+                f"travelId {leg.travel_id}，taskId {getattr(leg, 'echo_task_id', None)}）")
+        if state == 'ACTIVE':
+            self.get_logger().info(f'{text}已被决策受理，开始执行')
+        elif state == 'COMPLETED':
+            self.get_logger().info(f'{text}已完成')
+        else:
+            self.get_logger().warning(
+                f"{text}{'被决策拒绝' if state == 'REJECTED' else '中途结束'}：{reason or record.reason or '没有给出原因'}")
 
     # 最新导航状态属于这次执行时才返回它，航点进度只能取自同一会话、请求和任务。
     def _correlated_status(self, record):
@@ -252,6 +282,10 @@ class RouteNode(Node):
         if status is None:
             return
         index = status.get('waypoint_index')
+        # 循环寻迹换了一遍：航点序号从头数，0053 的 taskIndex 回到 0。
+        lap = status.get('loop_index')
+        if type(lap) is int and lap != record.loop_index:
+            record.loop_index, record.progress_index = lap, -1
         if (type(index) is not int
                 or not record.progress_index < index <= len(record.leg.points)):
             return
@@ -260,8 +294,11 @@ class RouteNode(Node):
         self.progress_tx.publish(String(
             data=json.dumps(make_progress(record.leg, index), ensure_ascii=False)))
 
-    # 把业务对象发到通用发送通道；usv_ladds_tx 补 head 后发到 LaDDS 主题。
-    def _publish_topic(self, topic, content):
+    # 把业务对象发到通用发送通道；usv_ladds_tx 补 head 后发到 LaDDS 主题。给了 leg 且任务报文带 taskId 时原样带回。
+    def _publish_topic(self, topic, content, leg=None):
+        task_id = getattr(leg, 'echo_task_id', None)
+        if task_id is not None:
+            content = dict(content, taskId=task_id)
         self.topic_tx.publish(String(data=json.dumps(dict(topic=topic, content=content), ensure_ascii=False)))
 
     # 按任务状态发一次性报文：决策受理时发 0001（接收）、0236 和第一包 0234；拒收、撤销发 0001（拒绝）；
@@ -282,8 +319,9 @@ class RouteNode(Node):
                 return
             record.receipt_sent = True
             is_route = getattr(record.leg, 'protocol', '0211') == '0211'
-            if is_route:
-                self._publish_topic('0001', make_receipt(started))
+            tracking = getattr(record.leg, 'protocol', '0211') == '0221'
+            if is_route or tracking:
+                self._publish_topic('0001', make_receipt(started), record.leg)
             if started:
                 record.started = True
                 record.started_wall = time.time()
@@ -293,11 +331,15 @@ class RouteNode(Node):
                     self._send_path_feedback(record)
                 if hold:
                     self._send_hold_feedback(record)
+                if tracking:
+                    self._send_track_feedback(record)
                 self._send_execution(record)
         if ended and record.started and not record.finish_reported:
             record.finish_reported = True
             self._send_execution(record, finished=True)
             self.local_path = ()
+            self._clear_route_feedback(record, state == 'COMPLETED')
+            self._clear_track_feedback(record)
             if hold:
                 self._publish_hold_target({})
 
@@ -308,7 +350,9 @@ class RouteNode(Node):
         if not keepouts:
             return ''
         margin = self.keepout_margin
-        for index, point in enumerate(leg.points):
+        # 0221 目标跟踪的 points 只是占位点，不是要去的地方。
+        points = () if getattr(leg, 'track', None) is not None else leg.points
+        for index, point in enumerate(points):
             inside = keepout_containing(point.x, point.y, keepouts, margin)
             if inside is not None:
                 return f'points[{index}] is within {margin:g} m of keep-out area {inside}'
@@ -352,35 +396,103 @@ class RouteNode(Node):
             return POSITION_HOLD
         if getattr(leg, 'protocol', '0211') == '0212':
             return BERTHING
+        if getattr(leg, 'protocol', '0211') == '0221':
+            return TARGET_TRACKING
+        # 带 endType 1、2 的航渡到终点后已转成值守，不再按路径跟踪上报。
+        if self._switched(record):
+            return GUARDING
         return GUARDING if getattr(leg, 'task_type', 16) == 80 else PATH_TRACKING
 
-    # 0234、0236 的当前任务类型（1110 版编码；0236 按前端要求也用它）：0331 报 48 动力定位，0212 报 64 靠泊 / 65 离泊（旧编码的报文也换成新编码），
-    # 0211 原样报它的 taskType。
-    def _execution_type(self, record):
+    # 航渡按 endType 转成随漂值守或定点位控之后为 True（终点到达已确认）。
+    def _switched(self, record):
+        return getattr(record.leg, 'end_type', None) in END_GUARD_TYPES and record.arrival_confirmed
+
+    # 0234、0236 的当前任务类型（1110 版编码；0236 按前端要求也用它）：0331 报 48 动力定位，0212 报 63 抵泊 / 64 离泊 / 65 靠泊（旧编码的报文也换成新编码），
+    # 0211 原样报它的 taskType；航渡按 endType 转成随漂值守后报 80，转成定点位控后报 48。
+    def _execution_type(self, record, switched=None):
         leg = record.leg
         protocol = getattr(leg, 'protocol', '0211')
+        if self._switched(record) if switched is None else switched:
+            return 80 if leg.end_type == END_DRIFT else EXECUTION_DYNAMIC_POSITIONING
         if protocol == '0331':
             return EXECUTION_DYNAMIC_POSITIONING
+        if protocol == '0221':
+            return EXECUTION_TRACK_TARGET
         task_type = getattr(leg, 'task_type', 16)
         if protocol == '0212':
-            return EXECUTION_UNBERTH if task_type in UNBERTH_TASK_TYPES else EXECUTION_BERTH
+            if task_type in UNBERTH_TASK_TYPES:
+                return EXECUTION_UNBERTH
+            return EXECUTION_BERTH if task_type in BERTH_TASK_TYPES else EXECUTION_ARRIVE_BERTH
         return task_type
 
+    # 路径跟踪任务结束（到达、取消、被替换、停船）时把前端显示的航线清掉（2026-11-12 前端要求）：发一包不带点的
+    # 0236（taskState 2，全局航线）和一包不带点的 0237（局部航线）。0235 终止的那包 0236 由取消确认后发，这里不重复。
+    # switched：航渡按 endType 转成值守的那一刻也清一次（这时任务种类已不是路径跟踪）。
+    def _clear_route_feedback(self, record, completed, switched=False):
+        leg = record.leg
+        if getattr(leg, 'protocol', '0211') != '0211' or (self._task_type(record) != PATH_TRACKING and not switched):
+            return
+        # 被排队中的新任务替换时不清：新任务受理时的 0236 会换掉航线，这里再发一包旧任务的 0236 会被前端当成对新任务的回复。
+        if self.waiting_record is not None:
+            return
+        if record is not self.terminating:
+            self._send_path_feedback(record, TASK_FINISHED)
+        platform = getattr(leg, 'platform', None)
+        remaining = RouteRemaining(max(len(leg.points) - 1, 0) if completed else self._target_index(record),
+                                   0., 0., 0., 0., 100 if completed else 0)
+        self._publish_topic('0237', make_route_execution(
+            remaining, datetime.now(), (), 0., self.origin, SEND_PLATFORM if platform is None else platform), leg)
+
     # 0211 的 0236：时间航渡（taskType 20）用轨迹跟踪形式，带受理时刻和各点的到达耗时；其余用路径跟踪形式。
+    # 任务结束（taskState 2）的那包不带路径点，前端据此清掉全局航线。
     def _send_path_feedback(self, record, task_state=TASK_RUNNING):
         leg = record.leg
         platform = getattr(leg, 'platform', None)
         platform = SEND_PLATFORM if platform is None else platform
+        points = () if task_state == TASK_FINISHED else leg.points
         if getattr(leg, 'timed', False):
             content = make_trajectory_feedback(
-                leg.points, self.command_number, platform, self.origin, record.started_wall or time.time(),
-                task_state, self._execution_type(record))
+                points, self.command_number, platform, self.origin, record.started_wall or time.time(),
+                task_state, self._execution_type(record, switched=False))
         else:
             content = make_path_feedback(
-                leg.points, self.command_number, platform,
-                self.waypoint_radius, self.origin, time.time(), task_state, self._execution_type(record))
-        self._publish_topic('0236', content)
+                points, self.command_number, platform,
+                self.waypoint_radius, self.origin, time.time(), task_state,
+                self._execution_type(record, switched=False), getattr(leg, 'loop_count', 1))
+        self._publish_topic('0236', content, leg)
         self.command_number = (self.command_number + 1) % 65536
+
+    # 0221 的 0236（目标跟踪形式）：批号、跟踪距离、相对方位原样回下发的值。
+    def _send_track_feedback(self, record, task_state=TASK_RUNNING):
+        leg = record.leg
+        order = leg.track
+        platform = SEND_PLATFORM if leg.platform is None else leg.platform
+        self._publish_topic('0236', make_track_feedback(
+            order.batch, order.distance, order.bearing, self.command_number, platform, task_state,
+            self._execution_type(record)), leg)
+        self.command_number = (self.command_number + 1) % 65536
+
+    # 0238 目标跟踪路径反馈：决策当前的局部路径和最近的规划耗时（决策状态里 planning_ms 的中位数）。
+    def _send_track_path(self, record, path=None):
+        leg = record.leg
+        status = self._correlated_status(record)
+        metrics = status.get('metrics') if status is not None else None
+        planning = metrics.get('planning_ms') if isinstance(metrics, dict) else None
+        elapsed = planning.get('p50') if isinstance(planning, dict) else None
+        if type(elapsed) not in (int, float):
+            elapsed = 0.
+        platform = SEND_PLATFORM if leg.platform is None else leg.platform
+        self._publish_topic('0238', make_track_path(
+            self.local_path if path is None else path, elapsed, self.origin, platform), leg)
+
+    # 目标跟踪任务结束（时长用完、目标丢失、取消、被替换、停船）时发一包结束的 0236 和一包不带点的 0238，前端据此清掉显示。
+    # 0235 终止的那包 0236 由取消确认后发，被排队中的新任务替换时由新任务受理的 0236 顶替，这里都不重复发。
+    def _clear_track_feedback(self, record):
+        if getattr(record.leg, 'track', None) is None:
+            return
+        if self.waiting_record is None and record is not self.terminating:
+            self._send_track_feedback(record, TASK_FINISHED)
+        self._send_track_path(record, path=())
 
     # 时间航渡的点不带航速：0237 的航时和航速按决策当前给的航速估，没有时用船的实际航速；都太小时返回 None（这一拍不发）。
     def _timed_speed(self, record):
@@ -397,7 +509,7 @@ class RouteNode(Node):
         cmd_num = self.command_number if leg.cmd_num is None else leg.cmd_num
         platform = SEND_PLATFORM if leg.platform is None else leg.platform
         self._publish_topic('0236', make_hold_feedback(point, leg.hold_heading, cmd_num, platform, self.origin,
-                                                       task_state, self._execution_type(record)))
+                                                       task_state, self._execution_type(record)), leg)
         if leg.cmd_num is None:
             self.command_number = (self.command_number + 1) % 65536
         if publish_target:
@@ -411,6 +523,8 @@ class RouteNode(Node):
             self._send_path_feedback(record, task_state)
         elif protocol == '0331':
             self._send_hold_feedback(record, task_state, publish_target=False)
+        elif protocol == '0221':
+            self._send_track_feedback(record, task_state)
 
     def _publish_hold_target(self, target):
         self.hold_tx.publish(String(data=json.dumps(target)))
@@ -448,17 +562,19 @@ class RouteNode(Node):
         position = self._fresh_position()
         alarm = False
         if position is not None and task_type == PATH_TRACKING and not avoiding and not finished:
-            error = track_error(points, index, *position, start=record.start_position)
+            # 循环寻迹第二遍起，第一段是从最后一个航点回第一个航点。
+            start = record.start_position if record.loop_index <= 1 else (points[-1].x, points[-1].y)
+            error = track_error(points, index, *position, start=start)
             alarm = error is not None and error > self.track_error_alarm_distance
             # 当前航段穿过禁航区时，绕开它而偏离原航线是有意的，不报。
             if alarm:
-                previous = (points[index - 1].x, points[index - 1].y) if index > 0 else record.start_position
+                previous = (points[index - 1].x, points[index - 1].y) if index > 0 else start
                 target = (points[index].x, points[index].y) if index < len(points) else None
                 if previous is not None and target is not None and segment_hits_keepouts(
                         previous, target, getattr(record.leg, 'keepouts', ()), self.keepout_margin):
                     alarm = False
         self._publish_topic('0234', make_execution(finished, self._execution_type(record),
-                                                   min(index, len(points) - 1), alarm, avoiding))
+                                                   min(index, len(points) - 1), alarm, avoiding), record.leg)
 
     # 每秒上报：0612 推进设备权限状态（一直发）；0053 当前航点（0211）、0234 执行情况、0237 航路执行情况（路径跟踪）
     # 只在任务执行中发，值守和 0331 到点后继续发 0234，直到它们被结束。
@@ -477,6 +593,8 @@ class RouteNode(Node):
             self.progress_tx.publish(String(data=json.dumps(
                 make_progress(record.leg, max(record.progress_index, 0)), ensure_ascii=False)))
         self._send_execution(record)
+        if self._task_type(record) == TARGET_TRACKING:
+            self._send_track_path(record)
         position = self._fresh_position()
         if self._task_type(record) == PATH_TRACKING and position is not None:
             points = record.leg.points
@@ -491,7 +609,7 @@ class RouteNode(Node):
             self._publish_topic('0237', make_route_execution(
                 remaining, datetime.now(), self.local_path,
                 (speed or points[remaining.leg].speed_mps) / KNOT_TO_METRES_PER_SECOND, self.origin,
-                SEND_PLATFORM if platform is None else platform))
+                SEND_PLATFORM if platform is None else platform), record.leg)
 
     def _on_local_path(self, message):
         self.local_path = tuple((item.pose.position.x, item.pose.position.y) for item in message.poses)
@@ -514,7 +632,7 @@ class RouteNode(Node):
         if problem:
             self._notice('INVALID_TASK', problem)
             self._warning(f'0211 航线拒收：{problem}')
-            self._publish_topic('0001', make_receipt(False))
+            self._publish_topic('0001', make_receipt(False), leg)
             return
         self._queue_route(self._guard_radius_checked(leg))
 
@@ -540,6 +658,27 @@ class RouteNode(Node):
             self._warning(f'0212 靠离泊拒收：{problem}')
             return
         self._queue_route(self._resolve_unberth(leg))
+
+    # 0221 目标跟踪：与 0211、0212 进同一条执行队列、互相替换。报文无效时回 0001 拒绝，不打断正在执行的任务。
+    def _receive_track(self, message):
+        try:
+            leg = parse_track(message.data, self.origin)
+        except (ValueError, TypeError) as error:
+            self._notice('INVALID_TASK', str(error))
+            self._warning(f'0221 目标跟踪报文无效，已丢弃：{error}')
+            self._publish_topic('0001', make_receipt(False))
+            return
+        problem = self._keepout_problem(leg)
+        if problem:
+            self._notice('INVALID_TASK', problem)
+            self._warning(f'0221 目标跟踪拒收：{problem}')
+            self._publish_topic('0001', make_receipt(False), leg)
+            return
+        order = leg.track
+        self.get_logger().info(
+            f'收到 0221 目标跟踪：批号 {order.batch}，距离 {order.distance:g} 米，相对方位 {order.bearing:g} 度，'
+            f'时长 {order.duration:g} 秒（0 为不限时）')
+        self._queue_route(leg)
 
     def _odometry(self, message):
         pose = message.pose.pose
@@ -934,9 +1073,22 @@ class RouteNode(Node):
         self.navigation_status = dict(self.navigation_status, goal=None)
         self._advance()
 
-    # 带泊位位姿的 0212 用靠离泊服务，其余用航路服务。
+    # 带泊位位姿的 0212 用靠离泊服务，0221 用目标跟踪服务，其余用航路服务。
     def _client_for(self, leg):
+        if getattr(leg, 'track', None) is not None:
+            return self.track_client
         return self.berth_client if getattr(leg, 'berth', None) is not None else self.client
+
+    # 目标跟踪请求：批号加前缀成目标编号；距离、方位换成目标船体系里的前、左偏移；航速上限不给，由决策参数决定。
+    def _track_request(self, record):
+        order = record.leg.track
+        request = TrackTarget.Request()
+        request.request_id = record.request_id
+        request.target_id = f'{self.track_target_prefix}{order.batch}'
+        request.offset_forward, request.offset_left = order.forward, order.left
+        request.duration_s = float(order.duration)
+        request.max_speed_mps = 0.0
+        return request
 
     # 靠离泊请求：泊位位姿取自 berthCenter/berthHeading，泊前点（离泊点）和航渡航速取自 outBerth 这个航路点。
     def _berth_request(self, record):
@@ -957,6 +1109,9 @@ class RouteNode(Node):
             generation = self.book.begin_submission(record.request_id)
         except ValueError:
             return
+        if getattr(record.leg, 'track', None) is not None:
+            self._call(self.track_client, self._track_request(record), record, generation)
+            return
         if getattr(record.leg, 'berth', None) is not None:
             self._call(self.berth_client, self._berth_request(record), record, generation)
             return
@@ -975,6 +1130,9 @@ class RouteNode(Node):
             request.guard_mode = GUARD_REQUEST_MODES[guard_type]
             request.guard_radius = float(getattr(record.leg, 'guard_radius', None) or 0.0)
             request.guard_speed_mps = self.position_hold_speed * KNOT_TO_METRES_PER_SECOND
+        # 循环寻迹：报文的 0 是一直循环。
+        loops = getattr(record.leg, 'loop_count', 1)
+        request.loop_forever, request.loop_count = loops == 0, max(loops, 1)
         for point in record.leg.points:
             waypoint = RouteWaypointMessage()
             waypoint.pose.x = point.x
@@ -1110,11 +1268,21 @@ class RouteNode(Node):
             self.get_logger().info(f'0331 定点位控：已到点，开始保持（taskId={record.leg.travel_id}）')
             self._notice(record.state, record.reason, record)
             return
+        # 0221 目标跟踪正常结束（时长用完，或目标停下、本船在位满规定时间）：协议的 0052 没有给它定义完成码，不发；
+        # 结束的 0234、0236 已在状态回报里发出。
+        if getattr(record.leg, 'track', None) is not None:
+            self.get_logger().info('0221 目标跟踪：任务正常结束（跟踪时长已到，或目标停下且本船已在位）')
+            self._notice(record.state, record.reason, record)
+            return
         # 0052 业务对象在这里仍是裸 JSON。发到 LaDDS 前由 usv_ladds_tx 套 head/content。
         # A guard route reports arrival but keeps holding.
         # 0053 的终点进度先于 0052 发出，使 taskIndex 在完成回报前已等于 count。
         self._report_progress(record)
         self.tx.publish(String(data=json.dumps(make_completion(record.leg), ensure_ascii=False)))
+        # 航渡按 endType 转成随漂值守或定点位控：0052 报航渡完成，前端的航线清掉，之后的 0234 按新任务类型报。
+        if self._switched(record):
+            self.local_path = ()
+            self._clear_route_feedback(record, True, switched=True)
         self._notice(record.state, record.reason, record)
 
     def _tick(self):

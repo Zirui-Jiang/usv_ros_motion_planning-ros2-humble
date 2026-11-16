@@ -13,14 +13,18 @@ from .single_leg import KNOT_TO_METRES_PER_SECOND
 # 0236 表里的任务类型（1110 版 0236 仍是这张旧表）；航路适配器内部用它区分任务种类，
 # 发出的 0236 则按前端要求用与 0234 相同的新编码（2026-11-11 联调定）。
 PATH_TRACKING = 2
+TARGET_TRACKING = 5
 POSITION_HOLD = 6
 GUARDING = 7
 BERTHING = 8
 # 0234 的当前任务类型（1110 版改成与任务报文一致的编码，与 0236 不同）：0211 原样报它的 taskType
-# （16 航渡、17 航渡-避碰关闭、20 时间航渡、80 定点值守等），0212 报 64 靠泊 / 65 离泊，0331 定点位控报 48 动力定位。
+# （16 航渡、17 航渡-避碰关闭、20 时间航渡、80 定点值守等），0212 报 63 抵泊 / 64 离泊 / 65 靠泊
+# （2026-11-12 前端定，64、65 与协议文档相反），0331 定点位控报 48 动力定位。
+EXECUTION_TRACK_TARGET = 32
 EXECUTION_DYNAMIC_POSITIONING = 48
-EXECUTION_BERTH = 64
-EXECUTION_UNBERTH = 65
+EXECUTION_ARRIVE_BERTH = 63
+EXECUTION_UNBERTH = 64
+EXECUTION_BERTH = 65
 # 0234、0236 的 taskState：执行中、已结束。
 TASK_RUNNING = 1
 TASK_FINISHED = 2
@@ -85,12 +89,12 @@ def make_execution(finished: bool, task_type: int, point_index: int, track_error
     }
 
 
-# 0236 航控任务反馈的路径跟踪形式。一包带全部路径点，不分包；任务只走一遍，循环次数为 1。
+# 0236 航控任务反馈的路径跟踪形式。一包带全部路径点，不分包；loop_count 为循环次数（0211 的 loopCount，0 为一直循环）。
 # task_state：受理时、0235 任务继续时为 1（执行中），0235 任务终止后为 2（结束）。
 # task_type：协议 0236 表里路径跟踪是 2，但前端要求回 0211 下发的 taskType（如 16），由调用方传入（2026-11-11 联调定）。
 def make_path_feedback(points: Sequence, cmd_num: int, platform: int, turn_radius: float, origin,
                        start_time: float, task_state: int = TASK_RUNNING,
-                       task_type: int = PATH_TRACKING) -> dict:
+                       task_type: int = PATH_TRACKING, loop_count: int = 1) -> dict:
     items = []
     for number, point in enumerate(points, start=1):
         latitude, longitude, _ = origin.to_geographic(point.x, point.y)
@@ -108,7 +112,7 @@ def make_path_feedback(points: Sequence, cmd_num: int, platform: int, turn_radiu
         "platform": int(platform),
         "taskType": int(task_type),
         "pathTrackTime": int(start_time),
-        "loopCount": 1,
+        "loopCount": int(loop_count),
         "totalCount": len(items),
         "uintCount": 1,
         "uintSeq": 1,
@@ -159,6 +163,32 @@ def make_hold_feedback(point, heading: Optional[float], cmd_num: int, platform: 
         "expectedLongitude": longitude,
         "expectedLatitude": latitude,
     }
+
+
+# 0236 航控任务反馈的目标跟踪形式：目标批号、跟踪距离（米）、跟踪相对方位（度，目标正前方为 0、顺时针），
+# 都原样回 0221 下发的值。task_type：协议 0236 表里目标跟踪是 5，航路适配器按与 0234 相同的新编码传 32。
+def make_track_feedback(batch: int, distance: float, bearing: float, cmd_num: int, platform: int,
+                        task_state: int = TASK_RUNNING, task_type: int = TARGET_TRACKING) -> dict:
+    return {
+        "taskState": int(task_state),
+        "cmdNum": int(cmd_num),
+        "platform": int(platform),
+        "taskType": int(task_type),
+        "batch": int(batch),
+        "maintainDistance": distance,
+        "relativeDirect": bearing,
+    }
+
+
+# 0238 目标跟踪路径反馈（目标跟踪任务开始后每秒一次）：path 为决策当前的局部路径（地图坐标），抽到 LOCAL_PATH_POINTS 个点
+# 以内；elapsed_ms 为最近一次重规划耗时（毫秒）。没有路径时 count 为 0。
+def make_track_path(path: Sequence[Tuple[float, float]], elapsed_ms: float, origin, platform: int) -> dict:
+    items = []
+    for x, y in sample_path(path):
+        latitude, longitude, _ = origin.to_geographic(x, y)
+        items.append({"longitude": longitude, "latitude": latitude})
+    elapsed = int(round(elapsed_ms)) if math.isfinite(elapsed_ms) and elapsed_ms > 0.0 else 0
+    return {"platform": int(platform), "count": len(items), "points": items, "elapsedTime": elapsed}
 
 
 @dataclass(frozen=True)

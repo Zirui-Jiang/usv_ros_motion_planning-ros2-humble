@@ -183,6 +183,9 @@ ros2 param set /otter/usv_simulation usv_simulation.controller.pid_controller.k_
 | `goal` | 外部任务工具 | 决策 | 原 PoseStamped |
 | `cancel_navigation` | 决策服务 | 外部任务工具 | 原 Trigger；成功前确认航控已发布零输出 |
 | `navigation/berth` | 决策服务 | 外部任务工具、LaDDS 航路适配器（0212） | `Berth`：矢量平移靠泊（先导航到泊前点，再保持艏向平移到泊位）或离泊（从泊位平移到离泊点）；只有能产生横向力的船模接受 |
+| `navigation/track_target` | 决策服务 | 外部任务工具、LaDDS 航路适配器（0221） | `TrackTarget`：跟着目标列表里的一个目标走，保持在它周围指定的偏移上，见[目标跟踪](../target-tracking.md) |
+| `perception/track_targets` | 0141 转换节点（`usv_ladds_targets`，LaDDS 联调） | 决策 | `TrackedTargetArray`：只供目标跟踪用的目标列表，不参与动态避碰；跟踪时两路目标列表都看 |
+| `track_station` | 决策 | RViz/监控 | `PoseStamped`：目标跟踪的阵位，朝向为目标船头方向 |
 | `perception/targets` | 仿真目标船节点（`sim_env/target_vessels`）、0141 转换节点（`usv_ladds_targets`） | 决策（`collision_avoidance.targets_topic`） | `TrackedTargetArray`：某一时刻的完整目标快照（地图系位置、对地速度、外接圆半径、稳定编号），用于动态避碰，见[动态避碰](../dynamic-collision-avoidance.md) |
 | `navigation_status` | 决策 | 监控 | 保留原 JSON 字段，汇总实际控制反馈；`avoidance` 字段是避碰摘要（当前机动、会遇局面、预测净距） |
 | `global_path`、`local_trajectory` | 决策 | RViz/监控 | 原 Path 显示接口 |

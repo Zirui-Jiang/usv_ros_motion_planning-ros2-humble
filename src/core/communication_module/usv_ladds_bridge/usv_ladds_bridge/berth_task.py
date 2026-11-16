@@ -10,7 +10,7 @@ from typing import Any
 from common.geodesy import GeoReference, heading_to_yaw
 
 from .keepout import parse_keepouts
-from .route_task import BerthTarget, RouteTask, RouteWaypoint, _load_task, _required_point
+from .route_task import BerthTarget, RouteTask, RouteWaypoint, _echo_task_id, _load_task, _required_point
 from .single_leg import (
     KNOT_TO_METRES_PER_SECOND,
     _required,
@@ -34,9 +34,14 @@ _IGNORED_BERTH_FIELDS = (
 )
 # 矢量靠离泊时仍未使用的泊位描述字段，非 null 时给出警告。
 _UNUSED_VECTOR_BERTH_FIELDS = ('berthDir', 'berthLength', 'berthWidth')
-# 0212 任务类型：算法协议 1110 版 64 靠泊、65 离泊；旧版协议的 2 靠泊、1 离泊和更早联调约定的 4 靠泊、3 离泊仍照收。
-BERTH_TASK_TYPES = (64, 2, 4)
-UNBERTH_TASK_TYPES = (65, 1, 3)
+# 0212 任务类型（2026-11-12 前端定，与算法协议 1110、1111 文档写的 64 靠泊、65 离泊相反）：63 抵泊、64 离泊、65 靠泊；
+# 旧版协议的 2 靠泊、1 离泊和更早联调约定的 4 靠泊、3 离泊仍照收。
+# 抵泊只开到抵泊点（outBerth），按单点航路执行，不看泊位中心和泊位艏向；进泊位由随后的靠泊任务做。
+ARRIVE_BERTH_TASK_TYPE = 63
+BERTH_TASK_TYPES = (65, 2, 4)
+UNBERTH_TASK_TYPES = (64, 1, 3)
+# 0052 完成码：协议只定义了 3 离泊、4 靠泊，抵泊按航渡回 1（自定，待前端确认）。
+ARRIVE_BERTH_FINISH = 1
 
 
 # 0212 靠离泊。联调报文用 outBerthLat/outBerthLon 和 berthSpeed 组成一个航路点；
@@ -63,8 +68,9 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
     _require_exact_integer("taskType", task_type)
 
     if "outBerthLat" in content or "outBerthLon" in content:
-        if task_type not in BERTH_TASK_TYPES + UNBERTH_TASK_TYPES:
-            raise ValueError("0212 taskType must be 64 (berthing) or 65 (departure); legacy 1-4 are accepted")
+        if task_type not in (ARRIVE_BERTH_TASK_TYPE,) + BERTH_TASK_TYPES + UNBERTH_TASK_TYPES:
+            raise ValueError("0212 taskType must be 63 (arrive at berth), 64 (departure) or 65 (berthing); "
+                             "legacy 1-4 are accepted")
         latitude = _require_finite_number(
             "outBerthLat", _required(content, "outBerthLat")
         )
@@ -77,8 +83,9 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
         point_type = 1
         lat_name, lon_name, speed_name = "outBerthLat", "outBerthLon", "berthSpeed"
     else:
-        if task_type not in (3, 4, 64, 65):
-            raise ValueError("0212 taskType must be 64 (berthing) or 65 (departure); legacy 3/4 are accepted")
+        if task_type not in (3, 4, 63, 64, 65):
+            raise ValueError("0212 taskType must be 63 (arrive at berth), 64 (departure) or 65 (berthing); "
+                             "legacy 3/4 are accepted")
         latitude, longitude, speed_knots, point_type = _legacy_single_point(content)
         lat_name, lon_name, speed_name = (
             "points[0].latitude",
@@ -99,8 +106,12 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
     if not math.isfinite(x) or not math.isfinite(y):
         raise ValueError("cannot convert points[0] to finite ENU coordinates")
 
-    berth, berth_summary = _vector_berth(content, origin, task_type, lat_name == "outBerthLat")
-    warnings = list(_unused_berth_field_warnings(content, berth is not None))
+    arrive = task_type == ARRIVE_BERTH_TASK_TYPE
+    berth, berth_summary = (None, None) if arrive else _vector_berth(
+        content, origin, task_type, lat_name == "outBerthLat")
+    # 抵泊本来就只开到抵泊点，泊位字段没用上不算问题，不告警。
+    warnings = [] if arrive else list(_unused_berth_field_warnings(content, berth is not None))
+    task_id = _echo_task_id(content, warnings)
     keepouts, area_warnings = parse_keepouts(content, "0212", origin)
     warnings.extend(area_warnings)
 
@@ -133,8 +144,9 @@ def parse_berth(text: str, origin: GeoReference) -> RouteTask:
         wrapped=wrapped,
         task_type=task_type,
         protocol="0212",
-        # 靠泊（taskType 64，旧版 2 或 4）完成回 4，离泊（65，旧版 1 或 3）回 3。
-        task_finish=4 if task_type in BERTH_TASK_TYPES else 3,
+        # 靠泊（taskType 65，旧版 2 或 4）完成回 4，离泊（64，旧版 1 或 3）回 3，抵泊（63）回 1。
+        task_finish=ARRIVE_BERTH_FINISH if arrive else 4 if task_type in BERTH_TASK_TYPES else 3,
+        echo_task_id=task_id,
         warnings=tuple(warnings),
         berth=berth,
         keepouts=keepouts,

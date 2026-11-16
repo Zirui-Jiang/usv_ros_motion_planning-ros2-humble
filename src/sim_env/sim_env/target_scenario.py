@@ -15,7 +15,10 @@ from pathlib import Path
 import yaml
 
 _FIELDS = {"id", "x", "y", "heading_deg", "speed", "length", "width", "height", "start_delay", "waypoints", "end",
-           "category"}
+           "category", "model"}
+# 目标船可选的外形：名字 → (网格在 sim_env 包里的相对路径, 网格相对船体的 z 偏移米, 绕 z 的转角弧度)，取自各船模 xacro 的 visual。
+# 不写 model 时是盒子。外形只影响显示，碰撞体和上报的尺寸仍按 length/width/height。
+TARGET_MODELS = {"otter": ("meshes/otter/otter.dae", 0.6, -math.pi / 2)}
 
 
 # 一条目标船的运动计划：起点、初始艏向（弧度）、航速米/秒、尺寸米、延迟秒、航点 [(x, y), ...]。
@@ -33,6 +36,7 @@ class TargetPlan:
     waypoints: tuple = ()
     end: str = "continue"
     category: str = ""
+    model: str = ""
 
     @property
     def radius(self):
@@ -74,7 +78,8 @@ def parse_target(values, index=0):
             length=float(values.get("length", 8.0)), width=float(values.get("width", 3.0)),
             height=float(values.get("height", 2.0)), start_delay=float(values.get("start_delay", 0.0)),
             waypoints=tuple((float(p[0]), float(p[1])) for p in values.get("waypoints") or ()),
-            end=str(values.get("end", "continue")), category=str(values.get("category", "")).strip().lower())
+            end=str(values.get("end", "continue")), category=str(values.get("category", "")).strip().lower(),
+            model=str(values.get("model", "")).strip().lower())
     except (KeyError, TypeError, ValueError, IndexError) as error:
         raise ValueError(f"target #{index}: {error}") from None
     numbers = (plan.x, plan.y, plan.heading, plan.speed, plan.length, plan.width, plan.height, plan.start_delay,
@@ -85,6 +90,8 @@ def parse_target(values, index=0):
         raise ValueError(f"target #{index}: speed and delay must be nonnegative, dimensions positive")
     if plan.end not in ("continue", "stop"):
         raise ValueError(f"target #{index}: end must be continue or stop")
+    if plan.model and plan.model not in TARGET_MODELS:
+        raise ValueError(f"target #{index}: model must be one of {sorted(TARGET_MODELS)} or empty")
     if not plan.id or not all(c.isalnum() or c in "_-" for c in plan.id):
         raise ValueError(f"target #{index}: id must contain only letters, digits, '_' or '-'")
     return plan
@@ -120,6 +127,14 @@ def scenario_goal(path, default):
 
 # Gazebo 里的目标船模型：静态盒子（能被激光扫到，位置由节点逐拍设置），船艏加一块白色标记显示艏向。
 def model_sdf(name, plan):
+    if plan.model:
+        # 指定了外形：显示用船模网格（模型原点在 0.5*height-0.5 高处，网格按水面对齐），碰撞体仍是盒子。
+        mesh, lift, turn = TARGET_MODELS[plan.model]
+        return f"""<sdf version="1.6"><model name="{name}"><static>true</static><link name="hull">
+<collision name="collision"><geometry><box><size>{plan.length} {plan.width} {plan.height}</size></box></geometry></collision>
+<visual name="visual"><pose>0 0 {lift - (0.5 * plan.height - 0.5)} 0 0 {turn}</pose>
+<geometry><mesh><uri>model://sim_env/{mesh}</uri></mesh></geometry></visual>
+</link></model></sdf>"""
     bow = min(1.0, 0.2 * plan.length)
     return f"""<sdf version="1.6"><model name="{name}"><static>true</static><link name="hull">
 <collision name="collision"><geometry><box><size>{plan.length} {plan.width} {plan.height}</size></box></geometry></collision>

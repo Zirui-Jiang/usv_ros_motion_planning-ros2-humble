@@ -13,6 +13,9 @@ bridge_options=(--robot wamv)
 launch_arguments=()
 # --no-sim：不起 Gazebo，本船由对端 0411 给出；记下只对仿真有意义的选项，以便报错。
 no_sim=false
+# 默认随仿真放一条目标船（start_ladds_track_target.bash），并由桥以 0141 上报，前端可直接选它下发 0221；--no-track-target 不放。
+track_target=true
+target_script="$script_dir/start_ladds_track_target.bash"
 sim_only_option=""
 
 usage() {
@@ -43,6 +46,9 @@ Options:
                         the simulation, and the bridge on the wall clock. The
                         peer must send 0411 for the vessel and 0141 for the
                         obstacles. --headless, --world, --start-pose do not apply.
+  --no-track-target     Do not start $target_script
+                        (an Otter-shaped target vessel b7, reported as 0141
+                        batch 7; started by default with the simulation).
   -h, --help            Show this help
 
 Launch arguments after -- go to the simulation launch.
@@ -63,6 +69,8 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 ]] || fail "$1 requires a value"
             sim_options+=("$1" "$2"); shift 2 ;;
         --no-sim) no_sim=true; shift ;;
+        --track-target) track_target=true; shift ;;
+        --no-track-target) track_target=false; shift ;;
         --relay-host|--relay-port)
             [[ $# -ge 2 ]] || fail "$1 requires a value"
             bridge_options+=("$1" "$2"); shift 2 ;;
@@ -77,6 +85,8 @@ done
 
 half_name=simulation
 if [[ "$no_sim" == true ]]; then
+    # 不跑仿真时没有 Gazebo 目标船，目标由对端的 0141 给出。
+    track_target=false
     [[ -z "$sim_only_option" ]] || fail "$sim_only_option only applies to the simulation; drop it with --no-sim"
     sim_script="$script_dir/start_ladds_nosim_nav.bash"
     # 没有 /clock，桥和三个业务模块都用墙钟。
@@ -135,6 +145,11 @@ pids+=("$!"); names+=("$half_name")
 sleep 5
 setsid env --default-signal=INT,QUIT bash "$bridge_script" "${bridge_options[@]}" </dev/null &
 pids+=("$!"); names+=(bridge)
+if [[ "$track_target" == true ]]; then
+    # 目标船节点要等 Gazebo 的生成服务，它自己会等；与另外两组一样放进独立会话，一起停。
+    setsid env --default-signal=INT,QUIT bash "$target_script" --robot wamv </dev/null &
+    pids+=("$!"); names+=(target)
+fi
 
 status=0
 wait -n || status=$?

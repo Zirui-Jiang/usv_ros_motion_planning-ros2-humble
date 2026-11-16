@@ -28,8 +28,9 @@
   - **2 随漂值守**：开到中心停稳后零推力随漂；漂出半径就开回中心、停稳，再随漂。
   
   两种方式都在进入值守时回一次 0052（`taskType: 80`、`taskFinish: 2`），之后 0234 照常每秒发（`taskType` 80）。不认识的值守类型按定点值守并告警。换了值守类型或半径算不同的任务。非 80 任务里的这一项不看。
-- **0212 `taskType`**：64 靠泊、65 离泊；旧编码 2/1（及更早的 4/3）仍照收。0052 原样带回收到的任务类型。
-- **0234 `taskType`**：改用与任务报文一致的编码。0211 原样报它的 `taskType`，0212 报 64 / 65（收到旧编码也换成新编码），0331 定点位控报 48（动力定位）。0236 的任务类型表协议里没变（仍是 2 路径跟踪、6 阵位保持），但前端要求 0236 回与 0234 相同的编码（2026-11-11 联调定）：0211 回下发的 `taskType`（如 16），0331 回 48。
+- **0212 `taskType`**：63 抵泊、64 离泊、65 靠泊（2026-11-12 前端定，与协议文档 1110、1111 写的相反）；旧编码 2 靠泊 / 1 离泊（及更早的 4/3）仍照收。抵泊只开到抵泊点 `outBerth`，按单点航路执行，不看泊位中心和泊位艏向，完成回 `taskFinish: 1`（协议没给抵泊定义完成码，自定，待前端确认）。0052 原样带回收到的任务类型。
+- **`taskId`**（2026-11-12 前端定）：0211、0212、0331 带了 `taskId`（任务编号，整数或字符串）时，这次任务的 0001、0234、0236、0237、0052、0053 都加一项 `taskId` 原样带回；没带时不加。报文解析失败而拒收时回的 0001 不带。
+- **0234 `taskType`**：改用与任务报文一致的编码。0211 原样报它的 `taskType`，0212 报 63 抵泊 / 64 离泊 / 65 靠泊（收到旧编码也换成新编码），0331 定点位控报 48（动力定位）。0236 的任务类型表协议里没变（仍是 2 路径跟踪、6 阵位保持），但前端要求 0236 回与 0234 相同的编码（2026-11-11 联调定）：0211 回下发的 `taskType`（如 16），0331 回 48。
 
 - **0332 紧急停船**：不看内容，收到就主动刹停，空包也算。
 - **0331 定点位控**：开到 `longitude`、`latitude` 并在那里保持（决策的值守模式，和 0x50 同一套），艏向转到 `heading`（真北顺时针度，没带或 361 时不限制）。报文不带航速，开过去的航速是 `usv_ladds_route` 的 `position_hold_speed`（4 节）。到点不发 0052（协议没给它定义），0234 一直发到被新任务或 0332 结束。没有有效经纬度的 0331 拒收，不打断当前任务，**也不再当刹车用**，旧工具要改发 0332。
@@ -41,7 +42,7 @@
 |---|---|---|
 | 0001 | 每条 0211 一次：决策受理回 1；报文无效、决策拒绝、被新航线或停船顶替回 0；决策忙（与其他目标抢占）时等重试的结果 | |
 | 0236 | 决策受理时一次，发路径跟踪、轨迹跟踪（时间航渡）和阵位保持（0331，期望艏向不限制时填 361）三种形式；收到 0235 时再发一次（终止确认后 `taskState` 2，任务继续 `taskState` 1），形式与受理时相同 | 路径点原样；`cmdNum` 本节点自增；`platform` 取 0211 报文头的 `recvPlatform`，没有时 1001；`precision` 取航点到达半径 |
-| 0234 | 受理时、每秒、结束时（到达、取消、停船）；值守和定点位控到点后继续发 | `taskState`（1 执行中、2 结束）、`taskType`：文档示例写成小写 `taskstate`、`tasktype`，按前端要求两个都用大写（`S`、`T`）。`taskType` 按 1110 版编码：0211 原样报它的 `taskType`（16、17、20、80 等），0212 报 64 靠泊 / 65 离泊，0331 报 48 动力定位；`taskPointIndex` 正在前往的航点（从 0 起）；`isAvoidingObstacle` 取决策的避碰摘要；`trackErrorAlarm` 船离当前航段超过 `track_error_alarm_distance`（50 米，`usv_ladds_route` 的参数），避碰机动中不报 |
+| 0234 | 受理时、每秒、结束时（到达、取消、停船）；值守和定点位控到点后继续发 | `taskState`（1 执行中、2 结束）、`taskType`：文档示例写成小写 `taskstate`、`tasktype`，按前端要求两个都用大写（`S`、`T`）。`taskType` 按 1110 版编码：0211 原样报它的 `taskType`（16、17、20、80 等），0212 报 63 抵泊 / 64 离泊 / 65 靠泊，0331 报 48 动力定位；`taskPointIndex` 正在前往的航点（从 0 起）；`isAvoidingObstacle` 取决策的避碰摘要；`trackErrorAlarm` 船离当前航段超过 `track_error_alarm_distance`（50 米，`usv_ladds_route` 的参数），避碰机动中不报 |
 | 0237 | 路径跟踪时每秒 | `platform` 与 0236 同取法；航程、航时按各段直线和各段航速估算；局部路径取决策的 `local_trajectory`，最多 20 个点 |
 | 0053 | 执行中每秒，航点前进时也立即发一次；最后一包先于 0052 | |
 | 0612 | `usv_ladds_route` 起来后每秒一条，有没有任务都发 | `{"platform": 1001, "driveMode": 0, "currentPermission": 6}`：执行平台为本侧编码 1001；本系统不知道真实的控制权归属，驾驶模式（1 有人、0 无人）和控制权（1 驾驶台…6 自主、7 控制释放）按 `usv_ladds_route` 的参数 `drive_mode`（0）、`control_permission`（6）固定上报 |
@@ -55,7 +56,9 @@
   倒车时动力栏（翻斗）发 -100，方位角 = 桨角（左正右负，限 ±45°）；航控命令断流时发零油门。`COLTYP`、`OSBHV`、`OSCA` 按决策状态里的避碰摘要发，**这个分支的决策没有避碰，
   所以这三条现在不会发出去**，合入避碰后自动生效。
 
-目标跟踪（0221、0238）这一版不做。禁航区的 `funcId` 在 0211 是 0、在 0212/0221 是 4，两边定义本来就不同（协议方已确认）。还没确认的：0141 `type` 1 同时表示 J 船和水下 QT；“平台标识”表缺失；0331 的 `heading` 文档一处写“相对船艏向方位”，这里按真北顺时针处理。
+**目标跟踪（0221、0238）**：0221（`taskType` 32）按 `batch` 在 0141 里找目标，跟在它周围 `maintainDistance` 米、`relativeDirect` 度（目标正前方为 0、顺时针）的阵位上，`trackTime` 秒后结束（0 不限时）；受理回 0001，发目标跟踪形式的 0236（`taskType` 32）、每秒 0234 和 0238（局部路径），不发 0052、0053、0237。`route.launch.py` 为此多起一个 `usv_ladds_targets`，把 0141 发到只供跟踪用的 `perception/track_targets`（不参与动态避碰）。字段、行为、参数见 [`docs/target-tracking.md`](../../../../docs/target-tracking.md)。
+
+禁航区的 `funcId` 在 0211 是 0、在 0212/0221 是 4，两边定义本来就不同（协议方已确认）。还没确认的：0141 `type` 1 同时表示 J 船和水下 QT；“平台标识”表缺失；0331 的 `heading` 文档一处写“相对船艏向方位”，这里按真北顺时针处理。
 
 ## 其他
 
@@ -66,8 +69,8 @@ taskType=80 到终点进入值守时也回一次 0052，回传 `taskType: 80`、
 `0212` 靠离泊有两种执行方式。报文给了 `berthCenterLat`、`berthCenterLon`（靠泊还必须给 `berthHeading`）时按 **矢量平移靠离泊** 执行
 （调用决策的 `navigation/berth` 服务，需要 WAM-V 这类能出横向力的船，见 [`docs/wamv-berthing.md`](../../../../docs/wamv-berthing.md)）；
 离泊先保持船的当前艏向平移到离泊点，再原地转到 `berthHeading`（可不给，不给就不转）；
-`berthCenterLat`、`berthCenterLon` 都为 null 时，离泊（`taskType` 65，旧编码 1/3）以船当前位置为泊位平移离泊（离泊点须在船 0.5～30 米内，否则退回单点航路并告警），其余按 **单点航路** 执行。两种方式都在停稳后回一次 `0052` 并原样带回任务类型：离泊 `taskFinish: 3`，靠泊 `taskFinish: 4`；
-协议原文格式（`outBerthLat`/`outBerthLon`/`berthSpeed`）按 1110 版用 `taskType` `65` 离泊、`64` 靠泊，也兼容旧编码 `1`/`2` 和 `3`/`4`；旧 `points` 单点格式收 `65`/`3` 离泊、`64`/`4` 靠泊；
+`berthCenterLat`、`berthCenterLon` 都为 null 时，离泊（`taskType` 64，旧编码 1/3）以船当前位置为泊位平移离泊（离泊点须在船 0.5～30 米内，否则退回单点航路并告警），其余按 **单点航路** 执行。两种方式都在停稳后回一次 `0052` 并原样带回任务类型：离泊 `taskFinish: 3`，靠泊 `taskFinish: 4`；
+协议原文格式（`outBerthLat`/`outBerthLon`/`berthSpeed`）用 `taskType` `63` 抵泊、`64` 离泊、`65` 靠泊，也兼容旧编码 `1`/`2` 和 `3`/`4`；旧 `points` 单点格式收 `63` 抵泊、`64`/`3` 离泊、`65`/`4` 靠泊；
 不做锁船。单点航路的示例报文见
 [`docs/examples/ladds-0212-single-waypoint.json`](../../../../docs/examples/ladds-0212-single-waypoint.json)。
 航路联调时 Windows 中继需显式加上 `-BerthReceiveTopic '0212'`，只改 ROS YAML 不够。
@@ -249,6 +252,8 @@ ros2 topic echo /ladds/rx
 | `/ladds/berth_rx` | `std_msgs/msg/String` | LaDDS `0212` 收到的有效 UTF-8 文本 |
 | `/ladds/stop_rx` | `std_msgs/msg/String` | LaDDS `0332`：不看内容，固定发 `{}` |
 | `/ladds/position_hold_rx` | `std_msgs/msg/String` | LaDDS `0331` 收到的有效 UTF-8 文本 |
+| `/ladds/track_rx` | `std_msgs/msg/String` | LaDDS `0221`（目标跟踪）收到的有效 UTF-8 文本 |
+| `/otter/perception/track_targets` | `usv_navigation_interfaces/msg/TrackedTargetArray` | `usv_ladds_targets` 由 0141 转出的目标列表，只供 0221 目标跟踪按批号找目标，不参与动态避碰 |
 | `/ladds/full_route_rx` | `std_msgs/msg/String` | LaDDS `0254` 收到的有效 UTF-8 文本，航路适配器据此回 0255 |
 | `/ladds/segment_tx` | `std_msgs/msg/String` | 航路适配器给出的 0255 裸 JSON，发布节点补 `head` 后发到 `segment_send_topic`（航路配置 `0255`） |
 | `/ladds/task_status` | `std_msgs/msg/String` | 航路适配器的执行状态 JSON（状态、原因、航点进度、警告等），只在 ROS 内观察，不发到 LaDDS |

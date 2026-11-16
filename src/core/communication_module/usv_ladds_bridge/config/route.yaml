@@ -10,6 +10,8 @@ usv_ladds_rx:
     position_hold_receive_topic: "0331"
     # 0235 任务终止（1111 版）：taskTerminate 1 取消当前任务（零推力，不刹车），0 任务继续。
     terminate_receive_topic: "0235"
+    # 0221 目标跟踪（taskType 32）：跟着 0141 里的一个目标走，保持在它周围指定的距离和方位上。
+    track_receive_topic: "0221"
     berth_receive_topic: "0212"
     send_topic: "0052"
     # 回航时后端发 0254 完整航路，桥按当前船位回 0255（所在航段 taskNo 与下一个点 taskIndex），不启动导航。
@@ -20,9 +22,10 @@ usv_ladds_rx:
     obstacle_send_topic: "0141"
     status_send_topic: "0051"
     progress_send_topic: "0053"
-    # 任务回报（0001 接收回执、0234 执行情况、0236 任务反馈、0237 航路执行情况）、0612 推进设备权限状态、0012 平台状态，
+    # 任务回报（0001 接收回执、0234 执行情况、0236 任务反馈、0237 航路执行情况、0238 目标跟踪路径反馈）、
+    # 0612 推进设备权限状态、0012 平台状态，
     # Windows 中继也要登记。
-    extra_send_topics: "0001,0234,0236,0237,0612,0012,COLTYP,OSBHV,OSCA,OSJET"
+    extra_send_topics: "0001,0234,0236,0237,0238,0612,0012,COLTYP,OSBHV,OSCA,OSJET"
     # 航控桨角/转速命令经 0054 发出；Windows 中继默认登记 0054。留空则不订阅也不发送。
     thrust_send_topic: "0054"
     thrust_input_topic: "/otter/thrusters/vector_cmd"
@@ -68,6 +71,29 @@ usv_ladds_radar:
     max_targets: 255
     lidar_x: 0.0
     lidar_y: 0.0
+# 0141 目标换成决策用的目标列表，供 0221 目标跟踪按批号找目标。发到只供跟踪用的 perception/track_targets：
+# 这一路上的目标不参与动态避碰，0141 仍只当代价地图里的障碍。要让 0141 目标也参与动态避碰，
+# 把 output_topic 改成 /otter/perception/targets（见 docs/dynamic-collision-avoidance.md 第 7 节）。
+# 原点须与上面解 0411 的原点相同。
+usv_ladds_targets:
+  ros__parameters:
+    input_topic: /ladds/targets
+    output_topic: /otter/perception/track_targets
+    frame_id: otter/map
+    origin_latitude: 38.8344490782
+    origin_longitude: 118.0736879939
+    origin_altitude: 0.0
+# 把本船探测到的目标（仿真里是目标船真值 perception/targets）编成 0141 发出去，前端据此看到目标、按批号下发 0221。
+# 批号取目标编号里的数字（b7 → 7）。没有目标列表时不发；前端自己发 0141 的联调不受影响。
+usv_ladds_target_report:
+  ros__parameters:
+    input_topic: /otter/perception/targets
+    odom_topic: /otter/odom
+    output_topic: /ladds/obstacle_in
+    origin_latitude: 38.8344490782
+    origin_longitude: 118.0736879939
+    origin_altitude: 0.0
+    period: 1.0
 usv_ladds_ccs:
   ros__parameters:
     navigation_namespace: /otter
@@ -88,6 +114,9 @@ usv_ladds_route:
     stop_receive_topic: /ladds/stop_rx
     berth_receive_topic: /ladds/berth_rx
     full_route_receive_topic: /ladds/full_route_rx
+    track_receive_topic: /ladds/track_rx
+    # 0221 目标跟踪：0141 的批号加这个前缀就是决策目标列表里的编号（usv_ladds_targets 把批号 7 发成 "b7"）。
+    track_target_prefix: "b"
     segment_topic: /ladds/segment_tx
     transmit_topic: /ladds/tx
     progress_topic: /ladds/progress_tx

@@ -71,8 +71,8 @@ def _out_berth_message(task_type):
     return json.dumps({"content": content, "head": {"sendPlatform": 1000}})
 
 
-# 1110 版 65 离泊、64 靠泊；旧版协议 1 离泊、2 靠泊，更早联调约定 3 离泊、4 靠泊，都照收。
-@pytest.mark.parametrize("task_type, task_finish", [(65, 3), (64, 4), (1, 3), (2, 4), (3, 3), (4, 4)])
+# 2026-11-12 前端定 64 离泊、65 靠泊、63 抵泊；旧版协议 1 离泊、2 靠泊，更早联调约定 3 离泊、4 靠泊，都照收。
+@pytest.mark.parametrize("task_type, task_finish", [(64, 3), (65, 4), (63, 1), (1, 3), (2, 4), (3, 3), (4, 4)])
 def test_parse_berth_uses_out_berth_lat_lon_as_one_waypoint(task_type, task_finish):
     route = parse_berth(_out_berth_message(task_type), ORIGIN)
     expected_x, expected_y, _ = ORIGIN.to_local(30.5472, 114.3891)
@@ -89,7 +89,7 @@ def test_parse_berth_uses_out_berth_lat_lon_as_one_waypoint(task_type, task_fini
         "travelId": 8, "taskType": task_type, "taskFinish": task_finish}
 
 
-@pytest.mark.parametrize("task_type", [0, 5, 16, 63, 66, 80, True, 2.0])
+@pytest.mark.parametrize("task_type", [0, 5, 16, 62, 66, 80, True, 2.0])
 def test_parse_berth_out_berth_rejects_other_task_types(task_type):
     with pytest.raises(ValueError, match="taskType"):
         parse_berth(_out_berth_message(task_type), ORIGIN)
@@ -159,7 +159,7 @@ def _vector_message(task_type=4, **changes):
 
 # outBerth 仍是唯一的航路点（泊前点/离泊点），berthCenter 和 berthHeading 给出靠好位姿；完成码不变。
 @pytest.mark.parametrize("task_type, operation, task_finish", [
-    (65, "UNBERTH", 3), (64, "BERTH", 4), (1, "UNBERTH", 3), (2, "BERTH", 4), (3, "UNBERTH", 3), (4, "BERTH", 4)])
+    (64, "UNBERTH", 3), (65, "BERTH", 4), (1, "UNBERTH", 3), (2, "BERTH", 4), (3, "UNBERTH", 3), (4, "BERTH", 4)])
 def test_parse_berth_with_berth_pose_gives_vector_berthing(task_type, operation, task_finish):
     route = parse_berth(_vector_message(task_type), ORIGIN)
     out_x, out_y, _ = ORIGIN.to_local(30.5472, 114.3891)
@@ -242,7 +242,7 @@ def test_unberth_without_berth_center_unberths_from_the_vessel_position():
 
 
 # 只有离泊才以船位为泊位；靠泊不给泊位中心时仍按单点航路开到 outBerth。
-@pytest.mark.parametrize("changes", [{"taskType": 64}, {"taskType": 2}, {"taskType": 4}])
+@pytest.mark.parametrize("changes", [{"taskType": 65}, {"taskType": 2}, {"taskType": 4}])
 def test_berth_center_null_otherwise_keeps_single_point_route(changes):
     message = deepcopy(UPPER_COMPUTER_UNBERTH)
     message["content"].update(changes)
@@ -250,7 +250,7 @@ def test_berth_center_null_otherwise_keeps_single_point_route(changes):
 
 
 # 离泊可以不给 berthHeading（航路适配器填船的当前艏向，到点不转）；靠泊仍必须给。
-@pytest.mark.parametrize("task_type, berth_type", [(65, 64), (1, 2), (3, 4)])
+@pytest.mark.parametrize("task_type, berth_type", [(64, 65), (1, 2), (3, 4)])
 def test_unberth_berth_heading_is_optional(task_type, berth_type):
     message = deepcopy(UPPER_COMPUTER_UNBERTH)
     message["content"].update(taskType=task_type, berthHeading=None)
@@ -368,3 +368,20 @@ def test_document_form_without_travel_id_and_head():
     assert route.travel_id == 0 and route.sender is None and route.berth is not None and route.task_finish == 4
     assert len(route.keepouts) == 1 and any("靠泊区" in warning for warning in route.warnings)
 
+
+
+# 抵泊（63）只开到抵泊点：给了泊位中心和艏向也按单点航路执行，不告警，完成回 taskFinish 1。
+def test_arrive_at_berth_is_a_single_point_route_even_with_a_berth_pose():
+    route = parse_berth(_vector_message(63, berthDir=1), ORIGIN)
+    assert route.berth is None and route.warnings == () and len(route.points) == 1
+    assert make_completion(route) == {"travelId": 8, "taskType": 63, "taskFinish": 1}
+
+
+# 任务报文带 taskId 时 0052 原样带回（整数或字符串）；没带不加；别的类型不回传并告警，任务照收。
+def test_task_id_is_echoed_in_the_completion():
+    assert make_completion(parse_berth(_vector_message(65, taskId=7001), ORIGIN)) == {
+        "travelId": 8, "taskType": 65, "taskFinish": 4, "taskId": 7001}
+    assert make_completion(parse_berth(_vector_message(64, taskId="T-9"), ORIGIN))["taskId"] == "T-9"
+    assert "taskId" not in make_completion(parse_berth(_vector_message(64, taskId=None), ORIGIN))
+    odd = parse_berth(_vector_message(64, taskId=[1]), ORIGIN)
+    assert "taskId" not in make_completion(odd) and any("taskId" in warning for warning in odd.warnings)

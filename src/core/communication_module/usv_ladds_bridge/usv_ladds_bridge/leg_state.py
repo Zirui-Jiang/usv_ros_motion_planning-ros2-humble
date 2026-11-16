@@ -18,6 +18,8 @@ class LegRecord:
     arrival_confirmed: bool = False
     # Last 0053 taskIndex sent for this execution; -1 means none sent yet.
     progress_index: int = -1
+    # 循环寻迹正在走第几遍（从 1 起）；换一遍时 progress_index 重新从 -1 记。
+    loop_index: int = 1
     # 0001 已发（受理或拒绝只回一次）；决策受理过（才有 0234、0237）；结束的那包 0234 已发。
     receipt_sent: bool = False
     started: bool = False
@@ -200,8 +202,10 @@ class LegBook:
             self.active = None
             return record
         if state in {'CANCELLED', 'MODULE_RESTART', 'CLOCK_RESET', 'SHUTDOWN', 'INVALID_GOAL', 'STOPPING', 'STOPPED',
-                     'BERTH_FAILED'}:
-            record.state, record.reason = 'ABORTED', str(state)
+                     'BERTH_FAILED', 'TARGET_LOST'}:
+            # 目标丢失（0221 跟踪的目标不再上报）带上决策给的原因。
+            detail = str(status.get('reason') or '') if state == 'TARGET_LOST' else ''
+            record.state, record.reason = 'ABORTED', f'{state}: {detail}' if detail else str(state)
             self.active = None
         elif state == 'GUARDING':
             record.state, record.reason = 'GUARDING', str(status.get('reason', ''))

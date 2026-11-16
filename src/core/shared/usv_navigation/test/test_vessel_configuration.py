@@ -98,7 +98,7 @@ def test_translation_controller_parameters_resolve_per_vessel():
     assert controller.lateral is not None
     assert (wamv[TRANSLATION + "translate_speed"], wamv[TRANSLATION + "approach_speed"]) == (0.5, 0.1)
     assert (wamv[TRANSLATION + "position_tolerance"], wamv[TRANSLATION + "heading_tolerance_deg"]) == (0.1, 2.0)
-    assert wamv["navigation.translation_start_tolerance"] == 1.0
+    assert wamv["navigation.translation_start_tolerance"] == 60.0
     otter = project_parameters("otter")
     assert section(otter, TRANSLATION) == TranslationController.DEFAULTS
     # 没有横向力的船模只校验配置，不建横向环。

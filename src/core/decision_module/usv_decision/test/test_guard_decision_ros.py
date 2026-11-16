@@ -207,3 +207,87 @@ def test_orbit_guard_starts_from_the_centre_after_a_stop(decision):
     # 船头朝北，顺时针：第一个点在北偏东。
     assert first[0] > CENTER[0] and first[1] > 0.
     assert decision.references[-1].active and decision.references[-1].pass_through
+
+
+# 循环寻迹：两个点走三遍。每遍的最后一个点当中间点过（不进终段），进度摘要按一遍算并给出第几遍；
+# 最后一遍走完才到终点。
+LOOP = ((40., 0.), (40., 40.))
+
+
+def looped(node, count=3, forever=False, **kwargs):
+    request = route(node, guard=False, mode=NavigateRoute.Request.GUARD_HOLD, radius=0., speed=0., points=LOOP,
+                    **kwargs)
+    request.loop_count, request.loop_forever = count, forever
+    return request
+
+
+# 把船依次放到各点上，让航路进度按到达盘推进。位置跳变的那一拍只当新基准、不确认到点，所以每个点放两拍。
+def visit(node, *points):
+    for x, y in points:
+        for _ in range(2):
+            time.sleep(.01)
+            place(node, x, y)
+            node._update_route_progress()
+
+
+def test_loop_runs_the_route_the_requested_number_of_times(decision):
+    place(decision, 0., 0.)
+    assert send(decision, looped(decision)).accepted
+    summary = status(decision)
+    assert (summary['waypoint_count'], summary['waypoint_index'], summary['loop_index'], summary['loop_count']) == (
+        2, 0, 1, 3)
+    seen = []
+    for lap in range(3):
+        for point in LOOP:
+            if decision.route_progress.terminal:
+                break
+            visit(decision, point)
+            summary = status(decision)
+            seen.append((summary['loop_index'], summary['waypoint_index']))
+    # 第三遍的最后一个点是终点，不按到达盘推进。
+    assert seen == [(1, 1), (2, 0), (2, 1), (3, 0), (3, 1)]
+    assert decision.route_progress.terminal and decision.goal[:2] == LOOP[1]
+    arrive(decision, *LOOP[1])
+    summary = status(decision)
+    assert (summary['loop_index'], summary['waypoint_index'], summary['waypoint_count']) == (3, 2, 2)
+
+
+def test_endless_loop_never_reaches_the_terminal_leg(decision):
+    place(decision, 0., 0.)
+    assert send(decision, looped(decision, count=0, forever=True)).accepted
+    for lap in range(6):
+        visit(decision, *LOOP)
+        assert not decision.route_progress.terminal
+    summary = status(decision)
+    assert (summary['loop_index'], summary['waypoint_index'], summary['loop_count']) == (7, 0, 0)
+
+
+# 循环遍数算进幂等签名；单个点、时间航渡不能循环；0、1 都是只走一遍，不建循环记录。
+def test_loop_request_validation(decision):
+    single = looped(decision)
+    del single.waypoints[1:]
+    assert 'looping route' in send(decision, single).reason
+    timed = looped(decision)
+    timed.waypoints[0].arrival_time_s, timed.waypoints[1].arrival_time_s = 60., 120.
+    assert 'timed route' in send(decision, timed).reason
+    assert decision.goal is None
+    assert send(decision, looped(decision, count=0, request_id='once')).accepted and decision.loop is None
+    decision._reset_task('IDLE')
+    assert send(decision, looped(decision)).accepted and decision.loop.total == 3
+    assert send(decision, looped(decision)).reason == 'IDEMPOTENT'
+    assert not send(decision, looped(decision, count=2)).accepted
+
+
+# 循环加随漂值守：最后一遍走完才转入随漂。
+def test_guard_starts_after_the_last_lap(decision):
+    place(decision, 0., 0.)
+    request = route(decision, points=LOOP)
+    request.loop_count = 2
+    assert send(decision, request).accepted
+    assert decision.guard.center == LOOP[1]
+    visit(decision, *LOOP, LOOP[0])
+    assert decision.guard.phase == 'ROUTE' and decision.route_progress.terminal
+    arrive(decision, *LOOP[1])
+    assert decision.guard.phase == 'DRIFTING'
+    summary = status(decision)
+    assert (summary['loop_index'], summary['waypoint_index']) == (2, 2)

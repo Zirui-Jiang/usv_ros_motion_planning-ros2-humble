@@ -353,3 +353,66 @@ def test_parse_task_terminate():
     for content in ({'taskTerminate': 2}, {'taskTerminate': 1.0}, {'platform': 1001}, {'taskTerminate': 1, 'platform': '1'}):
         with pytest.raises(ValueError):
             parse_task_terminate(json.dumps({'content': content}))
+
+
+# 航渡的 endType：1 结束后转随漂值守（半径取 guardingRadius，0 或没带用默认），2 转定点位控（艏向不限制），
+# 3、没带和不认识的值正常结束；0052 仍按航渡完成报。
+def test_end_type_turns_a_transit_into_drift_guard_or_position_hold():
+    drift = parse_route(json.dumps(dict(_content(), endType=1, guardingRadius=35.5, guardingHeading=90)), ORIGIN)
+    assert drift.guard_on_arrival and drift.end_type == 1 and drift.guard_type == 2 and drift.guard_radius == 35.5
+    assert drift.guard_heading is None and drift.task_finish == 1 and drift.warnings == ()
+    default = parse_route(json.dumps(dict(_content(), taskType=17, endType=1, guardingRadius=0)), ORIGIN)
+    assert default.guard_type == 2 and default.guard_radius is None
+    hold = parse_route(json.dumps(dict(_content(), endType=2, guardingHeading=90)), ORIGIN)
+    assert hold.guard_on_arrival and hold.end_type == 2 and hold.guard_type is None and hold.guard_heading is None
+    plain = parse_route(json.dumps(_content()), ORIGIN)
+    normal = parse_route(json.dumps(dict(_content(), endType=3)), ORIGIN)
+    assert not normal.guard_on_arrival and normal.end_type is None and normal.fingerprint == plain.fingerprint
+    assert len({plain.fingerprint, drift.fingerprint, hold.fingerprint}) == 3
+    unknown = parse_route(json.dumps(dict(_content(), endType=9)), ORIGIN)
+    assert not unknown.guard_on_arrival and any('endType 9' in warning for warning in unknown.warnings)
+    with pytest.raises(ValueError, match='endType'):
+        parse_route(json.dumps(dict(_content(), endType='1')), ORIGIN)
+    with pytest.raises(ValueError, match='guardingRadius'):
+        parse_route(json.dumps(dict(_content(), endType=1, guardingRadius=-1)), ORIGIN)
+
+
+# endType 只对航渡（16、17）有意义，值守任务带了不看。
+def test_end_type_is_ignored_on_a_guard_task():
+    route = parse_route(json.dumps(dict(_content(), taskType=80, endType=1)), ORIGIN)
+    assert route.end_type is None and route.guard_type is None and route.guard_on_arrival
+
+
+# loopCount：没带、1 走一遍，0 一直循环；全小写的 loopcount 也收；负数、非整数拒收。
+def test_loop_count_is_recorded():
+    plain = parse_route(json.dumps(_content()), ORIGIN)
+    assert plain.loop_count == 1
+    once = parse_route(json.dumps(dict(_content(), loopCount=1)), ORIGIN)
+    assert once.loop_count == 1 and once.fingerprint == plain.fingerprint
+    twice = parse_route(json.dumps(dict(_content(), loopCount=2)), ORIGIN)
+    forever = parse_route(json.dumps(dict(_content(), loopcount=0)), ORIGIN)
+    assert twice.loop_count == 2 and forever.loop_count == 0
+    assert len({plain.fingerprint, twice.fingerprint, forever.fingerprint}) == 3
+    for bad in (-1, 1.5, '2'):
+        with pytest.raises(ValueError, match='loopCount'):
+            parse_route(json.dumps(dict(_content(), loopCount=bad)), ORIGIN)
+
+
+# 循环只认航渡（16）：时间航渡、避碰关闭的航渡、值守带了不看（不校验、不告警）。
+# 循环不了的情况：单个航点只走一遍并告警；航点超过 254 个拒收；一直循环时 endType 不会执行，告警。
+def test_loop_count_limits():
+    single = parse_route(json.dumps(dict(_content(POINTS[:1]), loopCount=3)), ORIGIN)
+    assert single.loop_count == 1 and any('只有一个航点' in warning for warning in single.warnings)
+    timed = [dict(point, time=60 * (index + 1)) for index, point in enumerate(POINTS)]
+    route = parse_route(json.dumps(dict(_content(timed), taskType=20, loopCount=0)), ORIGIN)
+    assert route.loop_count == 1 and route.warnings == ()
+    plain = parse_route(json.dumps(dict(_content(timed), taskType=20)), ORIGIN)
+    assert route.fingerprint == plain.fingerprint
+    for task_type in (17, 80):
+        other = parse_route(json.dumps(dict(_content(), taskType=task_type, loopCount='x')), ORIGIN)
+        assert other.loop_count == 1 and not any('loopCount' in warning for warning in other.warnings)
+    with pytest.raises(ValueError, match='254'):
+        parse_route(json.dumps(dict(_content(POINTS * 85), loopCount=2)), ORIGIN)
+    assert parse_route(json.dumps(dict(_content(POINTS * 85))), ORIGIN).loop_count == 1
+    endless = parse_route(json.dumps(dict(_content(), loopCount=0, endType=1)), ORIGIN)
+    assert endless.loop_count == 0 and any('不会执行' in warning for warning in endless.warnings)

@@ -2,7 +2,6 @@
 """Simulation composition and forwarding entries for ordinary navigation."""
 from dataclasses import dataclass
 import os
-import re
 import sys
 import tempfile
 
@@ -176,28 +175,22 @@ def _simulation_nodes(context, settings):
     if rviz:
         nodes.append(Node(
             package="rviz2", executable="rviz2", name="rviz2",
-            arguments=["-d", _rviz_config(settings.share, namespace, pose)],
+            arguments=["-d", _rviz_config(settings.share, namespace)],
             parameters=[{"use_sim_time": settings.use_sim_time}], output="screen"))
     # 有 GUI 时若 Windows VcXsrv 可达，子进程改走本机 X，而不是 WSLg。
     return [*launch_environment_actions(gui or rviz), *nodes]
 
 
-# 随包安装的 RViz 配置按 otter 命名空间写固定坐标系、TF 前缀和话题，视角对准默认出生点 (23, -10)；
-# 其他命名空间或其他出生点启动时在临时目录生成替换后的副本，视角对准实际出生点。
-def _rviz_config(share, namespace, pose):
+# 随包安装的 RViz 配置按 otter 命名空间写固定坐标系、TF 前缀和话题，视角挂在船体坐标系 otter/base_link 上跟着船走
+# （船转向时画面跟着转）；其他命名空间启动时在临时目录生成替换后的副本。
+def _rviz_config(share, namespace):
     source = os.path.join(share, "rviz", "sim_env.rviz")
-    at_default = (pose["x"], pose["y"]) == (23.0, -10.0)
-    if namespace == "otter" and at_default:
+    if namespace == "otter":
         return source
     with open(source, encoding="utf-8") as stream:
         text = stream.read()
     # Every "otter" in the shipped file is a namespace: TF prefix, fixed frame, topics and the goal tool name.
     text = text.replace("otter", namespace)
-    if not at_default:
-        text, count = re.subn(r"(Focal Point:\r?\n\s+X: )[^\r\n]*(\r?\n\s+Y: )[^\r\n]*",
-                              lambda match: f"{match.group(1)}{pose['x']:g}{match.group(2)}{pose['y']:g}", text)
-        if count != 1:
-            raise ValueError(f"{source}: expected exactly one view focal point, found {count}")
     path = os.path.join(tempfile.gettempdir(), "sim_env_" + namespace.replace("/", "_") + ".rviz")
     with open(path, "w", encoding="utf-8") as stream:
         stream.write(text)
