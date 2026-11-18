@@ -1,0 +1,29 @@
+# 实船 PCA9685 电调输出默认参数（ROS 参数文件格式）；数值取自 Jetson 桌面 9.py 的键盘遥控脚本。
+# 浮点参数必须写成带小数点的形式，否则 ROS 会按整数类型拒收。
+/**:
+  ros__parameters:
+    # true 时只计算并发布脉宽，不打开 I2C、不驱动电机；台架确认接线和桨已拆前保持 true。
+    dry_run: true
+    i2c_bus: 7
+    # 0x41；ROS 参数文件不认十六进制，写十进制。
+    i2c_address: 65
+    pwm_frequency: 50.0
+    # PCA9685 内部振荡器标称 25 MHz，个体偏差可达几个百分点；用示波器量到的脉宽偏了再改。
+    oscillator_hz: 25000000.0
+    left_channel: 1
+    right_channel: 0
+    # 电机正反接反时置 true，把该路命令取反。
+    left_inverted: false
+    right_inverted: false
+    # 9.py 以 1500 us 为停转、1500–2000 us 为正转；电调支持倒车时再打开 allow_reverse 并设 reverse_min_us。
+    neutral_us: 1500.0
+    forward_max_us: 2000.0
+    reverse_min_us: 1000.0
+    allow_reverse: false
+    # 电调起转死区（us）：非零命令从 1500 + deadband_us 起步；9.py 的 1575 可作参考，未标定前为 0。
+    deadband_us: 0.0
+    # 任一路超过此秒数没收到命令，两路都回中位。
+    command_timeout: 0.5
+    # 上电后先保持中位的秒数，供电调完成解锁。
+    arm_time: 3.0
+    output_rate: 20.0
