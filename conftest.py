@@ -10,7 +10,8 @@ for relative in ('src/core/shared/common', 'src/core/decision_module/path_planne
                  'src/core/decision_module/collision_avoidance',
                  'src/core/control_module/controller', 'src/core/perception_module/perception',
                  'src/core/shared/usv_navigation', 'src/core/decision_module/usv_decision',
-                 'src/core/control_module/usv_control', 'src/core/perception_module/usv_perception',
+                 'src/core/control_module/usv_control', 'src/core/control_module/usv_thruster_pwm',
+                 'src/core/perception_module/usv_perception',
                  'src/core/mission_module/usv_mission', 'src/sim_env',
                  'src/sim_env/test'):
     sys.path.insert(0, str(ROOT / relative))

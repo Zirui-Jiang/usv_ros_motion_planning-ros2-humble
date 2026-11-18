@@ -54,6 +54,44 @@ def test_dedicated_adrc_yaml_preserves_existing_controllers_and_selects_adrc():
     assert values[ADRC + "heading_integral_max"] == 2.0
 
 
+# 实船参数文件只在 ADRC 艏向环上与 Otter 默认不同，且整套参数能通过规范化校验并建出控制器。
+def test_real_boat_yaml_only_changes_the_adrc_heading_loop():
+    def load(name):
+        return resolve_parameters(load_project_parameters(
+            CONFIG / "robots/otter/dynamics_otter.yaml", CONFIG / "robots/otter" / name,
+            CONFIG / "trajectory_planner/trajectory_planner_params.yaml",
+            CONFIG / "path_planner/common_planner_params.yaml"))
+
+    default, real = load("controller_params_otter.yaml"), load("controller_params_otter_real.yaml")
+    changed = {key for key in default.keys() | real.keys() if default.get(key) != real.get(key)}
+    expected = {ADRC + key: value for key, value in {
+        "k_p_heading": 0.9, "k_d_heading": 0.35, "k_i_heading": 0.015,
+        "moment_min": -5.0, "moment_max": 5.0,
+        "heading_integral_min": -0.5, "heading_integral_max": 0.5}.items()}
+    assert changed == set(expected)
+    assert {key: real[key] for key in expected} == expected
+    assert real[C + "controller_name"] == "adrc"
+
+
+# 实船动力学文件：质量惯量与水动力系数按文档换算后通过船模校验，默认航速下温和制动能在 8 秒预测窗内停住。
+def test_real_boat_dynamics_loads_and_brakes_within_the_prediction_window():
+    from common.dynamics import predict_control_path
+    from common.models import ControlCommand, USVModel, VesselState
+    from sim_env.configuration import section
+
+    values = resolve_parameters(load_project_parameters(
+        CONFIG / "robots/otter/dynamics_otter_real.yaml", CONFIG / "robots/otter/controller_params_otter_real.yaml",
+        CONFIG / "trajectory_planner/trajectory_planner_params.yaml",
+        CONFIG / "path_planner/common_planner_params.yaml"))
+    model = USVModel.from_mapping(section(values, "dynamics."))
+    assert (model.mass, model.i_z) == (60.0, 13.141)
+    assert (model.x_dot_u, model.y_dot_v, model.n_dot_r) == (3.0, 80.6158, 21.7663)
+    assert (model.x_u, model.y_v, model.n_r) == (-7.0562, -21.6, -5.832)
+    assert (model.x_u_u, model.y_v_v, model.n_r_r) == (-4.1507, -144.0, -69.984)
+    _, stopped = predict_control_path(VesselState(u=model.cruising_speed), ControlCommand(0., 0.), model, .1)
+    assert stopped
+
+
 @pytest.mark.parametrize("suffix,value", [
     ("sample_time", 0.0),
     ("max_sample_gap", 0.0),
