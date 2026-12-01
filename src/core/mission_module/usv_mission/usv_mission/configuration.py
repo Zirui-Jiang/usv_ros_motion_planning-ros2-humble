@@ -70,6 +70,8 @@ DEFAULTS = {
     C + "adrc_controller.acceleration_gain": 0.0,
     C + "adrc_controller.filter_window_length": 10,
     C + "adrc_controller.filter_history_length": 50,
+    # 艏向 ESO 观测器带宽（弧度/秒），0 为不用，见 controller/heading_eso.py。
+    C + "adrc_controller.eso_bandwidth": 0.0,
     C + "station_adrc_controller.position_tolerance": .5,
     C + "station_adrc_controller.heading_tolerance_deg": 5.,
     C + "station_adrc_controller.position_speed_gain": .5,
@@ -208,6 +210,7 @@ def validate_parameters(values):
     positive = {k for k in DEFAULTS if k.startswith("navigation.") and isinstance(DEFAULTS[k], float)}
     positive |= {k for k in DEFAULTS if k.endswith(("tolerance", "control_frequency", "resample_ratio"))}
     nonnegative |= {k for k in DEFAULTS if k.endswith("lookahead_time")}
+    nonnegative.add(C + "adrc_controller.eso_bandwidth")
     positive.discard("path_planner.default_tolerance")
     positive |= {T + "los." + k for k in ("trajectory_time_interval", "trajectory_time", "switch_dist", "goal_tolerance", "lookahead_distance", "yaw_rate_max", "slowdown_distance")}
     positive |= {C + "lqr_controller." + k for k in ("discrete_dt", "solve_eps", "solve_timeout")}

@@ -2,6 +2,8 @@
 
 核心只消费新观测，使用相邻状态时间戳的差作为实际采样周期。
 节点回调 dt 仍用于公共有效性检查；等待、任务切换或长间隔后重启历史。
+eso_bandwidth 大于零时在艏向环外加扩张状态观测器（heading_eso.py）：按船模估出总扰动，
+折成力矩叠加到艏向环输出上抵消掉，合力矩仍受 moment_min/max 限制；为零时与原控制器完全相同。
 """
 import math
 
@@ -9,6 +11,7 @@ from common.dynamics import allocate_force
 from common.models import AlgorithmStatus
 from .adrc_core import PIController, ADRCController as HeadingController
 from .controller import Controller, select_config, stop, validate_goal_distance_tolerance
+from .heading_eso import HeadingESO
 
 
 class ADRCController(Controller):
@@ -24,6 +27,8 @@ class ADRCController(Controller):
         "heading_integral_min": -.25, "heading_integral_max": .25,
         "error_reset_deg": 20., "acceleration_gain": 0.,
         "filter_window_length": 10, "filter_history_length": 50,
+        # 艏向 ESO 的观测器带宽（弧度/秒），0 为不用。
+        "eso_bandwidth": 0.,
     }
 
     def __init__(self, model, config=None):
@@ -58,10 +63,11 @@ class ADRCController(Controller):
         if not 2 <= cfg["filter_window_length"] <= cfg["filter_history_length"]:
             raise ValueError("filter history must cover window_length >= 2")
         for key in ("k_p_speed", "k_i_speed", "k_p_heading", "k_d_heading",
-                    "k_i_heading", "acceleration_gain"):
+                    "k_i_heading", "acceleration_gain", "eso_bandwidth"):
             if cfg[key] < 0:
                 raise ValueError(f"{key} must be nonnegative")
         self.config = cfg
+        self.eso = HeadingESO(model, cfg["eso_bandwidth"]) if cfg["eso_bandwidth"] > 0 else None
         # 两个原核心都叫 integral_min/max，适配层用前缀区分两条通道。
         speed_cfg = {key: cfg[key] for key in PIController.DEFAULTS
                      if key not in ("integral_min", "integral_max")}
@@ -78,12 +84,21 @@ class ADRCController(Controller):
         """沿用节点新任务/取消/时钟回退时的复位入口。"""
         self.speed_loop.reset()
         self.heading_loop.reset()
+        if self.eso is not None:
+            self.eso.reset()
         self.last_sample_stamp = None
         self.last_command = None
 
     def on_control_hold(self):
         """节点停止正常跟踪时调用；下一有效观测按首拍开始。"""
         self.reset()
+
+    # 艏向环力矩加上 ESO 的扰动抵消，合力矩限在 moment_min/max 内；不用 ESO 时原样返回。
+    def _yaw_command(self, heading_moment):
+        if self.eso is None:
+            return heading_moment
+        total = heading_moment + self.eso.compensation()
+        return min(max(total, self.config["moment_min"]), self.config["moment_max"])
 
     def _allocate(self, surge, yaw, previous_speed_integral, previous_heading_integral):
         command = allocate_force(surge, yaw, self.model,
@@ -102,7 +117,7 @@ class ADRCController(Controller):
         if (not self.heading_loop.integral_reset
                 and (yaw - applied_yaw) * (-heading_delta) > 1e-12):
             self.heading_loop.integral_heading = previous_heading_integral
-            yaw = self.heading_loop.refresh_output()
+            yaw = self._yaw_command(self.heading_loop.refresh_output())
             changed = True
         if changed:
             command = allocate_force(surge, yaw, self.model,
@@ -134,9 +149,17 @@ class ADRCController(Controller):
             inputs = (reference.theta, state.psi, reference.velocity, state.u, sample_dt)
             surge = self.speed_loop.compute(*inputs)       # N
             yaw = self.heading_loop.compute(*inputs, measurement_stamp=stamp)  # N·m
+            if self.eso is not None:
+                self.eso.update(state.psi, sample_dt)
+                requested = yaw + self.eso.compensation()
+                yaw = self._yaw_command(yaw)
             command = self._allocate(surge, yaw, previous_speed_integral, previous_heading_integral)
             if not command.is_valid():
                 raise ValueError("ADRC allocation produced invalid thruster commands")
+            if self.eso is not None:
+                # ESO 下一拍按分配后实际下发的转艏力矩预测；不足所请求的（限幅或推力分配缩放）即视为饱和。
+                applied = (command.right - command.left) * self.model.max_force * self.model.D
+                self.eso.applied(applied, abs(applied) < abs(requested) - 1e-9)
             self.last_sample_stamp, self.last_command = stamp, command
             return command
         except (ArithmeticError, TypeError, ValueError) as error:

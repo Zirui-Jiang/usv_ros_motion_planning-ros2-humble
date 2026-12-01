@@ -1,0 +1,296 @@
+<?xml version='1.0' encoding='utf-8'?>
+<sdf version="1.7">
+  <world name="ocean_usv_world">
+    <scene>
+      <sky>
+        <clouds>
+          <speed>12</speed>
+        </clouds>
+      </sky>
+      <grid>0</grid>
+      <origin_visual>0</origin_visual>
+      <ambient>0.4 0.4 0.4 1</ambient>
+      <background>0.7 0.7 0.7 1</background>
+      <shadows>1</shadows>
+    </scene>
+    
+    <spherical_coordinates>
+      <surface_model>EARTH_WGS84</surface_model>
+      <world_frame_orientation>ENU</world_frame_orientation>
+      <latitude_deg>-33.7242</latitude_deg>
+      <longitude_deg>150.68</longitude_deg>
+      <elevation>0</elevation>
+      <heading_deg>0</heading_deg>
+    </spherical_coordinates>
+    <light name="sun" type="directional">
+      <cast_shadows>1</cast_shadows>
+      <pose>0 0 10 0 -0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <attenuation>
+        <range>1000</range>
+        <constant>0.9</constant>
+        <linear>0.01</linear>
+        <quadratic>0.001</quadratic>
+      </attenuation>
+      <direction>-0.5 0.1 -0.9</direction>
+      <spot>
+        <inner_angle>0</inner_angle>
+        <outer_angle>0</outer_angle>
+        <falloff>0</falloff>
+      </spot>
+    </light>
+    <gui fullscreen="0">
+      <camera name="user_camera">
+        <pose>35 -25 14 0 0.62 2.24554</pose>
+        <view_controller>orbit</view_controller>
+        <projection_type>perspective</projection_type>
+      </camera>
+    </gui>
+    <model name="ocean_waves">
+      <static>true</static>
+      
+      <plugin filename="libWavefieldModelPlugin.so" name="wavefield_plugin">
+        <static>false</static>
+        <update_rate>30</update_rate>
+        <size>1000 1000</size>
+        <cell_count>50 50</cell_count>
+        <wave>
+          <model>PMS</model>
+          <period>5</period>
+          <number>3</number>
+          <scale>2.5</scale>
+          <gain>0.1</gain>
+          <direction>1.0 0.0</direction>
+          <angle>0.4</angle>
+          <tau>2.0</tau>
+          <amplitude>0.0</amplitude>
+          
+          <steepness>0.0</steepness>
+        </wave>
+      </plugin>
+      <link name="ocean_waves_link">
+        
+        <visual name="ocean_waves_visual">
+          <plugin filename="libWavefieldVisualPlugin.so" name="ocean_waves_visual_plugin">
+            <enableRtt>false</enableRtt>
+            <rttNoise>0.1</rttNoise>
+            <refractOpacity>0.2</refractOpacity>
+            <reflectOpacity>0.2</reflectOpacity>
+            <wave>
+              <model>PMS</model>
+              <period>5</period>
+              <number>3</number>
+              <scale>2.5</scale>
+              <gain>0.1</gain>
+              <direction>1.0 0.0</direction>
+              <angle>0.4</angle>
+              <tau>2.0</tau>
+              <amplitude>0.0</amplitude>
+              
+              <steepness>0.0</steepness>
+            </wave>
+          </plugin>
+          <geometry>
+            <mesh>
+              <scale>2.5 2.5 1</scale>
+              <uri>model://ocean_waves/meshes/mesh.dae</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <script>
+              <uri>model://ocean_waves/materials/scripts/waves.material</uri>
+              <name>WaveSim/GerstnerWaves</name>
+            </script>
+          </material>
+          <laser_retro>-1</laser_retro>
+        </visual>
+        <visual name="ocean_waves_below_visual">
+          <pose>0 0 -0.05 0 0 0</pose>
+          
+          <geometry>
+            <mesh>
+              <scale>2.5 2.5 1</scale>
+              <uri>model://ocean_waves/meshes/mesh_below.dae</uri>
+            </mesh>
+          </geometry>
+          <material>
+            <script>
+              <uri>model://ocean_waves/materials/scripts/waves.material</uri>
+              <name>WaveSim/GerstnerWaves</name>
+            </script>
+          </material>
+          <laser_retro>-1</laser_retro>
+        </visual>
+      </link>
+    </model>
+    
+    <!-- ESO 试验用：5 米/秒恒定风；WAM-V 系数放大到最大转艏力矩约 100 N·m（力矩限幅的五分之一），
+         Otter 约 3 N·m（限幅的十分之三）。只用于 ADRC 加 ESO 的对比，不是标定的风载。 -->
+    <plugin name="wind" filename="libusv_gazebo_wind_plugin.so">
+      <wind_obj>
+        <name>wamv</name>
+        <link_name>base_link</link_name>
+        <coeff_vector>4 4 4</coeff_vector>
+      </wind_obj>
+      <wind_obj>
+        <name>otter</name>
+        <link_name>base_link</link_name>
+        <coeff_vector>.5 .5 .12</coeff_vector>
+      </wind_obj>
+      <wind_direction>270</wind_direction>
+      <wind_mean_velocity>5</wind_mean_velocity>
+      <var_wind_gain_constants>0</var_wind_gain_constants>
+      <var_wind_time_constants>2</var_wind_time_constants>
+      <random_seed />
+      <update_rate>10</update_rate>
+      <topic_wind_speed>/vrx/debug/wind/speed</topic_wind_speed>
+      <topic_wind_direction>/vrx/debug/wind/direction</topic_wind_direction>
+    </plugin>
+
+    
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
+      <ros>
+        <namespace>/gazebo</namespace>
+      </ros>
+      <update_rate>50.0</update_rate>
+    </plugin>
+    <!--
+      U 型侧靠泊位。模型位姿为零，下面各几何体的 pose 直接是世界坐标（东北天，米），也就是导航 map 坐标。
+      岸壁占 x 50~80、y 10~16，靠船面是 y = 10 这条线，船在它南侧；泊位是其中 x 61~69 的一段，中心 x = 65。
+      靠船面两侧各有一段凸堤（西 x 50~61，东 x 69~80，都是 y 3.5~10），与岸壁围成开口朝南的泊位槽：宽 8 米、进深 6.5 米。
+      船只能与岸壁平行着横移进槽。艇中心离靠船面（半船宽 + 间隙）：WAM-V 半宽 1.25 米、留 0.5 米间隙时是 (65, 8.25)，
+      艏向 0 为左舷靠，艏向 π 为右舷靠；此时船体占用矩形前后离凸堤各 1.15 米。
+      位置避开了常用测试点：默认出生点 (23, -10)、验收目标 (35, -10) 和 (23, -22)、以出生点为圆心半径 10 米的值守圆
+      到岸壁和凸堤都超过 20 米，在代价地图的激光标记距离之外。凸堤进深取 6.5 米就是受这一条限制：
+      最近的是验收目标 (35, -10) 到西凸堤外角，20.18 米。
+      激光雷达是单线的（WAM-V 装在 base_link 上方 1.35 米，Otter 0.40 米），岸壁和凸堤顶面取水面以上 2.5 米才能被扫到；
+      标线和系船柱只有外观，没有碰撞体，不会进地图。
+    -->
+    <model name="quay">
+      <static>true</static>
+      <link name="link">
+        <collision name="quay_collision">
+          <pose>65 13 0.5 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>30 6 4</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="quay_visual">
+          <pose>65 13 0.5 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>30 6 4</size>
+            </box>
+          </geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/gazebo.material</uri>
+              <name>Gazebo/Grey</name>
+            </script>
+          </material>
+        </visual>
+        <collision name="wing_west_collision">
+          <pose>55.5 6.75 0.5 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>11 6.5 4</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="wing_west_visual">
+          <pose>55.5 6.75 0.5 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>11 6.5 4</size>
+            </box>
+          </geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/gazebo.material</uri>
+              <name>Gazebo/Grey</name>
+            </script>
+          </material>
+        </visual>
+        <collision name="wing_east_collision">
+          <pose>74.5 6.75 0.5 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>11 6.5 4</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="wing_east_visual">
+          <pose>74.5 6.75 0.5 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>11 6.5 4</size>
+            </box>
+          </geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/gazebo.material</uri>
+              <name>Gazebo/Grey</name>
+            </script>
+          </material>
+        </visual>
+        <visual name="berth_marker">
+          <pose>65 10.2 2.51 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>8 0.4 0.02</size>
+            </box>
+          </geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/gazebo.material</uri>
+              <name>Gazebo/Yellow</name>
+            </script>
+          </material>
+        </visual>
+        <visual name="bollard_west">
+          <pose>61.5 10.8 2.7 0 0 0</pose>
+          <geometry>
+            <cylinder>
+              <radius>0.15</radius>
+              <length>0.4</length>
+            </cylinder>
+          </geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/gazebo.material</uri>
+              <name>Gazebo/Black</name>
+            </script>
+          </material>
+        </visual>
+        <visual name="bollard_east">
+          <pose>68.5 10.8 2.7 0 0 0</pose>
+          <geometry>
+            <cylinder>
+              <radius>0.15</radius>
+              <length>0.4</length>
+            </cylinder>
+          </geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/gazebo.material</uri>
+              <name>Gazebo/Black</name>
+            </script>
+          </material>
+        </visual>
+      </link>
+    </model>
+    <gravity>0 0 -9.8</gravity>
+    <magnetic_field>6e-06 2.3e-05 -4.2e-05</magnetic_field>
+    <atmosphere type="adiabatic" />
+    
+    <physics type="ode">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1</real_time_factor>
+      <real_time_update_rate>1000</real_time_update_rate>
+    </physics>
+    <wind />
+  </world>
+</sdf>

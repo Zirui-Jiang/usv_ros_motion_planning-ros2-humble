@@ -64,6 +64,10 @@ controller:
     acceleration_gain: 0.0
     filter_window_length: 10
     filter_history_length: 50
+    # 艏向 ESO 的观测器带宽（弧度/秒），0 为不用（与原控制器逐拍相同）。按船模估出转艏总扰动（风、流、两桨不对称、
+    # 船模偏差）抵消掉；2026-10-25 仿真里取 6 时 5 米/秒恒定风下平均偏离航线约减三到六成，无风时直线段多偏 0.1–0.2 米，
+    # 见 docs/0914-controller-integration.md。
+    eso_bandwidth: 0.0
 
   # 终点/独立定点值守：已针对 WAM-V 在无界面仿真里调整（航路到点、定艏向、目标在正侧方 1.3 米三个场景），不是实船标定值；值守不使用侧推。
   station_adrc_controller:
