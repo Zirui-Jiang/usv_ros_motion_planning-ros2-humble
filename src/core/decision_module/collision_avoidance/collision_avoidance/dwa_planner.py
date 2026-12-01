@@ -29,7 +29,8 @@ import time as _time
 
 import numpy as np
 
-from .encounters import GIVE_WAY, NONE, OVERTAKEN, OVERTAKING, STAND_ON, STATIC, update_encounters
+from .encounters import (CROSSING_GIVE_WAY, GIVE_WAY, HEAD_ON, NONE, OVERTAKEN, OVERTAKING, PRIVILEGED_VESSEL,
+                         STAND_ON, STATIC, update_encounters)
 from .gb_risk import NEVER, latest_turn, level_of, range_at
 from .geometry import Polyline, simplify
 from .prediction import predict_modes
@@ -428,6 +429,14 @@ def _economy(tracks, progress, route, s0, nominal_progress, speed, cfg):
     return extra + cfg.dwa_weight_time * lost + cfg.dwa_weight_turn * turn
 
 
+# 本船实际运动的方向（地图系弧度）：船体系速度 (u, v, r) 的方向，即艏向 + 漂角（对地航向）；没有速度或航速低于
+# min_speed 时用艏向。
+def _motion_course(heading, body_velocity, min_speed):
+    if body_velocity is not None and math.hypot(body_velocity[0], body_velocity[1]) >= min_speed:
+        return heading + math.atan2(body_velocity[1], body_velocity[0])
+    return heading
+
+
 # 一拍避碰决定（local_planner: dwa），参数与返回值同 tactical.decide。
 def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets, memory, config, *, own_radius,
                kinematics, static_ok=None, rejoin_limit=math.inf, gate=None, dynamics=None, body_velocity=None,
@@ -455,6 +464,11 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
                        safety_distance=round(cfg.safety_distance, 2))
     gates, checks = {}, dict(static=0, review=0, reachability=0)
     static_cache, reach_cache = {}, {}
+    rebased = {"on": False}         # 本拍舷别锁定因局面变化作废（dwa_side_by_situation）
+    # 判会遇局面用的本船方向（encounter_reference）：course 为实际运动方向；route 在会遇进入处按航线方向再定。
+    reference_heading = heading
+    if cfg.encounter_reference == "course":
+        reference_heading = _motion_course(heading, body_velocity, cfg.static_speed)
     route_limit = route.length if not math.isfinite(rejoin_limit) else min(
         route.length, max(0.0, rejoin_limit - connector))
     frame = _frenet(route, position)
@@ -557,14 +571,21 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
     def finish(decision, encounters, risks, plan_out=None, execution=None, gated=None, **extra):
         diagnostics.update(decision=decision, encounters=[e.as_dict() for e in encounters],
                            risk_levels={r.target_id: r.level for r in risks}, **extra)
-        side, side_targets = memory.side, memory.side_targets
+        side, side_targets, side_situations = memory.side, memory.side_targets, memory.side_situations
         if plan_out is not None and plan_out.started == now and plan_out.offset_deg != 0.0:
             side = math.copysign(1.0, plan_out.offset_deg)
             side_targets = tuple(sorted(plan_out.targets or diagnostics.get("risky") or
                                         [e.target_id for e in encounters]))
+            side_situations = tuple((e.target_id, e.situation) for e in encounters if e.target_id in side_targets)
+        elif rebased["on"] and plan_out is not None and (plan_out.offset_deg != 0.0 or abs(plan_out.lateral) > 0.5):
+            # 锁定作废后仍决定继续原机动（或保持此刻横距）：按此刻的局面重新锁定，针对的目标连同此刻的全部会遇。
+            side = (math.copysign(1.0, plan_out.offset_deg) if plan_out.offset_deg != 0.0
+                    else -math.copysign(1.0, plan_out.lateral))
+            side_targets = tuple(sorted(set(plan_out.targets) | {e.target_id for e in encounters}))
+            side_situations = tuple((e.target_id, e.situation) for e in encounters)
         # 改向的舷别保留到它针对的目标都不再被跟踪为止（会遇解除后再次进入仍算同一次避让，规则 8）。
         if not set(side_targets) & ({e.target_id for e in encounters} | {t.id for t in tracks}):
-            side, side_targets = 0.0, ()
+            side, side_targets, side_situations = 0.0, (), ()
         if plan_out is not None:
             diagnostics.update(active=True, maneuver=plan_out.as_dict())
         if gated is not None:
@@ -573,8 +594,8 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
         diagnostics.update(static_checks=checks["static"], review_checks=checks["review"],
                            reachability_checks=checks["reachability"],
                            elapsed_ms=round((_time.perf_counter() - begun) * 1000.0, 2))
-        return Decision(Memory(plan_out, encounters, tracks, risks, side, side_targets), execution, diagnostics,
-                        gated)
+        return Decision(Memory(plan_out, encounters, tracks, risks, side, side_targets, side_situations),
+                        execution, diagnostics, gated)
 
     # 平滑回到航线的机动（偏离不到 dwa_return_offset 米时为 None）。
     def return_plan():
@@ -617,8 +638,8 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
         return maneuver.speed_factor if line.project(position)[0] < line.project(maneuver.waypoint)[0] else 1.0
 
     if not selected or path.length < 1e-3 or speed <= 0:
-        encounters = update_encounters(memory.encounters, selected, set(), position, heading, start_speed, now, cfg,
-                                       safe_radius)
+        encounters = update_encounters(memory.encounters, selected, set(), position, reference_heading, start_speed,
+                                       now, cfg, safe_radius)
         risks = update_risks(memory.risks, {t.id: SAFE for t in selected}, now, cfg)
         if path.length < 1e-3 or speed <= 0:
             return finish("clear", encounters, risks)
@@ -629,8 +650,8 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
     if plan is None and abs(d0) < return_offset and _clearly_free(
             path, start_speed, speed, prediction, relative, cfg, own_radius, cfg.trigger_factor,
             kinematics.goal_tolerance + 1.0 if terminal else None):
-        encounters = update_encounters(memory.encounters, selected, set(), position, heading, start_speed, now, cfg,
-                                       safe_radius)
+        encounters = update_encounters(memory.encounters, selected, set(), position, reference_heading, start_speed,
+                                       now, cfg, safe_radius)
         risks = update_risks(memory.risks, {t.id: SAFE for t in selected}, now, cfg)
         passes("nominal", None, None)
         return finish("clear", encounters, risks, gated=gates.get("nominal"))
@@ -660,21 +681,40 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
     nominal_progress = base_progress[0]
 
     # 会遇进入：按打算的运动（没有机动或在回航线时取原航线方向与计划航速，机动中取此刻艏向与航速）直线外推的 CPA 门槛，
-    # 或原航线推演的最近距离进入期望距离。
+    # 或原航线推演的最近距离进入期望距离。局面按两船位置和本船的方向（encounter_reference，缺省为实际运动方向）定，
+    # 航速取打算的航速。
     intended = ((course, max(start_speed, speed)) if plan is None or plan.mode == RETURN else (heading, start_speed))
     velocity = (intended[1] * math.cos(intended[0]), intended[1] * math.sin(intended[0]))
     risky, cpa_detail = _cpa_risky(selected, position, velocity, now, cfg, own_radius)
     base_clearance = _clearances(base[..., 0], base[..., 1], mean, relative, cfg, own_radius, active)
     trigger = base_clearance["safe"][np.arange(len(selected)), base_clearance["closest"][0]] * cfg.trigger_factor
     risky |= {t.id for t, value, bound in zip(selected, base_clearance["minimum"][0], trigger) if value < bound}
-    encounters = update_encounters(memory.encounters, selected, risky, position, heading, start_speed, now, cfg,
-                                   safe_radius, intended=intended)
+    if (cfg.encounter_reference == "route" and (plan is None or plan.mode == RETURN) and abs(d0) < return_offset
+            and abs(_wrap(heading - course)) < math.radians(45.0)):
+        # 只作对比：沿原航线航行（离航线不远、艏向与航线方向相差不到 45°）时按航线方向判局面。
+        reference_heading = course
+    diagnostics["reference_course_deg"] = round(math.degrees(reference_heading), 1)
+    encounters = update_encounters(memory.encounters, selected, risky, position, reference_heading, start_speed, now,
+                                   cfg, safe_radius, planned_speed=intended[1])
     full = _clearances(base[:1, :, 0], base[:1, :, 1], prediction, relative, cfg, own_radius,
                        None if active is None else active[:1])
     risks = update_risks(memory.risks, _risk_levels(selected, full, relative, cfg), now, cfg)
     roles = {e.target_id: e.role for e in encounters}
     situations = {e.target_id: e.situation for e in encounters}
     sectors = {e.target_id: e.sector for e in encounters}
+    if cfg.dwa_side_by_situation:
+        # 舷别锁定跟着会遇局面走：锁定时记下的局面变了（例如先按静止物避让、随后判成对遇），或正在向左偏时出现了不在其内、
+        # 规则要求向右的会遇，锁定作废——清掉记住的舷别，本拍不限定在原舷别找，刚开始的机动也按规则复核（finish 里重新锁定）。
+        basis = dict(memory.side_situations)
+        changed = any(i in basis and situations.get(i) not in (None, basis[i]) for i in memory.side_targets)
+        to_port = memory.side < 0 or (plan is not None and plan.lateral > 0.5)
+        locked_for = set(memory.side_targets) | (set(plan.targets) if plan is not None else set())
+        starboard_due = any(e.target_id not in locked_for and (e.situation in (HEAD_ON, CROSSING_GIVE_WAY) or (
+            e.situation == PRIVILEGED_VESSEL and e.bearing < 0)) for e in encounters)
+        if changed or (to_port and starboard_due):
+            rebased["on"] = True
+            memory = replace(memory, side=0.0, side_targets=(), side_situations=())
+            diagnostics["side_rebased"] = True
     side = memory.side if set(memory.side_targets) & {e.target_id for e in encounters} else 0.0
     ids = [t.id for t in selected]
 
@@ -751,7 +791,7 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
         return settle(encounters, risks)
     if plan is not None and not released:
         breach = _Breach(base[1:2, :, 0], base[1:2, :, 1], chance, cfg, None if active is None else active[1:2])
-        committed = now - plan.started < cfg.commit_time
+        committed = now - plan.started < cfg.commit_time and not rebased["on"]
         if committed:
             ok = bool((breach.probability(hard, no_bow) <= breach_p).all())
         else:
@@ -770,7 +810,7 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
     first_action = any(roles.get(i) == GIVE_WAY and i in risky and i not in covered for i in ids)
     need_ids = [i for i in ids if i in need]
     base_need = float(max((track_limits[ids.index(i)] for i in need_ids), default=float(required.max())))
-    if plan is not None and abs(plan.lateral) > 0.5:
+    if plan is not None and abs(plan.lateral) > 0.5 and not rebased["on"]:
         primary = (math.copysign(1.0, plan.lateral),)
     elif side:
         primary = (1.0 if side < 0 else -1.0,)             # 舷别：右舷改向即横距为负（左正）

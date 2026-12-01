@@ -205,6 +205,7 @@ def decide_vo(position, heading, start_speed, now, nominal_path, speed, targets,
     active = _active_mask(xs, ys, us, path, kinematics) if terminal else None
     clearance = _clearances(xs, ys, prediction, relative, config, own_radius, active)
     # 会遇进入：按打算的运动（没有机动时为原航线方向与计划航速，机动中为此刻艏向与航速）直线外推，或原航线推演进入期望距离。
+    # 局面按两船位置和此刻的艏向定，航速取打算的航速。
     intended = ((course, max(start_speed, speed)) if maneuver is None or maneuver.mode == _RETURN
                 else (heading, start_speed))
     velocity = (intended[1] * math.cos(intended[0]), intended[1] * math.sin(intended[0]))
@@ -212,7 +213,7 @@ def decide_vo(position, heading, start_speed, now, nominal_path, speed, targets,
     trigger = clearance["safe"][np.arange(len(selected)), clearance["closest"][0]] * config.trigger_factor
     risky |= {t.id for t, value, bound in zip(selected, clearance["minimum"][0], trigger) if value < bound}
     encounters = update_encounters(memory.encounters, selected, risky, position, heading, start_speed, now, config,
-                                   safe_radius, intended=intended)
+                                   safe_radius, planned_speed=intended[1])
     risks = update_risks(memory.risks, _risk_levels(selected, clearance, relative, config), now, config)
     roles = {e.target_id: e.role for e in encounters}
     # 回航线的前提（与会遇进入同一判据，免得回到航线又立刻进入会遇）：按原航线方向与计划航速直线外推，

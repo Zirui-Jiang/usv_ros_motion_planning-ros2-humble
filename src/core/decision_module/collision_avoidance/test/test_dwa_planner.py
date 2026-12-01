@@ -89,6 +89,46 @@ def test_stand_on_keeps_course_and_speed():
     assert decision.memory.maneuver is None and decision.execution is None
 
 
+# 局面按两船位置和本船实际运动的方向定（静止时用艏向），不按航线方向：船停在起点、艏向正北，航线却向东北，正前方来船
+# 对驶是对遇（按航线方向它在左舷 45°，会被判成交叉直航）。
+def test_encounter_uses_the_heading_not_the_route():
+    path = np.array([[0.0, 0.0], [0.0, 0.0], [300.0, 300.0]])
+    decision = decide((0.0, 0.0), math.pi / 2, 0.0, 0.0, path, 2.0, [target(0, 100, 0, -2)], Memory(), CONFIG,
+                      own_radius=RADIUS, kinematics=Kinematics())
+    encounter = decision.diagnostics["encounters"][0]
+    assert encounter["situation"] == "HEAD_ON" and encounter["bearing_deg"] == 0.0
+
+
+# 实际运动方向：船体系速度（含横漂）的方向，即艏向 + 漂角；没有速度或航速太低时用艏向。
+def test_motion_course_is_the_velocity_direction():
+    from collision_avoidance.dwa_planner import _motion_course
+    assert abs(_motion_course(0.5, (2.0, -2.0, 0.0), 0.3) - (0.5 - math.pi / 4)) < 1e-9
+    assert _motion_course(0.5, (0.1, 0.0, 0.0), 0.3) == 0.5
+    assert _motion_course(0.5, None, 0.3) == 0.5
+
+
+# 艏向此刻偏左 20°（来回摆或横漂），船实际仍向东走：正前方对驶的船按实际运动方向是对遇；按此刻艏向会被判成右舷交叉。
+def test_encounter_uses_the_motion_not_a_swinging_heading():
+    ahead = [target(200, 0, -2, 0)]
+    heading = math.radians(20.0)
+    velocity = (2.0 * math.cos(heading), -2.0 * math.sin(heading), 0.0)      # 船体系：向东 2 米/秒
+    for config, situation in ((CONFIG, "HEAD_ON"),
+                              (AvoidanceConfig.from_mapping({"encounter_reference": "heading"}), "CROSSING_GIVE_WAY")):
+        decision = decide((0.0, 0.0), heading, 2.0, 0.0, nominal((0.0, 0.0)), 2.0, ahead, Memory(), config,
+                          own_radius=RADIUS, kinematics=Kinematics(), body_velocity=velocity)
+        assert decision.diagnostics["encounters"][0]["situation"] == situation
+
+
+# 目标第一拍没有速度（按静止物）时可能向左偏；下一拍判成对遇，舷别锁定作废、改为向右（规则 14），不再一直向左。
+def test_side_lock_released_when_a_static_target_turns_out_head_on():
+    first = run([target(200, -3, 0, 0)])
+    assert first.diagnostics["encounters"][0]["situation"] == "STATIC"
+    assert first.memory.maneuver is not None and first.memory.maneuver.lateral > 0
+    second = run([target(196, -3, -2, 0, stamp=2.0)], first.memory, now=2.0, position=(4.0, 0.2))
+    assert second.diagnostics["encounters"][0]["situation"] == "HEAD_ON"
+    assert second.diagnostics.get("side_rebased") and second.memory.maneuver.lateral < 0
+
+
 # 远远通过的目标不进入会遇，也不机动；没有目标时偏离航线就平滑回去。
 def test_clear_and_smooth_return():
     far = run([target(200, -150, -2, 0)])

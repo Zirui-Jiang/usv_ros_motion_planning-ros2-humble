@@ -6,6 +6,9 @@ negative relative bearing is on the own vessel's starboard side. A situation
 is fixed when risk is first detected and kept while the own vessel manoeuvres:
 the rules assign responsibility from the geometry at that moment, and a give
 way vessel does not become stand-on merely because it has turned away.
+The geometry is taken from the two positions and the own vessel's actual
+heading, never from the planned route: before the vessel has turned onto its
+route a vessel dead ahead on a reciprocal course is a head-on encounter.
 """
 from dataclasses import dataclass, replace
 import math
@@ -108,12 +111,14 @@ def _bearing(own_position, own_course, target, time):
 
 # 更新会遇记忆：已有记录保持局面，距离拉开到解除距离以外或久未见到则删除；有风险的新目标按当前几何分类。
 # risky 是本拍判定有碰撞风险的目标编号集合；safe_radius(target) 返回该目标的期望中心距离（米）。
-# intended 为分类新局面用的 (航向, 航速)，缺省用本船实际运动；解除判断总用实际运动。
+# 新局面按两船位置和本船此刻的艏向 own_course 定，不按航线方向（船还没转上航线时，按航线方向会把正前方对驶的来船
+# 判成交叉）；planned_speed 为分类用的本船航速（起步时实际航速为 0，按计划航速才判得出追越），缺省用实际航速。
+# 解除判断总用实际运动。
 def update_encounters(previous, targets, risky, own_position, own_course, own_speed, now, config, safe_radius,
-                      *, intended=None):
+                      *, planned_speed=None):
     """Return the new tuple of :class:`Encounter`, sorted by target id."""
     seen = {target.id: target for target in targets}
-    course, speed = intended if intended is not None else (own_course, own_speed)
+    course, speed = own_course, own_speed if planned_speed is None else planned_speed
     result = {}
     for encounter in previous:
         target = seen.get(encounter.target_id)

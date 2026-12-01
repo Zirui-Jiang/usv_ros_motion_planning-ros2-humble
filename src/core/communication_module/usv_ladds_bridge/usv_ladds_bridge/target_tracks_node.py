@@ -20,14 +20,15 @@ class TargetTracksNode(Node):
                               ("frame_id", "otter/map"), ("origin_latitude", 39.9450901),
                               ("origin_longitude", 116.3342309), ("origin_altitude", 0.0),
                               ("speed_scale", KNOT), ("velocity_source", "auto"), ("default_radius", 5.0),
-                              ("threat_radius_scale", 1.0)):
+                              ("threat_radius_scale", 1.0), ("hold_unknown_velocity", True)):
             self.declare_parameter(name, default)
         value = lambda name: self.get_parameter(name).value
         self.frame = value("frame_id")
         self.converter = TrackConverter(
             GeoReference(value("origin_latitude"), value("origin_longitude"), value("origin_altitude")),
             speed_scale=value("speed_scale"), velocity_source=value("velocity_source"),
-            default_radius=value("default_radius"), threat_radius_scale=value("threat_radius_scale"))
+            default_radius=value("default_radius"), threat_radius_scale=value("threat_radius_scale"),
+            hold_unknown=value("hold_unknown_velocity"))
         self.publisher = self.create_publisher(TrackedTargetArray, value("output_topic"), 10)
         self.create_subscription(String, value("input_topic"), self._on_targets, 10)
         self.failures = 0
