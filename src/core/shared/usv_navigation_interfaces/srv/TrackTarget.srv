@@ -3,8 +3,14 @@
 string request_id
 # 目标编号，与 TrackedTarget.id 一致（0141 来的目标是 "b<批号>"）。
 string target_id
-# 阵位相对目标的偏移，米，按目标的船头方向量：offset_forward 为目标正前方为正，offset_left 为目标左舷为正。
-# 目标在走时船头方向取它的对地航向，静止时取它报的艏向（没有就沿用它最后一次在走时的航向）。
+# 阵位相对目标的偏移，米，按 offset_frame 选的坐标系量。
+# FRAME_TARGET（相对跟踪）：按目标的船头方向量，offset_forward 为目标正前方为正，offset_left 为目标左舷为正；
+#   目标在走时船头方向取它的对地航向，静止时取它报的艏向（没有就沿用它最后一次在走时的航向）。目标转向时阵位绕目标转。
+# FRAME_NORTH（绝对跟踪）：按以正北为船头的坐标系量，offset_forward 为正北为正，offset_left 为正西为正；
+#   阵位总在目标的同一个真方位上，不随目标转向。
+uint8 FRAME_TARGET=0
+uint8 FRAME_NORTH=1
+uint8 offset_frame
 float64 offset_forward
 float64 offset_left
 # 跟踪时长，秒，从受理时算起；0 表示不限时。

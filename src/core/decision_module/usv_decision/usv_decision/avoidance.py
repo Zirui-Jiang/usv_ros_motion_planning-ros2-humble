@@ -17,6 +17,7 @@ import numpy as np
 
 from collision_avoidance import (AvoidanceConfig, GateResult, Kinematics, Memory, PlanarModel, decide,
                                  mask_moving_targets, predict, review_trajectory, select_targets)
+from collision_avoidance.config import DEFAULTS as AVOIDANCE_DEFAULTS
 from collision_avoidance.geometry import Polyline
 from common.collision import footprint_path_is_clear
 from common.models import AlgorithmStatus, USVModel
@@ -49,6 +50,38 @@ class AvoidanceOutcome:
 # 从完整参数快照取出避碰参数。
 def avoidance_config(parameters):
     return AvoidanceConfig.from_mapping(section(parameters, PREFIX))
+
+
+# 可以在线改的避碰参数（不带前缀），即 LaDDS 0093 规划参数控制的那几项：总开关、能见度不良、按海上规则避让、
+# 要求净距、理想通过富余系数、出手时机门、目标关注范围、目标数据有效期、TCPA 门、DCPA 门、让清后再直行时长、切回原航线角。
+ONLINE_PARAMETERS = ("enabled", "restricted_visibility", "colregs_enabled", "safety_distance", "sda_maneuver_margin",
+                     "dwa_action_lead", "consider_range", "target_timeout", "encounter_tcpa", "encounter_dcpa_factor",
+                     "dwa_pass_margin_time", "dwa_return_angle_deg")
+
+
+# 当前生效的在线可改参数（不带前缀）。
+def online_parameters(parameters):
+    return {key: parameters[PREFIX + key] for key in ONLINE_PARAMETERS}
+
+
+# 在完整参数快照 parameters 上应用一组在线改动 changes（键不带前缀），返回新的完整快照。只认 ONLINE_PARAMETERS；
+# 开关须是布尔，其余须是有限数（一律存成浮点）；整组合起来还要能构成合法的避碰参数（如要求净距大于碰撞净距），否则抛 ValueError。
+def apply_online_parameters(parameters, changes):
+    unknown = sorted(set(changes) - set(ONLINE_PARAMETERS))
+    if unknown:
+        raise ValueError(f"collision avoidance parameters not adjustable online: {unknown}")
+    candidate = dict(parameters)
+    for key, value in changes.items():
+        if isinstance(AVOIDANCE_DEFAULTS[key], bool):
+            if type(value) is not bool:
+                raise ValueError(f"{key} must be a bool")
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{key} must be a finite number")
+        else:
+            value = float(value)
+        candidate[PREFIX + key] = value
+    avoidance_config(candidate)
+    return candidate
 
 
 # 船体外接圆半径（米）：船体矩形半对角线。

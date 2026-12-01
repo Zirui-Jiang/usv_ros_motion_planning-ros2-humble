@@ -298,3 +298,23 @@ def test_zero_finish_time_keeps_holding(decision):
     place(decision, 70., 0.)
     decision._update_track()
     assert decision.track is not None and decision.track.phase == 'HOLDING'
+
+
+# 绝对跟踪（FRAME_NORTH）：阵位按真方位放，目标向东走时“正北 30 米”在目标北边，不在船头方向；
+# offset_frame 只认 0、1，不认识的值在动任务之前就拒绝。
+def test_absolute_tracking_places_the_station_by_true_bearing(decision):
+    targets(decision)
+    place(decision, 60., 40.)
+    message = request(forward=30., left=0.)
+    message.offset_frame = TrackTarget.Request.FRAME_NORTH
+    assert send(decision, message).accepted
+    assert decision.track.north_up and decision.track.last.station == pytest.approx((100., 30.), abs=.5)
+    summary = status(decision)
+    assert summary['track']['offset_frame'] == 'north'
+    bad = request(request_id='bad')
+    bad.offset_frame = 2
+    response = send(decision, bad)
+    assert not response.accepted and 'offset_frame' in response.reason and decision.track.north_up
+    # 同一请求号换成相对跟踪算参数不同。
+    relative = request(forward=30., left=0.)
+    assert not send(decision, relative).accepted

@@ -129,3 +129,59 @@ def test_disabled_avoidance_ignores_targets():
         assert node._avoidance_input(node.now_seconds()) is None
     finally:
         stop(node, helper)
+
+
+# 在线改避碰参数（LaDDS 0093）：只认那几项，开关要布尔、其余要有限数，整组还要合法（要求净距大于碰撞净距）。
+def test_apply_online_parameters_validates_the_whole_set():
+    from usv_navigation.configuration import DEFAULTS
+    from usv_decision.avoidance import ONLINE_PARAMETERS, apply_online_parameters, online_parameters
+    changed = apply_online_parameters(DEFAULTS, dict(safety_distance=370, enabled=False, dwa_action_lead=60))
+    assert changed['collision_avoidance.safety_distance'] == 370.0 and changed['collision_avoidance.enabled'] is False
+    assert type(changed['collision_avoidance.safety_distance']) is float
+    assert set(online_parameters(changed)) == set(ONLINE_PARAMETERS) and DEFAULTS != changed
+    for changes, message in ((dict(horizon=60.0), 'not adjustable online'), (dict(enabled=1), 'bool'),
+                             (dict(safety_distance='370'), 'finite'), (dict(safety_distance=float('nan')), 'finite'),
+                             (dict(safety_distance=5.0), 'hard_distance'),
+                             (dict(dwa_return_angle_deg=95.0), 'dwa shape')):
+        with pytest.raises(ValueError, match=message):
+            apply_online_parameters(DEFAULTS, changes)
+
+
+# 决策的在线参数服务：空串只查询；改动生效后从下一次规划起用新值（规划请求里带上），状态里报当前值，发给航控的参数快照不变；
+# 不合法的整组拒绝、什么都不改；关掉避碰时结束正在执行的机动。
+def test_avoidance_parameter_service_changes_planning_only():
+    from usv_navigation_interfaces.srv import AvoidanceParameters
+    node, helper, publisher, executor, paths, statuses = start()
+    try:
+        query = node._avoidance_parameters(AvoidanceParameters.Request(parameters_json=''),
+                                           AvoidanceParameters.Response())
+        assert query.accepted and query.reason == 'QUERY'
+        assert json.loads(query.effective_json)['safety_distance'] == node.config['collision_avoidance.safety_distance']
+        version = node.version
+        changed = node._avoidance_parameters(AvoidanceParameters.Request(
+            parameters_json=json.dumps(dict(safety_distance=370.4, consider_range=20000.0))),
+            AvoidanceParameters.Response())
+        assert changed.accepted and json.loads(changed.effective_json)['safety_distance'] == 370.4
+        assert node.avoidance.safety_distance == 370.4 and node.version == version + 1
+        assert node._planning_parameters()['collision_avoidance.consider_range'] == 20000.0
+        assert node.config['collision_avoidance.safety_distance'] != 370.4
+        node._publish_status()
+        assert spin_until(executor, lambda: statuses)
+        assert json.loads(statuses[-1].data)['avoidance']['parameters']['consider_range'] == 20000.0
+        rejected = node._avoidance_parameters(AvoidanceParameters.Request(
+            parameters_json=json.dumps(dict(safety_distance=1.0))), AvoidanceParameters.Response())
+        assert not rejected.accepted and json.loads(rejected.effective_json)['safety_distance'] == 370.4
+        assert not node._avoidance_parameters(AvoidanceParameters.Request(parameters_json='[1]'),
+                                              AvoidanceParameters.Response()).accepted
+        maneuver = Maneuver(30.0, 1.0, 60.0, (0.0, 0.0), (100.0, -50.0), (200.0, 0.0), 1.0)
+        node._absorb_avoidance(AvoidanceOutcome(Memory(maneuver, ()), dict(decision='new'),
+                                                np.array([[0.0, 0.0], [100.0, -50.0]]), 30.0))
+        off = node._avoidance_parameters(AvoidanceParameters.Request(parameters_json='{"enabled": false}'),
+                                         AvoidanceParameters.Response())
+        assert off.accepted and not node.avoidance.enabled
+        assert node.avoidance_memory == Memory() and node.avoidance_polyline is None
+        publisher.publish(targets_message(node))
+        assert spin_until(executor, lambda: node.counters['target_updates'] >= 1)
+        assert node._avoidance_input(node.now_seconds()) is None
+    finally:
+        stop(node, helper)

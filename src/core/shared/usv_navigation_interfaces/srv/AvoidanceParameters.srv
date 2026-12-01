@@ -1,0 +1,10 @@
+# 在线查询、修改决策的避碰参数（LaDDS 0093 规划参数查询/控制经航路适配节点调用）。
+# parameters_json 为空串时只查询；否则是 JSON 对象 {参数名: 值}，参数名不带 collision_avoidance. 前缀，
+# 只能是决策允许在线改的那几项（usv_decision/avoidance.py 的 ONLINE_PARAMETERS）。开关为布尔，其余为有限数。
+# 整组校验通过才生效，一项不合法整组拒绝；生效后从下一次规划起按新值避碰，不打断当前任务，决策重启后恢复启动配置。
+string parameters_json
+---
+bool accepted
+string reason
+# 当前生效的那几项参数（JSON 对象，键不带前缀）；拒绝时为没改动的当前值。
+string effective_json

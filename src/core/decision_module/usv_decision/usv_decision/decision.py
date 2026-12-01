@@ -21,13 +21,15 @@ from common.collision import footprint_path_is_clear
 from common.math_helper import translation_polyline, wrap_angle
 from common.visualizer import make_path
 from usv_navigation_interfaces.msg import NavigationReference, ControlReport, TrackedTargetArray
-from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth, TrackTarget
+from usv_navigation_interfaces.srv import (AvoidanceParameters, NavigateTo, NavigateRoute, StopNavigation, Berth,
+                                           TrackTarget)
 from usv_navigation.configuration import DEFAULTS, HOT_PARAMETERS, C, T, validate_update
 from trajectory_planner.trajectory import restart_trajectory_clock
 from trajectory_planner.route_trajectory import ROUTE_BRAKE_LIMIT, corner_speed
 from .guard import (GUARD_HOLD, GUARD_MODES, GUARD_ORBIT, ORBIT_LAPS, GuardTask, entry_angle, orbit_point_count,
                     orbit_points)
-from .avoidance import AvoidanceInput, AvoidanceOutcome, avoidance_config
+from .avoidance import (ONLINE_PARAMETERS, PREFIX as AVOIDANCE_PREFIX, AvoidanceInput, AvoidanceOutcome,
+                        apply_online_parameters, avoidance_config, online_parameters)
 from .guide import build_guide_grid
 from .runtime import LatestPlanWorker, PlanningRequest
 from .route_progress import RouteLoop, RouteProgress
@@ -156,6 +158,9 @@ class DecisionNode(NavigationInputs):
                            durability=DurabilityPolicy.TRANSIENT_LOCAL))
         # 动态目标避碰：最近一份目标快照、跨规划周期的避碰记忆（当前机动与会遇局面）和最近一次结果。
         # 目标列表一直订阅（目标跟踪也要用）；避碰关闭时只是不拿它做避碰。
+        # avoidance_overrides 是在线改过的避碰参数（navigation/avoidance_parameters，LaDDS 0093），只进规划，
+        # 不进发给航控的参数快照（航控按启动配置校验快照，避碰参数它用不到）；决策重启后回到启动配置。
+        self.avoidance_overrides = {}
         self.avoidance = avoidance_config(self.config)
         self.targets = ()
         # 各目标报的艏向（没报的不在里面）和船体外接圆半径，目标跟踪用。
@@ -184,6 +189,8 @@ class DecisionNode(NavigationInputs):
                             callback_group=self.service_group)
         self.create_service(Berth, 'navigation/berth', self._berth, callback_group=self.service_group)
         self.create_service(TrackTarget, 'navigation/track_target', self._track_target,
+                            callback_group=self.service_group)
+        self.create_service(AvoidanceParameters, 'navigation/avoidance_parameters', self._avoidance_parameters,
                             callback_group=self.service_group)
         self.create_service(Trigger, 'export_parameters', self._export)
         self.create_timer(1. / self.config['navigation.planning_frequency'], self._planning)
@@ -333,11 +340,47 @@ class DecisionNode(NavigationInputs):
             self.avoidance_path_pub.publish(make_path(shown, self.frame, self.get_clock().now().to_msg()))
         self.avoidance_polyline = polyline
 
-    # 状态 JSON 里的避碰摘要。
+    # 规划用的参数快照：启动配置（含已生效的热参数）加上在线改过的避碰参数。
+    def _planning_parameters(self):
+        return dict(self.config, **self.avoidance_overrides)
+
+    # 在线查询、修改避碰参数（LaDDS 0093）：parameters_json 为空只查询；整组校验通过才生效，从下一次规划起按新值避碰。
+    # 生效时作废在途的规划结果（不清当前参考）；关掉避碰时同时结束正在执行的机动、清掉会遇记录。
+    def _avoidance_parameters(self, request, response):
+        current = self._planning_parameters()
+        try:
+            changes = json.loads(request.parameters_json) if request.parameters_json.strip() else {}
+            if not isinstance(changes, dict):
+                raise ValueError('parameters_json must be a JSON object')
+            candidate = apply_online_parameters(current, changes)
+        except (ValueError, TypeError) as error:
+            response.accepted, response.reason = False, str(error)
+            response.effective_json = json.dumps(online_parameters(current), sort_keys=True)
+            return response
+        if candidate != current:
+            keys = [AVOIDANCE_PREFIX + key for key in ONLINE_PARAMETERS]
+            self.avoidance_overrides = {key: candidate[key] for key in keys if candidate[key] != self.config[key]}
+            self.avoidance = avoidance_config(candidate)
+            self.version += 1
+            self.worker.invalidate()
+            if not self.avoidance.enabled and (self.avoidance_memory.maneuver is not None or self.avoidance_polyline
+                                               is not None or self.avoidance_memory.encounters):
+                self.avoidance_path_pub.publish(make_path(np.empty((0, 3)), self.frame,
+                                                          self.get_clock().now().to_msg()))
+                self.avoidance_memory, self.avoidance_status, self.avoidance_polyline = Memory(), {}, None
+            self.counters['avoidance_parameter_updates'] += 1
+            self.get_logger().info('Collision avoidance parameters changed online: ' + json.dumps(
+                {key: candidate[AVOIDANCE_PREFIX + key] for key in changes}, sort_keys=True))
+        response.accepted, response.reason = True, 'APPLIED' if changes else 'QUERY'
+        response.effective_json = json.dumps(online_parameters(candidate), sort_keys=True)
+        return response
+
+    # 状态 JSON 里的避碰摘要；parameters 为当前生效的在线可改参数。
     def _avoidance_summary(self):
         status = self.avoidance_status
         maneuver = self.avoidance_memory.maneuver
         return dict(enabled=self.avoidance.enabled, targets=len(self._fresh_targets(self.now_seconds())),
+                    parameters=online_parameters(self._planning_parameters()),
                     active=maneuver is not None, maneuver=None if maneuver is None else maneuver.label(),
                     maneuver_detail=None if maneuver is None else dict(
                         offset_deg=maneuver.offset_deg, speed_factor=maneuver.speed_factor,
@@ -738,6 +781,9 @@ class DecisionNode(NavigationInputs):
             if not all(map(math.isfinite, values)):
                 raise ValueError('Tracking fields must be finite')
             forward, left, duration, limit = map(float, values)
+            if request.offset_frame not in (TrackTarget.Request.FRAME_TARGET, TrackTarget.Request.FRAME_NORTH):
+                raise ValueError('offset_frame must be FRAME_TARGET (0) or FRAME_NORTH (1)')
+            north_up = request.offset_frame == TrackTarget.Request.FRAME_NORTH
             if duration < 0.:
                 raise ValueError('duration_s must not be negative')
             if limit < 0. or limit > self.model.velocity_max:
@@ -762,7 +808,7 @@ class DecisionNode(NavigationInputs):
         except ValueError as error:
             response.accepted, response.reason = False, str(error)
             return response
-        signature = ('track', target_id, forward, left, duration, limit)
+        signature = ('track', target_id, north_up, forward, left, duration, limit)
         previous = self._accepted_requests.get(request.request_id)
         if previous is not None:
             self._accepted_requests.move_to_end(request.request_id)
@@ -775,7 +821,7 @@ class DecisionNode(NavigationInputs):
             response.accepted, response.reason = False, 'BUSY: an active navigation goal already exists'
             return response
         self._reset_task('WAITING_REFERENCE', publish=False)
-        track = TrackTask(target_id, forward, left, duration, limit, now,
+        track = TrackTask(target_id, forward, left, duration, limit, now, north_up=north_up,
                           safe_distance=own + hull + .5 * clearance)
         track.observe(target.x, target.y, target.vx, target.vy, target.stamp, heading, self.track_settings)
         self.track = track
@@ -789,9 +835,10 @@ class DecisionNode(NavigationInputs):
         self.goal = (*track.station_at(now), track.bow)
         self.desired_speed_mps = limit
         self.mode, self.reason = 'TRACKING', track.reason
+        where = (f'{forward:+.1f} m north, {left:+.1f} m west (true bearing)' if north_up else
+                 f'{forward:+.1f} m ahead, {left:+.1f} m to port')
         self.get_logger().info(
-            f'Tracking target {target_id}: station {forward:+.1f} m ahead, {left:+.1f} m to port, '
-            f'duration {duration:g} s, speed limit {limit:.2f} m/s')
+            f'Tracking target {target_id}: station {where}, duration {duration:g} s, speed limit {limit:.2f} m/s')
         self._update_track()
         self._publish_reference()
         self._planning()
@@ -1242,7 +1289,7 @@ class DecisionNode(NavigationInputs):
             self.desired_speed_mps = speeds[0]
         try:
             self.worker.offer(PlanningRequest(self.version, self.goal, self.state, self._track_masked(self.grid),
-                                               self.route.copy(), dict(self.config),
+                                               self.route.copy(), self._planning_parameters(),
                                                self.desired_speed_mps,
                                                waypoints,
                                                self.route_progress.radius if self.route_progress else 1.5,

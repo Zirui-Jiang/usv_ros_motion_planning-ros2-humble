@@ -20,6 +20,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/StopNavigation.srv"
   "srv/Berth.srv"
   "srv/TrackTarget.srv"
+  "srv/AvoidanceParameters.srv"
   DEPENDENCIES std_msgs geometry_msgs)
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()

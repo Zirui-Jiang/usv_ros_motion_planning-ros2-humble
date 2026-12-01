@@ -1,12 +1,16 @@
 # 目标跟踪：按目标的位置、航向算出阵位，再给出本船要走的航点和航速，与 ROS 无关。
 """Station keeping relative to a moving target (0221 目标跟踪).
 
-The station is a point fixed in the target's own frame: ``forward`` metres
-ahead of it and ``left`` metres to its port side. While the target moves the
-station moves along a straight line parallel to the target's course; the own
-vessel is steered onto that line through a carrot point ahead and its speed
-is regulated around the target's speed by the along-line error. A stationary
-target leaves a fixed station that is approached like an ordinary goal.
+The station is a point fixed in the target's own frame (relative tracking):
+``forward`` metres ahead of it and ``left`` metres to its port side; or, for
+absolute tracking (``north_up``), in a frame whose bow always points north:
+``forward`` metres north and ``left`` metres west of the target, so the station
+keeps a constant true bearing from the target and does not swing when the
+target turns. While the target moves the station moves along a straight line
+parallel to the target's course; the own vessel is steered onto that line
+through a carrot point ahead and its speed is regulated around the target's
+speed by the along-line error. A stationary target leaves a fixed station that
+is approached like an ordinary goal.
 
 Angles are ROS map yaw (radians, counter-clockwise from +x); positions are
 map metres and times are in the clock of the target stamps.
@@ -62,8 +66,9 @@ class TrackPlan:
     separation: float
 
 
-# 一次目标跟踪任务：target_id 为目标编号，forward、left 为阵位在目标船体系里的偏移（米），duration 为跟踪时长
-# （秒，0 不限时），speed_limit 为本船航速上限（米/秒），accepted 为受理时刻。其余是随目标快照更新的估计。
+# 一次目标跟踪任务：target_id 为目标编号，forward、left 为阵位偏移（米）：相对跟踪在目标船体系里量（前、左），
+# 绝对跟踪（north_up）在以正北为船头的坐标系里量（北、西）。duration 为跟踪时长（秒，0 不限时），speed_limit 为本船航速
+# 上限（米/秒），accepted 为受理时刻。其余是随目标快照更新的估计。
 @dataclass
 class TrackTask:
     target_id: str
@@ -72,6 +77,7 @@ class TrackTask:
     duration: float
     speed_limit: float
     accepted: float
+    north_up: bool = False
     phase: str = 'FOLLOW'
     # 最近一份目标快照的位置、速度和时刻；direction 为平滑后的船头方向，None 表示还不知道。
     x: float = 0.
@@ -131,10 +137,16 @@ class TrackTask:
     def bow(self):
         return .5 * math.pi if self.direction is None else self.direction
 
+    # 量阵位偏移的坐标系的船头方向（地图 yaw）：相对跟踪是目标船头方向，绝对跟踪固定为正北。
+    @property
+    def frame_heading(self):
+        return .5 * math.pi if self.north_up else self.bow
+
     # 时刻 now 的阵位。
     def station_at(self, now):
         tx, ty = self.target_at(now)
-        c, s = math.cos(self.bow), math.sin(self.bow)
+        heading = self.frame_heading
+        c, s = math.cos(heading), math.sin(heading)
         return tx + self.forward * c - self.left * s, ty + self.forward * s + self.left * c
 
     # 这一拍的航点和航速。ship 为本船位置 (x, y)。
@@ -174,6 +186,7 @@ class TrackTask:
     def summary(self):
         plan = self.last
         data = dict(target_id=self.target_id, phase=self.phase, offset_forward=self.forward, offset_left=self.left,
+                    offset_frame='north' if self.north_up else 'target',
                     duration=self.duration, accepted=self.accepted, speed_limit=self.speed_limit,
                     moving=self.moving, target_stamp=self.stamp if math.isfinite(self.stamp) else None)
         if plan is not None:
@@ -196,7 +209,8 @@ def _intercept(along, cross, target_speed, own_speed):
     return max(0., (-b + root) / (2. * a))
 
 
-# 0221 的跟踪距离、相对方位（目标正前方为 0 度，顺时针，度）换成目标船体系里的偏移 (forward, left)，米。
+# 0221 的跟踪距离、方位（度，顺时针）换成偏移 (forward, left)，米。相对跟踪的方位以目标正前方为 0，得到目标船体系里的
+# 前、左；绝对跟踪的方位以正北为 0（真方位），得到以正北为船头的坐标系里的北、西，换算公式相同。
 def station_offset(distance, bearing_deg):
     bearing = math.radians(bearing_deg)
     return distance * math.cos(bearing), -distance * math.sin(bearing)

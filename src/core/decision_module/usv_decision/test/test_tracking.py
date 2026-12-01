@@ -170,3 +170,28 @@ def test_summary_lists_the_latest_plan():
     assert summary['target_id'] == 'b7' and summary['phase'] == 'FOLLOW' and summary['moving']
     assert summary['station'] == pytest.approx([50., 20.]) and summary['error'] == pytest.approx(10.)
     assert summary['cross'] == pytest.approx(5.) and summary['separation'] == pytest.approx(math.hypot(60., 5.))
+
+
+# 绝对跟踪（north_up）：偏移在以正北为船头的坐标系里量（向北、向西），阵位总在目标的同一个真方位上，不随目标航向转；
+# 同样的偏移按相对跟踪量会随航向转。
+def test_absolute_station_keeps_its_true_bearing():
+    north, west = station_offset(50., 90.)
+    track = task(north, west, north_up=True)
+    track.observe(0., 0., 0., 2., 0., None, SETTINGS)
+    assert track.station_at(0.) == pytest.approx((50., 0.), abs=1e-9)
+    track.observe(0., 2., -2., 0., 1., None, SETTINGS)
+    assert track.station_at(1.) == pytest.approx((50., 2.), abs=1e-9)
+    plan = track.plan((40., -30.), 1., SETTINGS)
+    assert plan.moving and plan.station == pytest.approx((50., 2.), abs=1e-9)
+    assert track.summary()['offset_frame'] == 'north'
+    relative = task(north, west)
+    relative.observe(0., 0., -2., 0., 0., None, SETTINGS)
+    assert relative.station_at(0.) == pytest.approx((0., 50.), abs=1e-9)
+    assert relative.summary()['offset_frame'] == 'target'
+
+
+# 绝对跟踪的静止目标不需要知道艏向：阵位就是目标位置加真方位偏移。
+def test_absolute_station_of_a_stationary_target_ignores_its_heading():
+    track = task(*station_offset(30., 180.), north_up=True)
+    track.observe(10., 10., 0., 0., 0., math.pi / 4., SETTINGS)
+    assert track.station_at(5.) == pytest.approx((10., -20.), abs=1e-9)
