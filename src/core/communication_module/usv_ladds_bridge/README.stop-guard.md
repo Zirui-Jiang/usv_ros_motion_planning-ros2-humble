@@ -9,9 +9,9 @@
 | --- | --- | --- |
 | `0211` | `taskType: 16`、1–255 个航点 | 正常航路；最终点到达且低速后回一次 `0052`，`taskFinish: 1` |
 | `0211` | `taskType: 80`、1–255 个航点 | 到最终点进入值守时回一次 `0052`，`taskType: 80`、`taskFinish: 2`，随后持续定点微控 |
-| `0212` | `outBerthLat`/`outBerthLon` 格式：`taskType` `1`/`3` 离泊、`2`/`4` 靠泊；旧 `points` 格式：`3` 离泊或 `4` 靠泊、`count: 1` 的单导航点 | `berthCenterLat`/`berthCenterLon` 都为 null 时：离泊以船当前位置为泊位平移离泊（离泊点须在船 0.5～30 米内，否则退回单点航路），靠泊当普通单点航路；给了泊位中心（只限 `outBerth` 格式）时按矢量平移靠离泊执行，靠泊还必须给 `berthHeading`。离泊先保持船的当前艏向平移，到离泊点再原地转到 `berthHeading`（可不给，不给不转）。两种方式都在停稳后回一次 `0052`，离泊 `taskFinish: 3`、靠泊 `taskFinish: 4`，并回传本次 `taskType` |
+| `0212` | `outBerthLat`/`outBerthLon` 格式：`taskType` `65` 离泊、`64` 靠泊（1110 版），旧编码 `1`/`3` 离泊、`2`/`4` 靠泊仍照收；旧 `points` 格式：`65`/`3` 离泊或 `64`/`4` 靠泊、`count: 1` 的单导航点 | `berthCenterLat`/`berthCenterLon` 都为 null 时：离泊以船当前位置为泊位平移离泊（离泊点须在船 0.5～30 米内，否则退回单点航路），靠泊当普通单点航路；给了泊位中心（只限 `outBerth` 格式）时按矢量平移靠离泊执行，靠泊还必须给 `berthHeading`。离泊先保持船的当前艏向平移，到离泊点再原地转到 `berthHeading`（可不给，不给不转）。两种方式都在停稳后回一次 `0052`，离泊 `taskFinish: 3`、靠泊 `taskFinish: 4`，并回传本次 `taskType` |
 | `0332` | 不看内容，空包也算 | 立即打断航路/值守/定点位控/0212，主动刹停；停稳后零输出，不保持原地 |
-| `0331` | `taskId`、`cmdNum`、`platform`、`longitude`、`latitude`、`heading` | 定点位控：开到该点并保持，见 [README](README.md#算法协议-1109-版) |
+| `0331` | `taskId`、`cmdNum`、`platform`、`longitude`、`latitude`、`heading` | 定点位控：开到该点并保持，见 [README](README.md#算法协议-1109--1110--1111-版) |
 
 0332 不要求经纬度、艏向或时长，也不校验内容。
 
@@ -25,6 +25,26 @@
 每次执行只发布一次到达反馈；本轮未新增上位机确认或断线补发机制。
 其中 `travelId` 回传本次航线编号。同一次执行只反馈一次，后续周期性的 `GUARDING` 状态不重复发送；
 只有再次收到合法 0211 开始新执行并再次到点，才产生该新执行的到达反馈。
+
+### 绕圆值守与随漂值守（`guardingType` 1、2）
+
+上面说的定点微控是 `guardingType` 不填时的行为。填 1 或 2 时值守由决策节点负责（航路请求 `NavigateRoute` 的
+`guard_mode`），航控不做终点微控：
+
+| 值守类型 | 进入值守 | 值守中 |
+| --- | --- | --- |
+| 1 绕圆 | 最后一段开进 `guardingRadius` 以内时不停船，直接切到圆上 | 以 `points[-1]` 为圆心、`guardingRadius` 为半径绕圈，默认顺时针。决策一次给两圈航点（每圈按约 10 米弧长取 12～72 个点，到达半径 3 米），剩不到一圈就接上一圈，永远不进终段，所以不会到点停船 |
+| 2 随漂 | 开到 `points[-1]` 停稳 | 零推力随漂（发非活动参考，和靠泊等细地图时一样）；船离中心超过 `guardingRadius` 就开回中心、停稳，再随漂 |
+
+- 半径：`guardingRadius`（米）；不填用决策参数 `navigation.guard_radius`（20 米）；小于 `usv_ladds_route` 的
+  `guard_min_radius`（10 米）时按 10 米执行并告警。随漂的半径要比终点判定误差大得多，否则一停下就又在半径外。
+- 航速：绕圆和回位都用 `position_hold_speed`（4 节），不用航点的 `speed`。
+- `guardingHeading` 不看（填了非 361 的值会告警）。
+- 进入值守时回一次 0052（`taskFinish: 2`），之后 `navigation_status` 一直报 `GUARDING`，`reason` 以阶段开头
+  （`ORBITING`、`DRIFTING`、`RETURNING`），`guard` 段给出方式、阶段、中心、半径；0234 照常每秒发。
+- 结束方式与定点值守相同：新任务（先取消）、0332 刹停、`cancel_navigation`。随漂阶段的取消同样等航控确认零推力。
+- 决策参数（`navigation.` 前缀）：`guard_radius`、`guard_orbit_spacing`（10 米）、`guard_orbit_waypoint_radius`（3 米）、
+  `guard_orbit_clockwise`（`true`）。
 
 ### 控制初值与能力边界
 

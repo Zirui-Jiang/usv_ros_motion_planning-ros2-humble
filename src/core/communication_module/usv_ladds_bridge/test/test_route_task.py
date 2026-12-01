@@ -6,7 +6,7 @@ import math
 import pytest
 
 from common.geodesy import GeoReference
-from usv_ladds_bridge.route_task import parse_route
+from usv_ladds_bridge.route_task import parse_route, parse_task_terminate
 from usv_ladds_bridge.single_leg import parse_single_leg
 
 
@@ -164,12 +164,60 @@ def test_guard_regions_and_radius_are_explicitly_unapplied():
     assert route.guard_heading is None
 
 
-# 0 修改航路、0x10 航渡、0x12 巡逻都按航路走（巡逻提示不循环）；不认识的类型不受理。
-@pytest.mark.parametrize('task_type, warned', [(0, False), (0x10, False), (0x12, True)])
-def test_route_task_types(task_type, warned):
+# 1110 版：16 航渡、17 航渡-避碰关闭、20 时间航渡都按航路走（17、20 提示按普通航渡执行）；
+# 1110 版从 0211 去掉的 0 修改航路、0x12 巡逻仍照收（巡逻提示不循环）；不认识的类型不受理。
+@pytest.mark.parametrize('task_type, warning', [
+    (0, None), (16, None), (17, '避碰关闭'), (0x12, '巡逻'), (20, '时间航渡')])
+def test_route_task_types(task_type, warning):
     route = parse_route(json.dumps(dict(_content(), taskType=task_type)), ORIGIN)
     assert route.task_type == task_type and not route.guard_on_arrival and route.task_finish == 1
-    assert bool(route.warnings) == warned and (not warned or '巡逻' in route.warnings[0])
+    if warning is None:
+        assert route.warnings == ()
+    else:
+        assert len(route.warnings) == 1 and warning in route.warnings[0]
+
+
+# 1110 版新增的值守类型：1 绕圆、2 随漂记下值守类型和半径（米），不再提示未适配；不认识的类型按定点值守并告警。
+@pytest.mark.parametrize('guard_type', [1, 2])
+def test_guard_type_and_radius_are_recorded(guard_type):
+    route = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=guard_type,
+                                        guardingRadius=35.5)), ORIGIN)
+    assert route.guard_type == guard_type and route.guard_radius == 35.5 and route.guard_on_arrival
+    assert route.warnings == ()
+
+
+def test_unknown_guard_type_falls_back_to_position_hold():
+    route = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=3, guardingRadius=10)), ORIGIN)
+    assert route.guard_type is None and route.guard_radius is None
+    assert any('未知值守类型' in warning for warning in route.warnings)
+    assert any('guardingRadius 未适配' in warning for warning in route.warnings)
+
+
+# 绕圆、随漂不看值守艏向（提示一句），半径不能为负；没给半径时为 None，由决策用默认半径。
+def test_orbit_and_drift_drop_the_guard_heading_and_check_the_radius():
+    route = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=1, guardingHeading=90)), ORIGIN)
+    assert route.guard_heading is None and route.guard_radius is None
+    assert any('不看值守艏向' in warning for warning in route.warnings)
+    free = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=2, guardingHeading=361)), ORIGIN)
+    assert free.warnings == ()
+    with pytest.raises(ValueError, match='guardingRadius'):
+        parse_route(json.dumps(dict(_content(), taskType=80, guardingType=2, guardingRadius=-1)), ORIGIN)
+
+
+def test_guard_type_and_radius_change_the_fingerprint_only_when_given():
+    plain = parse_route(json.dumps(dict(_content(), taskType=80)), ORIGIN)
+    circle = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=1)), ORIGIN)
+    drift = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=2)), ORIGIN)
+    wide = parse_route(json.dumps(dict(_content(), taskType=80, guardingType=2, guardingRadius=50)), ORIGIN)
+    assert len({plain.fingerprint, circle.fingerprint, drift.fingerprint, wide.fingerprint}) == 4
+    assert plain.guard_type is None and plain.warnings == ()
+
+
+def test_guard_type_must_be_an_integer_on_a_guard_task_and_is_ignored_elsewhere():
+    with pytest.raises(ValueError, match='guardingType'):
+        parse_route(json.dumps(dict(_content(), taskType=80, guardingType='1')), ORIGIN)
+    route = parse_route(json.dumps(dict(_content(), guardingType=1)), ORIGIN)
+    assert route.guard_type is None and route.warnings == ()
 
 
 @pytest.mark.parametrize('task_type', [1, 0x20])
@@ -245,3 +293,13 @@ def test_guard_route_accepts_single_and_maximum_waypoint_count(count):
     route = parse_route(json.dumps(dict(_content(points=[POINTS[0]] * count), taskType=80)), ORIGIN)
     assert len(route.points) == count
     assert route.guard_on_arrival
+
+
+# 0235 任务终止/继续：带不带 head/content 都行，platform 可缺；taskTerminate 只能是整数 0、1。
+def test_parse_task_terminate():
+    assert parse_task_terminate(json.dumps({'head': {'sendPlatform': 1000},
+                                            'content': {'platform': 1001, 'taskTerminate': 1}})) == (True, 1001)
+    assert parse_task_terminate(json.dumps({'taskTerminate': 0})) == (False, None)
+    for content in ({'taskTerminate': 2}, {'taskTerminate': 1.0}, {'platform': 1001}, {'taskTerminate': 1, 'platform': '1'}):
+        with pytest.raises(ValueError):
+            parse_task_terminate(json.dumps({'content': content}))

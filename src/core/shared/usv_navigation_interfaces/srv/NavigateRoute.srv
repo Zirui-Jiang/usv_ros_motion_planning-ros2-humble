@@ -7,6 +7,16 @@ bool guard_on_arrival
 bool guard_heading_enabled
 # header.frame_id 坐标系下的 ROS yaw 弧度，不是海事艏向度。
 float64 guard_heading
+# 值守方式，只在 guard_on_arrival 时有效：0 定点保持（原有行为）、1 绕圆值守（以最后一个必经点为圆心绕圈）、
+# 2 随漂值守（到点后零推力随漂，漂出半径就开回最后一个必经点）。绕圆、随漂不看 guard_heading。
+uint8 GUARD_HOLD=0
+uint8 GUARD_ORBIT=1
+uint8 GUARD_DRIFT=2
+uint8 guard_mode
+# 绕圆半径或随漂允许半径，米；0 表示用决策参数 navigation.guard_radius。
+float64 guard_radius
+# 绕圆、随漂回位的航速，米/秒；0 表示用最后一个必经点的航速。
+float64 guard_speed_mps
 ---
 bool accepted
 string reason

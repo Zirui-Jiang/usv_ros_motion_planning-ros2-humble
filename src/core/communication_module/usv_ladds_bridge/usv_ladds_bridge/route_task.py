@@ -19,15 +19,23 @@ from .single_leg import (
 )
 
 
-# 0211 任务类型：0 修改航路（新航路替换当前航路）、0x10 航渡、0x12 巡逻、0x50 定点值守。
-MODIFY_ROUTE, TRANSIT, PATROL, GUARD = 0x00, 0x10, 0x12, 0x50
+# 0211 任务类型（算法协议 1110 版）：16 航渡、17 航渡-避碰关闭、20 航渡-轨迹跟踪（时间航渡）、80 定点值守。
+# 1110 版从 0211 表里去掉的 0 修改航路、18（0x12）巡逻仍照收：0234 的任务类型表里还有这两项。
+MODIFY_ROUTE, TRANSIT, TRANSIT_NO_AVOIDANCE, PATROL, TIMED_TRANSIT, GUARD = 0, 16, 17, 18, 20, 80
+ROUTE_TASK_TYPES = (MODIFY_ROUTE, TRANSIT, TRANSIT_NO_AVOIDANCE, PATROL, TIMED_TRANSIT, GUARD)
 # 路径点类型：直线段的点（区间起点、点线、区间终点）照常走；圆切点、弧切点（2~5）和虚点（7、8）本版本走不了，拒收。
 LINE_POINT_TYPES = (0, 1, 6)
 # 定点值守的值守中心点，只在 0x50 任务里有效。
 GUARD_CENTER_POINT = 9
 # 值守艏向 361 表示不限制。
 GUARD_HEADING_FREE = 361
+# 值守类型（1110 版新增，只对 80 有意义）：1 绕圆值守（以值守中心为圆心、guardingRadius 为半径绕圈）、
+# 2 随漂值守（到点后零推力随漂，漂出 guardingRadius 就开回值守中心）。没带或不认识时按定点值守保持位置。
+GUARD_CIRCLE, GUARD_DRIFT = 1, 2
+GUARD_TYPE_NAMES = {GUARD_CIRCLE: "绕圆值守", GUARD_DRIFT: "随漂值守"}
 PATROL_WARNING = "巡逻任务（0x12）暂按一次性航渡执行：走完最后一个点就结束，不循环"
+NO_AVOIDANCE_WARNING = "航渡-避碰关闭（17）按航渡执行：本分支没有动态避碰；0141 目标仍画进代价地图、照样绕开"
+TIMED_TRANSIT_WARNING = "航渡-轨迹跟踪（20，时间航渡）暂按普通航渡执行：不按时间跟踪轨迹"
 
 
 @dataclass(frozen=True)
@@ -76,6 +84,10 @@ class RouteTask:
     # 报文 areas 里的禁航区（地图坐标多边形）；执行时画进障碍栅格。
     keepouts: tuple = ()
     guard_heading: Optional[float] = None
+    # 0211 的值守类型 guardingType（1 绕圆、2 随漂）；没带时为 None，按定点值守保持。
+    guard_type: Optional[int] = None
+    # 绕圆半径或随漂允许半径（米，取自 guardingRadius）；没带时为 None，由航路适配器换成默认值。
+    guard_radius: Optional[float] = None
     warnings: Tuple[str, ...] = ()
     protocol: str = "0211"
     task_finish: int = 1
@@ -127,6 +139,20 @@ def _load_task(text: str, kind: str) -> Tuple[dict, Optional[dict], bool]:
     if type(content) is not dict:
         raise ValueError("task content must be an object")
     return content, head, wrapped
+
+
+# 0235 任务终止（1111 版）：taskTerminate 1 终止当前任务，0 任务继续；返回 (是否终止, platform 或 None)。
+def parse_task_terminate(text: str) -> Tuple[bool, Optional[int]]:
+    """Parse one 0235 task terminate/continue command."""
+    content, _, _ = _load_task(text, "0235")
+    terminate = _required(content, "taskTerminate")
+    _require_exact_integer("taskTerminate", terminate)
+    if terminate not in (0, 1):
+        raise ValueError("taskTerminate must be 0 (continue) or 1 (terminate)")
+    platform = content.get("platform")
+    if platform is not None:
+        _require_exact_integer("platform", platform)
+    return terminate == 1, platform
 
 
 # 0331 定点位控：开到期望经纬度并保持在那里，艏向转到 heading（真北顺时针度；没带或 361 时不限制）。
@@ -198,8 +224,9 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
     _require_exact_integer("travelId", travel_id)
     task_type = _required(content, "taskType")
     _require_exact_integer("taskType", task_type)
-    if task_type not in (MODIFY_ROUTE, TRANSIT, PATROL, GUARD):
-        raise ValueError("taskType must be 0 (modify route), 16 (route), 18 (patrol) or 80 (route then guard)")
+    if task_type not in ROUTE_TASK_TYPES:
+        raise ValueError("taskType must be 16 (transit), 17 (transit, avoidance off), 20 (timed transit), "
+                         "80 (route then guard), 0 (modify route) or 18 (patrol)")
 
     count = _required(content, "count")
     _require_exact_integer("count", count)
@@ -212,12 +239,24 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         raise ValueError("count must match the number of points")
 
     guard_heading = None
+    guard_type = guard_radius = None
     warnings = []
     keepouts, area_warnings = parse_keepouts(content, "0211", origin)
     warnings.extend(area_warnings)
     if task_type == PATROL:
         warnings.append(PATROL_WARNING)
+    if task_type == TRANSIT_NO_AVOIDANCE:
+        warnings.append(NO_AVOIDANCE_WARNING)
+    if task_type == TIMED_TRANSIT:
+        warnings.append(TIMED_TRANSIT_WARNING)
     if task_type == GUARD:
+        # 非值守任务里的 guardingType 不看（UDP 定长报文转来的 JSON 可能照样带着这一项）。
+        guard_type = content.get('guardingType')
+        if guard_type is not None:
+            _require_exact_integer('guardingType', guard_type)
+            if guard_type not in GUARD_TYPE_NAMES:
+                warnings.append(f'guardingType {guard_type}（未知值守类型）：按定点值守保持位置')
+                guard_type = None
         heading = content.get('guardingHeading')
         if heading is not None:
             heading = _require_finite_number('guardingHeading', heading)
@@ -225,8 +264,19 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
                 raise ValueError('guardingHeading must be true-north clockwise degrees in [0, 360] or 361')
             if heading != GUARD_HEADING_FREE:
                 guard_heading = heading_to_yaw(heading)
-        if content.get('guardingRadius') is not None:
-            warnings.append('guardingRadius 未适配：不会用作允许漂移半径或定点控制精度')
+        radius = content.get('guardingRadius')
+        if guard_type is None:
+            if radius is not None:
+                warnings.append('guardingRadius 未适配：不会用作允许漂移半径或定点控制精度')
+        else:
+            if radius is not None:
+                # JSON 里按工程量（米）填，协议 UDP 表的 0.1 米是二进制编码的精度。
+                guard_radius = _require_finite_number('guardingRadius', radius)
+                if guard_radius < 0:
+                    raise ValueError('guardingRadius must not be negative')
+            if guard_heading is not None:
+                warnings.append(f'{GUARD_TYPE_NAMES[guard_type]}不看值守艏向 guardingHeading')
+                guard_heading = None
 
     # Validate every protocol field before any coordinate conversion. A bad
     # later point rejects the packet without producing a partially usable task.
@@ -295,6 +345,10 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
     }
     if task_type == 80:
         summary['guard_heading_yaw'] = guard_heading
+        # 只在带了值守类型时写进指纹，没带时与旧版指纹一致。
+        if guard_type is not None:
+            summary['guardingType'] = guard_type
+            summary['guardingRadius'] = guard_radius
     canonical = json.dumps(
         summary, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
@@ -307,6 +361,8 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         task_type=task_type,
         platform=platform,
         guard_heading=guard_heading,
+        guard_type=guard_type,
+        guard_radius=guard_radius,
         warnings=tuple(warnings),
         task_finish=2 if task_type == 80 else 1,
         keepouts=keepouts,

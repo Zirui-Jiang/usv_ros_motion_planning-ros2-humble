@@ -7,8 +7,8 @@ from datetime import datetime
 from typing import AbstractSet, Optional
 
 
-# 与联调样本一致：本侧 sendPlatform=1000，对端 recvPlatform=1001，packageType=0。
-SEND_PLATFORM = 1000
+# 本侧 sendPlatform=1001（2026-11-10 按前端要求由 1000 改来），recvPlatform=1001，packageType=0。
+SEND_PLATFORM = 1001
 RECV_PLATFORM = 1001
 PACKAGE_TYPE = 0
 # 固定需要外壳的主题；推力主题号来自桥配置，由发布节点并入 envelope_topics。

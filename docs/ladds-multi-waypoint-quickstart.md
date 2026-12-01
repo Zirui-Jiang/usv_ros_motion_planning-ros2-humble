@@ -38,7 +38,7 @@ bash scripts/build_ladds_route.bash --packages usv_ladds_bridge
 .\scripts\start_ladds_route_relay.ps1
 ```
 
-该入口把航路联调话题固定写好（DDS 域 `1`，接收 `0211`/`0331`/`0332`/`0212`/`0254`/`0411`/`0141`，发送 `0001`/`0052`/`0051`/`0053`/`0054`/`0234`/`0236`/`0237`/`0255`/`0411`/`0141`；`0254`/`0255` 是回航时的完整航路查询与当前航段回执，见[桥 README](../src/core/communication_module/usv_ladds_bridge/README.md#0254-完整航路--0255-当前航段)），再调用原 `start_ladds_relay.ps1`；`-ListenAddress`、`-Port`、`-LibraryPath` 等非话题参数可照常追加。需要改话题时直接使用原脚本并逐项传参。
+该入口把航路联调话题固定写好（DDS 域 `1`，接收 `0211`/`0331`/`0332`/`0235`/`0212`/`0254`/`0411`/`0141`，发送 `0001`/`0052`/`0051`/`0053`/`0054`/`0234`/`0236`/`0237`/`0255`/`0411`/`0141`/`0612` 和 CCS 的 `COLTYP`/`OSBHV`/`OSCA`/`OSJET`；`0254`/`0255` 是回航时的完整航路查询与当前航段回执，见[桥 README](../src/core/communication_module/usv_ladds_bridge/README.md#0254-完整航路--0255-当前航段)），再调用原 `start_ladds_relay.ps1`；`-ListenAddress`、`-Port`、`-LibraryPath` 等非话题参数可照常追加。需要改话题时直接使用原脚本并逐项传参。
 
 `-ProgressSendTopic` 默认即 `0053`，`-ThrustSendTopic` 默认即 `0054`（航控推力）；中继只在启动时注册发布主题，更新本脚本后须重启中继，0053、0054 才能发出。启动行末尾的 `send topics` 应包含 `0054`；未登记时 ROS 端桥启动即报错退出。记录脚本显示的 WSL 虚拟网卡 IPv4。LaDDS 使用 DDS 域 `1`；ROS 仿真、适配器和观察终端使用 ROS 域 `42`。两者是不同中间件的独立域号，无需相等。
 
@@ -95,7 +95,7 @@ bash scripts/start_ladds_route.bash --relay-host 172.27.128.1 --robot wamv
 - 桥端把安装区 `route.yaml` 复制到临时目录，只把 `/otter` 话题和 `otter/` 坐标系换成 `/wamv`、`wamv/`，其余参数相同；退出时删除。
 - 两端的 `--robot` 必须一致，否则导航收不到 `/wamv/odom`，桥也收不到推力和心跳。
 - 靠离泊的 0212 字段、泊前点和样例见 [WAM-V 矢量平移靠离泊](wamv-berthing.md)。0212 必须带 `travelId`，否则被拒收（协议原文的 0212 没有这个字段）。
-- 0411 只有一个航速，没有横向速度；桥解出的 `/wamv/odom` 横向速度恒为 0，横移时这个航速被当成纵向速度。靠泊仍能完成，但精度不如直接用仿真真值。
+- 0411 发出时带东向、北向速度（见 [0411 本船导航](ladds-0411-quickstart.md#0411-json)），但桥解 `/wamv/odom` 时只用 `speed`，横向速度恒为 0，横移时这个航速被当成纵向速度。靠泊仍能完成，但精度不如直接用仿真真值。
 - 靠泊准备段检查不通过（`BERTH_FAILED`）时只在 `/ladds/task_status` 上报 `ABORTED`，不会经 LaDDS 回报上位机。
 
 ## 4. 0211 报文

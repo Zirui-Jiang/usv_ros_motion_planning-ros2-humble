@@ -78,7 +78,7 @@ def test_topic_channel_wraps_and_sends(ros):
         queued = helper.create_publisher(String, "/ladds/topic_tx", 10)
         assert spin_until(executor, lambda: queued.get_subscription_count())
         queued.publish(String(data=json.dumps({"topic": "0001", "content": {"state": 1}})))
-        queued.publish(String(data=json.dumps({"topic": "0234", "content": {"taskstate": 1}})))
+        queued.publish(String(data=json.dumps({"topic": "0234", "content": {"taskState": 1}})))
         queued.publish(String(data=json.dumps({"topic": "0411", "content": {}})))
         queued.publish(String(data="not json"))
         assert spin_until(executor, lambda: len(client.sent) >= 2)
@@ -86,8 +86,8 @@ def test_topic_channel_wraps_and_sends(ros):
         assert sorted(topic for topic, _ in client.sent) == ["0001", "0234"]
         bodies = dict(client.sent)
         assert bodies["0001"]["content"] == {"state": 1}
-        assert bodies["0234"]["content"] == {"taskstate": 1}
-        assert bodies["0234"]["head"]["sendPlatform"] == 1000
+        assert bodies["0234"]["content"] == {"taskState": 1}
+        assert bodies["0234"]["head"]["sendPlatform"] == 1001
     finally:
         executor.shutdown()
         helper.destroy_node()

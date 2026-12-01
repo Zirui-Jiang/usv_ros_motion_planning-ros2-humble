@@ -71,8 +71,8 @@ def _out_berth_message(task_type):
     return json.dumps({"content": content, "head": {"sendPlatform": 1000}})
 
 
-# 协议原文 1 离泊、2 靠泊；联调约定 3 离泊、4 靠泊。
-@pytest.mark.parametrize("task_type, task_finish", [(1, 3), (2, 4), (3, 3), (4, 4)])
+# 1110 版 65 离泊、64 靠泊；旧版协议 1 离泊、2 靠泊，更早联调约定 3 离泊、4 靠泊，都照收。
+@pytest.mark.parametrize("task_type, task_finish", [(65, 3), (64, 4), (1, 3), (2, 4), (3, 3), (4, 4)])
 def test_parse_berth_uses_out_berth_lat_lon_as_one_waypoint(task_type, task_finish):
     route = parse_berth(_out_berth_message(task_type), ORIGIN)
     expected_x, expected_y, _ = ORIGIN.to_local(30.5472, 114.3891)
@@ -89,7 +89,7 @@ def test_parse_berth_uses_out_berth_lat_lon_as_one_waypoint(task_type, task_fini
         "travelId": 8, "taskType": task_type, "taskFinish": task_finish}
 
 
-@pytest.mark.parametrize("task_type", [0, 5, 16, 80, True, 2.0])
+@pytest.mark.parametrize("task_type", [0, 5, 16, 63, 66, 80, True, 2.0])
 def test_parse_berth_out_berth_rejects_other_task_types(task_type):
     with pytest.raises(ValueError, match="taskType"):
         parse_berth(_out_berth_message(task_type), ORIGIN)
@@ -159,7 +159,7 @@ def _vector_message(task_type=4, **changes):
 
 # outBerth 仍是唯一的航路点（泊前点/离泊点），berthCenter 和 berthHeading 给出靠好位姿；完成码不变。
 @pytest.mark.parametrize("task_type, operation, task_finish", [
-    (1, "UNBERTH", 3), (2, "BERTH", 4), (3, "UNBERTH", 3), (4, "BERTH", 4)])
+    (65, "UNBERTH", 3), (64, "BERTH", 4), (1, "UNBERTH", 3), (2, "BERTH", 4), (3, "UNBERTH", 3), (4, "BERTH", 4)])
 def test_parse_berth_with_berth_pose_gives_vector_berthing(task_type, operation, task_finish):
     route = parse_berth(_vector_message(task_type), ORIGIN)
     out_x, out_y, _ = ORIGIN.to_local(30.5472, 114.3891)
@@ -242,7 +242,7 @@ def test_unberth_without_berth_center_unberths_from_the_vessel_position():
 
 
 # 只有离泊才以船位为泊位；靠泊不给泊位中心时仍按单点航路开到 outBerth。
-@pytest.mark.parametrize("changes", [{"taskType": 2}, {"taskType": 4}])
+@pytest.mark.parametrize("changes", [{"taskType": 64}, {"taskType": 2}, {"taskType": 4}])
 def test_berth_center_null_otherwise_keeps_single_point_route(changes):
     message = deepcopy(UPPER_COMPUTER_UNBERTH)
     message["content"].update(changes)
@@ -250,8 +250,8 @@ def test_berth_center_null_otherwise_keeps_single_point_route(changes):
 
 
 # 离泊可以不给 berthHeading（航路适配器填船的当前艏向，到点不转）；靠泊仍必须给。
-@pytest.mark.parametrize("task_type", [1, 3])
-def test_unberth_berth_heading_is_optional(task_type):
+@pytest.mark.parametrize("task_type, berth_type", [(65, 64), (1, 2), (3, 4)])
+def test_unberth_berth_heading_is_optional(task_type, berth_type):
     message = deepcopy(UPPER_COMPUTER_UNBERTH)
     message["content"].update(taskType=task_type, berthHeading=None)
     at_vessel = parse_berth(json.dumps(message), ORIGIN).berth
@@ -262,7 +262,7 @@ def test_unberth_berth_heading_is_optional(task_type):
     with pytest.raises(ValueError, match="berthHeading"):
         parse_berth(_vector_message(task_type, berthHeading=400), ORIGIN)
     with pytest.raises(ValueError, match="berthHeading"):
-        parse_berth(_vector_message(task_type + 1, berthHeading=None), ORIGIN)
+        parse_berth(_vector_message(berth_type, berthHeading=None), ORIGIN)
 
 
 def test_unberth_without_berth_center_rejects_invalid_heading():

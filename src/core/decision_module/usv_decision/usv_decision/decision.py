@@ -23,6 +23,8 @@ from usv_navigation_interfaces.msg import NavigationReference, ControlReport
 from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth
 from usv_navigation.configuration import DEFAULTS, HOT_PARAMETERS, C, T, validate_update
 from trajectory_planner.trajectory import restart_trajectory_clock
+from .guard import (GUARD_HOLD, GUARD_MODES, GUARD_ORBIT, ORBIT_LAPS, GuardTask, entry_angle, orbit_point_count,
+                    orbit_points)
 from .guide import build_guide_grid
 from .runtime import LatestPlanWorker, PlanningRequest
 from .route_progress import RouteProgress
@@ -73,6 +75,8 @@ class DecisionNode(NavigationInputs):
         self.motion_mode = 'NAVIGATE'
         self.guard_on_arrival = self.guard_heading_enabled = False
         self.guard_heading = 0.
+        # 绕圆值守、随漂值守的任务（guard_mode 1、2）；定点保持和普通航路为 None。
+        self.guard = None
         self.route_progress = None
         self.route_summary = {}
         # 靠离泊任务及其平移折线（N×2，末点为平移终点）；普通导航时都为 None。
@@ -220,6 +224,7 @@ class DecisionNode(NavigationInputs):
         self.berth_task = self.translation_path = self._prepare_started = None
         self.guard_on_arrival = self.guard_heading_enabled = False
         self.guard_heading = 0.
+        self.guard = None
         self.route = np.empty((0, 3))
         self.mode, self.reason = mode, reason
         self.control_report = None
@@ -346,10 +351,12 @@ class DecisionNode(NavigationInputs):
                 pose.orientation.z = math.sin(request.guard_heading / 2.)
                 pose.orientation.w = math.cos(request.guard_heading / 2.)
                 heading = self._pose(pose, request.header.frame_id, request.header.stamp)[2]
+            guard_mode, guard_radius, guard_speed = self._guard_request(request, guard, progress)
         except (ValueError, TransformException) as error:
             response.accepted, response.reason = False, str(error)
             return response
-        signature = ('route', progress.points, progress.radius, guard, heading_enabled, heading)
+        signature = ('route', progress.points, progress.radius, guard, heading_enabled, heading,
+                     guard_mode, guard_radius, guard_speed)
         previous = self._accepted_requests.get(request.request_id)
         if previous is not None:
             self._accepted_requests.move_to_end(request.request_id)
@@ -365,6 +372,9 @@ class DecisionNode(NavigationInputs):
         self.route_progress = progress
         self.guard_on_arrival, self.guard_heading_enabled = guard, heading_enabled
         self.guard_heading = heading
+        if guard_mode != GUARD_HOLD:
+            self.guard = GuardTask(guard_mode, progress.points[-1][:2], guard_radius, guard_speed,
+                                   clockwise=self.config['navigation.guard_orbit_clockwise'])
         self._snapshot_route_progress()
         self.goal, self.desired_speed_mps = progress.points[0][:3], progress.points[0][3]
         self.request_id, self.accepted_task_id = request.request_id, self.task_id
@@ -375,6 +385,101 @@ class DecisionNode(NavigationInputs):
         self._planning()
         response.accepted, response.reason, response.task_id = True, 'ACCEPTED', self.task_id
         return response
+
+    # 校验航路请求里的值守方式、半径和航速，返回 (方式, 半径米, 航速米每秒)；定点保持时后两项为 0。
+    def _guard_request(self, request, guard, progress):
+        mode = int(request.guard_mode)
+        if mode not in GUARD_MODES:
+            raise ValueError('guard_mode must be 0 (hold), 1 (orbit) or 2 (drift)')
+        if mode == GUARD_HOLD:
+            return mode, 0., 0.
+        if not guard:
+            raise ValueError('guard_mode orbit/drift requires guard_on_arrival')
+        radius, speed = float(request.guard_radius), float(request.guard_speed_mps)
+        if not math.isfinite(radius) or radius < 0.:
+            raise ValueError('guard_radius must be finite and not negative')
+        if not math.isfinite(speed) or speed < 0. or speed > self.model.velocity_max:
+            raise ValueError('guard_speed_mps must be finite, not negative and within velocity_max')
+        return (mode, radius or self.config['navigation.guard_radius'],
+                speed or progress.points[-1][3])
+
+    # 绕圆、随漂换阶段时换一个内部任务号（航控已关闭上一段），对外的请求号、任务号、航路进度摘要和值守设置不变。
+    def _restart_guard(self, phase):
+        kept = (self.guard, self.guard_on_arrival, self.guard_heading_enabled, self.guard_heading)
+        self._reset_task('GUARDING', kept[0].reason, publish=False)
+        self.guard, self.guard_on_arrival, self.guard_heading_enabled, self.guard_heading = kept
+        self.guard.phase = phase
+        self.mode, self.reason = phase, self.guard.reason
+
+    # 每拍检查值守阶段：绕圆值守在终段进入半径时不停船直接切入绕圆；随漂值守漂出半径就开回值守中心。
+    def _update_guard(self):
+        guard = self.guard
+        if guard is None or self.goal is None or self.motion_mode != 'NAVIGATE' or self.state is None or not fresh(
+                self.state.stamp, self.now_seconds(), self.config['navigation.state_timeout']):
+            return
+        distance = guard.distance(self.state.x, self.state.y)
+        if (guard.phase == 'ROUTE' and guard.mode == GUARD_ORBIT and self.route_progress is not None
+                and self.route_progress.terminal and distance <= guard.radius):
+            self.route_progress.finish()
+            self._snapshot_route_progress()
+            self._start_orbit()
+        elif guard.phase == 'DRIFTING' and distance > guard.radius:
+            self._restart_guard('RETURNING')
+            x, y = guard.center
+            point = (x, y, math.atan2(y - self.state.y, x - self.state.x), guard.speed)
+            self.route_progress = RouteProgress([point], APPROACH_WAYPOINT_RADIUS,
+                                                max_speed=self.model.velocity_max, frame_id=self.frame)
+            self.goal, self.desired_speed_mps = point[:3], guard.speed
+            self._publish_reference()
+            self._planning()
+
+    # 航控确认到点停稳：原航路到终点、或随漂回位到中心时转入随漂；绕圆值守若在终点停了下来（没来得及在半径上切入），
+    # 从值守中心开始绕圆。
+    def _guard_arrived(self):
+        guard = self.guard
+        if self.route_progress is not None:
+            self.route_progress.finish()
+        if guard.phase == 'ROUTE':
+            self._snapshot_route_progress()
+        if guard.mode == GUARD_ORBIT:
+            self._restart_guard('ORBITING')
+            self._start_orbit()
+            return
+        self._restart_guard('DRIFTING')
+        # 随漂时发非活动参考：航控关闭这一段并零推力，船随漂；goal 留着，表示任务还在、可被取消。
+        self.goal = (*guard.center, self.state.psi if self.state is not None else 0.)
+        self._publish_reference()
+
+    # 开始绕圆：从船当前相对圆心的方位起，按绕圆方向生成两圈航点交给航路进度。原航路终段正在执行时不换任务号，
+    # 旧的终段轨迹先留着，直到新规划出来（参考不再是终段，航控不会按它到点结束）。
+    def _start_orbit(self):
+        guard = self.guard
+        guard.phase = 'ORBITING'
+        guard.lap_points = orbit_point_count(guard.radius, self.config['navigation.guard_orbit_spacing'])
+        start = entry_angle(guard.center, self.state.x, self.state.y, self.state.psi)
+        points = orbit_points(guard.center, guard.radius, start, guard.clockwise, guard.lap_points,
+                              ORBIT_LAPS, guard.speed)
+        guard.angle = math.atan2(points[-1][1] - guard.center[1], points[-1][0] - guard.center[0])
+        self.route_progress = RouteProgress(points, self.config['navigation.guard_orbit_waypoint_radius'],
+                                            max_speed=self.model.velocity_max, frame_id=self.frame)
+        self._terminal_reference_sequence = None
+        self.goal, self.desired_speed_mps = points[0][:3], guard.speed
+        self.mode, self.reason = 'ORBITING', guard.reason
+        self.version += 1
+        self.route = np.empty((0, 3))
+        self.worker.invalidate()
+        self._publish_reference()
+        self._planning()
+
+    # 绕圆剩下的航点不足一圈时接上一圈，绕圆一直不进终段，航控也就不会到点结束。
+    def _extend_orbit(self):
+        guard, progress = self.guard, self.route_progress
+        if guard is None or guard.phase != 'ORBITING' or progress is None or len(progress.remaining) > guard.lap_points:
+            return
+        more = orbit_points(guard.center, guard.radius, guard.angle, guard.clockwise, guard.lap_points, 1, guard.speed)
+        guard.angle = math.atan2(more[-1][1] - guard.center[1], more[-1][0] - guard.center[0])
+        self.route_progress = RouteProgress(progress.remaining + tuple(more), progress.radius,
+                                            max_speed=self.model.velocity_max, frame_id=self.frame)
 
     # 靠离泊入口：全部校验通过后才改任务。靠泊先按单航点航路去泊前点，到点后再平移；离泊直接开始平移。
     def _berth(self, request, response):
@@ -616,6 +721,9 @@ class DecisionNode(NavigationInputs):
 
     def _snapshot_route_progress(self):
         progress = self.route_progress
+        # 进入绕圆、随漂之后航路进度换成了绕圆航点或回位点，对外的进度摘要停在原航路走完时的样子。
+        if self.guard is not None and self.guard.phase != 'ROUTE':
+            return
         if progress is not None:
             self.route_summary = dict(waypoint_count=len(progress.points),
                 waypoint_index=progress.index, passed_waypoints=progress.passed_count,
@@ -629,6 +737,8 @@ class DecisionNode(NavigationInputs):
                 self.state.stamp, self.now_seconds(), self.config['navigation.state_timeout']):
             return
         if progress.update(self.state):
+            self._extend_orbit()
+            progress = self.route_progress
             self.goal, self.desired_speed_mps = progress.remaining[0][:3], progress.remaining[0][3]
             # A waypoint is a planning revision, not a new control task. Keep the
             # safe existing reference while the worker computes the next one.
@@ -687,6 +797,9 @@ class DecisionNode(NavigationInputs):
             return
         if self.berth_task is not None and self.berth_task.phase != 'APPROACH':
             # PREPARE 阶段虽是 NAVIGATE 模式，但目标是平移终点，不能按普通导航去规划。
+            return
+        if self.guard is not None and self.guard.phase == 'DRIFTING':
+            # 随漂时零推力，不规划；漂出半径后换成回位任务再规划。
             return
         if self.goal is None or self.state is None or self.grid is None:
             return
@@ -761,13 +874,17 @@ class DecisionNode(NavigationInputs):
         # PREPARE 阶段任务还在（goal 不为空），但发给航控的是非活动参考：航控零推力等待，
         # 也不会拿还没切过来的粗格地图去判当前船体压到障碍。平移开始时换新的任务号。
         preparing = self.berth_task is not None and self.berth_task.phase == 'PREPARE'
+        # 随漂阶段同样发非活动参考，航控零推力。
+        drifting = self.guard is not None and self.guard.phase == 'DRIFTING'
+        # 只有定点保持要航控在终点接管值守；绕圆、随漂由决策在终点换阶段，航控按普通终点到点结束。
+        hold_guard = self.guard_on_arrival and self.guard is None
         message = NavigationReference(
             planner_session=self.session, control_session=self.peers['control'].session,
             perception_session=self.peers['perception'].session,
             task_id=self.task_id, revision=self.version, sequence=self.sequence,
-            active=(self.goal is not None and not preparing) or self.motion_mode == 'BRAKE',
+            active=(self.goal is not None and not preparing and not drifting) or self.motion_mode == 'BRAKE',
             motion_mode=self.motion_mode, state=self.mode, reason=self.reason,
-            guard_on_arrival=self.guard_on_arrival,
+            guard_on_arrival=hold_guard,
             guard_heading_enabled=self.guard_heading_enabled, guard_heading=self.guard_heading,
             parameters_json=json.dumps(self.config, sort_keys=True))
         message.header.stamp = self.get_clock().now().to_msg()
@@ -786,7 +903,7 @@ class DecisionNode(NavigationInputs):
                 and self.trajectory is not None and self.trajectory.goal is not None)
             if not message.pass_through and self._terminal_reference_sequence is None:
                 self._terminal_reference_sequence = self.sequence
-            message.guard_on_arrival = self.guard_on_arrival and not message.pass_through
+            message.guard_on_arrival = hold_guard and not message.pass_through
         self.reference_pub.publish(message)
 
     # 先验证会话并处理取消确认，再允许当前任务报告更新决策状态。
@@ -837,7 +954,7 @@ class DecisionNode(NavigationInputs):
             self._publish_global_path(self.get_clock().now().to_msg())
             self.trajectory_pub.publish(make_path(self.route, self.frame, self.get_clock().now().to_msg()))
             self._publish_reference()
-        if self.guard_on_arrival and message.task_finished:
+        if self.guard_on_arrival and self.guard is None and message.task_finished:
             # An older/non-guard-capable controller must not silently turn a
             # persistent task into an ordinary completed voyage.
             self.counters['unexpected_guard_completion'] += 1
@@ -863,6 +980,9 @@ class DecisionNode(NavigationInputs):
             # 离泊平移到点，要转到的艏向与平移保持的艏向差得多：在离泊点原地转艏，转完停稳才算完成。
             self.berth_task.turning = True
             self._enter_prepare()
+        elif message.task_finished and self.goal is not None and self.guard is not None:
+            # 绕圆、随漂值守：到点停稳只是换阶段，整项任务一直执行到取消、停船或新任务。
+            self._guard_arrived()
         elif message.task_finished and self.goal is not None:
             if self.route_progress is not None:
                 self.route_progress.finish()
@@ -899,6 +1019,7 @@ class DecisionNode(NavigationInputs):
         self._apply_parameters()
         self._consume_odom()
         self._update_route_progress()
+        self._update_guard()
         self._update_costmap_profile()
         self._advance_prepare()
         self._consume_plan()
@@ -927,6 +1048,13 @@ class DecisionNode(NavigationInputs):
             if self.goal is not None or self.motion_mode == 'BRAKE':
                 if report.state != 'WAITING_REFERENCE' or self.trajectory is not None or not reason:
                     mode, reason = report.state, report.reason
+        guard = self.guard
+        if guard is not None and guard.phase != 'ROUTE' and self.goal is not None:
+            # 绕圆、随漂进入值守后对外一律报 GUARDING（航路适配器据此确认到达、发 0052），原因里带上阶段；
+            # 当前这段的航控状态不是正常航行时（如受阻、等参考）也附上。
+            current = report is not None and report.task_id == self.task_id
+            detail = '' if not current or mode in (guard.phase, 'NAVIGATING') else f'; {mode}: {reason}'
+            mode, reason = 'GUARDING', f'{guard.phase}: {guard.reason}{detail}'
         if (self.goal is not None or self.motion_mode == 'BRAKE') and not self.peers_ready('control', 'perception'):
             mode, reason = 'WAITING_MODULE', 'Waiting for onboard modules'
         self.status_pub.publish(String(data=json.dumps(dict(
@@ -935,6 +1063,7 @@ class DecisionNode(NavigationInputs):
             current_task_id=self.task_id,
             motion_mode=self.motion_mode, guard_on_arrival=self.guard_on_arrival,
             guard_heading_enabled=self.guard_heading_enabled, guard_heading=self.guard_heading,
+            guard=None if guard is None else guard.summary(),
             desired_speed_mps=self.desired_speed_mps,
             costmap_profile=self.costmap_profile,
             berth=None if self.berth_task is None else dict(

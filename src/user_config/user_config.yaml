@@ -11,9 +11,9 @@ robots_config:
     robot1_path_planner: "astar"
     robot1_trajectory_planner: "adrc"
     robot1_controller: "adrc"
-    # 联调初始泊位（现场给定）：船就在泊位中心，berthCenterLat 39.941483710845375、berthCenterLon 116.33994070434356，
-    # 按 LaDDS 桥 route.yaml 的原点换算为地图 (487.998, -400.415)。原为 23.0, -10.0。
-    # 船头朝北（robot1_yaw π/2），左舷靠西侧码头。离泊点 39.94148371、116.34016105 在正东 18.8 米：
+    # 联调初始泊位：船就在泊位中心，berthCenterLat 38.830842、berthCenterLon 118.079308（2026-11-10 起，原为
+    # 39.941483710845375、116.33994070434356），LaDDS 桥 route.yaml 的原点是按它反推的，换算为地图 (487.998, -400.415)。原为 23.0, -10.0。
+    # 船头朝北（robot1_yaw π/2），左舷靠西侧码头。离泊点 38.83084201、118.07952488 在正东 18.8 米：
     # 离泊时保持艏向向右舷横移过去，到点后原地转到报文的 berthHeading（现场填 90，即转到船头朝东）。船头朝南时改成 -1.5707963。
     robot1_x_pos: "487.998"
     robot1_y_pos: "-400.415"
