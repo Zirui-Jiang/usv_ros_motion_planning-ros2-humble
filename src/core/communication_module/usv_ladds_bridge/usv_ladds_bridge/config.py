@@ -32,6 +32,16 @@ class BridgeConfig:
     terminate_receive_topic: str = ""
     # 0221 目标跟踪；为空时不订阅。
     track_receive_topic: str = ""
+    # 0014 推进设备权限切换、0093 规划参数查询/控制（1123 版）；为空时不订阅。0093 的应答发回同一主题，
+    # 所以它可以同时出现在 extra_send_topics 里（只有它可以）。
+    permission_receive_topic: str = ""
+    param_receive_topic: str = ""
+    # 0153 物标接收（1130 版）：前端添加、删除、查询的浮标和禁航区；为空时不订阅。查询的回复（0154）走通用发送通道，
+    # 所以订阅 0153 时 marker_reply_topic 必须在 extra_send_topics 里。
+    marker_receive_topic: str = ""
+    marker_reply_topic: str = "0154"
+    # 0153 禁航区画进障碍栅格时向外扩的米数，与 usv_ladds_route 的 keepout_margin 取同一个值；浮标按威胁半径画、不外扩。
+    marker_keepout_margin: float = 5.0
     berth_receive_topic: str = ""
     ownship_receive_topic: str = "0411"
     obstacle_receive_topic: str = "0141"
@@ -115,6 +125,11 @@ class BridgeConfig:
             position_hold_receive_topic=str(values.get("position_hold_receive_topic", "")),
             terminate_receive_topic=str(values.get("terminate_receive_topic", "")),
             track_receive_topic=str(values.get("track_receive_topic", "")),
+            permission_receive_topic=str(values.get("permission_receive_topic", "")),
+            param_receive_topic=str(values.get("param_receive_topic", "")),
+            marker_receive_topic=str(values.get("marker_receive_topic", "")),
+            marker_reply_topic=str(values.get("marker_reply_topic", "0154")),
+            marker_keepout_margin=float(values.get("marker_keepout_margin", 5.0)),
             berth_receive_topic=str(values.get("berth_receive_topic", "")),
             ownship_receive_topic=str(values.get("ownship_receive_topic", "0411")),
             obstacle_receive_topic=str(values.get("obstacle_receive_topic", "0141")),
@@ -311,7 +326,8 @@ class BridgeConfig:
         if self.segment_send_topic in receive_topics | {self.full_route_receive_topic}:
             raise ValueError("segment_send_topic must not be a receive topic")
 
-    # 0331 不能与其它接收主题重复；通用发送主题不能是接收主题，否则会收到自己发的报文。
+    # 0331 等接收主题互不重复；通用发送主题不能是接收主题，否则会收到自己发的报文。例外是 0093：请求和应答同一主题，
+    # 航路适配节点按内容认出并丢掉收到的自己的应答。
     def _validate_protocol_topics(self) -> None:
         receive_topics = {
             self.receive_topic,
@@ -321,7 +337,8 @@ class BridgeConfig:
             self.obstacle_receive_topic,
             self.full_route_receive_topic,
         }
-        for name in ("position_hold_receive_topic", "terminate_receive_topic", "track_receive_topic"):
+        for name in ("position_hold_receive_topic", "terminate_receive_topic", "track_receive_topic",
+                     "permission_receive_topic", "param_receive_topic", "marker_receive_topic"):
             topic = getattr(self, name)
             if not topic:
                 continue
@@ -331,8 +348,16 @@ class BridgeConfig:
                 raise ValueError(f"{name} must be different from the other receive topics")
             receive_topics = receive_topics | {topic}
         for topic in split_topics(self.extra_send_topics):
-            if topic in receive_topics:
+            if topic in receive_topics and topic != self.param_receive_topic:
                 raise ValueError(f"extra_send_topics must not contain receive topic {topic}")
+        # 订了 0153 就要能回 0154：回复主题须登记在通用发送主题里，否则查询的回复发不出去。
+        if self.marker_receive_topic and self.marker_reply_topic not in split_topics(self.extra_send_topics):
+            raise ValueError(
+                f"marker_reply_topic {self.marker_reply_topic!r} must be listed in extra_send_topics "
+                "when marker_receive_topic is set"
+            )
+        if not math.isfinite(self.marker_keepout_margin) or self.marker_keepout_margin < 0.0:
+            raise ValueError("marker_keepout_margin must be finite and non-negative")
 
     # 障碍栅格参数：分辨率、半径和系数必须为正的有限数，超时为 0 表示不清空。
     def _validate_obstacle_grid(self) -> None:
@@ -474,10 +499,19 @@ def receive_channel(
     position_hold_topic: str = "",
     terminate_topic: str = "",
     track_topic: str = "",
+    permission_topic: str = "",
+    param_topic: str = "",
+    marker_topic: str = "",
 ) -> Optional[str]:
     """Route by transport metadata; preserve generic bridge when stop is disabled."""
+    if marker_topic and topic == marker_topic:
+        return "marker"
     if track_topic and topic == track_topic:
         return "track"
+    if permission_topic and topic == permission_topic:
+        return "permission"
+    if param_topic and topic == param_topic:
+        return "param"
     if position_hold_topic and topic == position_hold_topic:
         return "position_hold"
     if terminate_topic and topic == terminate_topic:

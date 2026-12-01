@@ -126,3 +126,36 @@ def test_emergency_stop_needs_no_content():
             node.destroy_node()
     finally:
         rclpy.shutdown()
+
+
+# 1123 版的 0014、0093 原文照转到各自的话题，交给航路适配节点。
+def test_permission_and_param_topics_are_forwarded():
+    prefix = "/rx_" + uuid.uuid4().hex[:8]
+    rclpy.init(args=["--ros-args", "-p", 'permission_receive_topic:="0014"', "-p", 'param_receive_topic:="0093"',
+                     "-p", 'extra_send_topics:="0093"',
+                     "-p", f"ownship_json_topic:={prefix}/ownship", "-p", f"ownship_output_topic:={prefix}/odom",
+                     "-p", f"obstacle_output_topic:={prefix}/targets", "-p", f"obstacle_json_topic:={prefix}/obstacle"])
+    try:
+        client = FakeClient()
+        node = LaDDSInboundNode(tcp_client_factory=lambda **_settings: client)
+        helper = rclpy.create_node("permission_helper")
+        permissions, params = [], []
+        helper.create_subscription(String, "/ladds/permission_rx", lambda message: permissions.append(message.data), 10)
+        helper.create_subscription(String, "/ladds/param_rx", lambda message: params.append(message.data), 10)
+        executor = SingleThreadedExecutor()
+        executor.add_node(node)
+        executor.add_node(helper)
+        try:
+            assert spin_until(executor, lambda: node.count_subscribers("/ladds/param_rx") > 0)
+            client.incoming += [Packet(1, "0014", b'{"content":{"driveMode":255,"switchMode":3}}'),
+                                Packet(1, "0093", b'{"content":{"paramOp":0}}')]
+            assert spin_until(executor, lambda: len(permissions) == 1 and len(params) == 1)
+            assert permissions == ['{"content":{"driveMode":255,"switchMode":3}}']
+            assert params == ['{"content":{"paramOp":0}}']
+        finally:
+            executor.shutdown()
+            helper.destroy_node()
+            node.close()
+            node.destroy_node()
+    finally:
+        rclpy.shutdown()

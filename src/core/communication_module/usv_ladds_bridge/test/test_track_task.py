@@ -46,6 +46,27 @@ def test_relative_bearing_is_clockwise_from_the_target_bow(bearing, forward, lef
     assert (order.forward, order.left) == (pytest.approx(forward, abs=1e-3), pytest.approx(left, abs=1e-3))
 
 
+# directType：没带按相对跟踪；1 为绝对跟踪，方位按真方位（正北为 0、顺时针），偏移换成以正北为船头的北、西，
+# 换算与相对跟踪相同；0 和 1 的两条任务内容不同。
+def test_direct_type_selects_relative_or_absolute_tracking():
+    relative = _parse()
+    assert relative.track.direct_type is None and not relative.track.absolute
+    assert _parse(directType=0).track.direct_type == 0 and not _parse(directType=0).track.absolute
+    absolute = _parse(directType=1, maintainDistance=40, relativeDirect=90)
+    assert absolute.track.absolute and absolute.track.direct_type == 1
+    # 真方位 90 度：目标正东 40 米，即向北 0、向西 -40。
+    assert (absolute.track.forward, absolute.track.left) == (pytest.approx(0.0, abs=1e-9), pytest.approx(-40.0))
+    assert absolute.fingerprint != _parse(directType=0, maintainDistance=40, relativeDirect=90).fingerprint
+
+
+@pytest.mark.parametrize("value", [2, -1, "1", 1.0, True])
+def test_invalid_direct_type_is_rejected(value):
+    with pytest.raises(ValueError, match="directType"):
+        _parse(directType=value)
+    with pytest.raises(ValueError, match="clockwise from true north"):
+        _parse(directType=1, relativeDirect=400)
+
+
 # 360 度与 0 度是同一个方位；裸 JSON（不带 content 外壳）也收。
 def test_bare_json_and_full_circle():
     task = parse_track(json.dumps(_body(relativeDirect=360)), ORIGIN)
@@ -120,20 +141,41 @@ def test_receive_topic_configuration():
         BridgeConfig.from_mapping({"track_receive_topic": "0221", "extra_send_topics": "0001,0221"})
 
 
+# 1123 版的 0014、0093：各分到自己的通道；不能与其它接收主题重复。0093 的应答发回同一主题，
+# 所以只有它可以同时出现在通用发送主题里，0014 不行。
+def test_permission_and_param_topics():
+    config = BridgeConfig.from_mapping({"stop_receive_topic": "0332", "permission_receive_topic": "0014",
+                                        "param_receive_topic": "0093", "extra_send_topics": "0001,0093"})
+    assert receive_channel("0014", config.receive_topic, config.stop_receive_topic,
+                           permission_topic=config.permission_receive_topic,
+                           param_topic=config.param_receive_topic) == "permission"
+    assert receive_channel("0093", config.receive_topic, config.stop_receive_topic,
+                           permission_topic=config.permission_receive_topic,
+                           param_topic=config.param_receive_topic) == "param"
+    defaults = BridgeConfig.from_mapping({})
+    assert defaults.permission_receive_topic == defaults.param_receive_topic == ""
+    with pytest.raises(ValueError, match="param_receive_topic must be different"):
+        BridgeConfig.from_mapping({"permission_receive_topic": "0014", "param_receive_topic": "0014"})
+    with pytest.raises(ValueError, match="extra_send_topics"):
+        BridgeConfig.from_mapping({"permission_receive_topic": "0014", "extra_send_topics": "0014"})
+
+
 # 0236 的目标跟踪形式：批号、距离、方位原样回；任务类型由调用方给（航路适配器传与 0234 相同的 32）。
 def test_track_feedback():
     assert make_track_feedback(7, 50.0, 180.0, 3, 1001) == {
         "taskState": 1, "cmdNum": 3, "platform": 1001, "taskType": TARGET_TRACKING, "batch": 7,
         "maintainDistance": 50.0, "relativeDirect": 180.0}
     finished = make_track_feedback(7, 50.0, 180.0, 4, 1001, TASK_FINISHED, EXECUTION_TRACK_TARGET)
-    assert (finished["taskState"], finished["taskType"]) == (2, 32)
+    assert (finished["taskState"], finished["taskType"]) == (2, 32) and "directType" not in finished
+    # 0221 带了 directType 才原样带回。
+    assert make_track_feedback(7, 50.0, 90.0, 5, 1001, direct_type=1)["directType"] == 1
 
 
-# 0238：局部路径换成经纬度，最多 20 个点，首尾保留；耗时取整到毫秒，无效时为 0；没有路径时 count 为 0。
+# 0238：局部路径换成经纬度，最多 5 个点，首尾保留；耗时取整到毫秒，无效时为 0；没有路径时 count 为 0。
 def test_track_path():
     path = [(float(x), 2.0 * x) for x in range(50)]
     content = make_track_path(path, 12.6, ORIGIN, 1001)
-    assert content["platform"] == 1001 and content["count"] == 20 == len(content["points"])
+    assert content["platform"] == 1001 and content["count"] == 5 == len(content["points"])
     assert content["elapsedTime"] == 13
     first = ORIGIN.to_local(content["points"][0]["latitude"], content["points"][0]["longitude"])
     last = ORIGIN.to_local(content["points"][-1]["latitude"], content["points"][-1]["longitude"])

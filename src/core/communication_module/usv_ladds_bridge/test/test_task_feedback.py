@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from common.geodesy import GeoReference
-from usv_ladds_bridge.task_feedback import (make_execution, make_hold_feedback, make_path_feedback, make_permission,
+from usv_ladds_bridge.task_feedback import (describe_abort, make_execution, make_hold_feedback, make_path_feedback, make_permission,
                                             make_platform_status,
                                             make_receipt, make_route_execution, make_trajectory_feedback,
                                             route_remaining, sample_path, track_error)
@@ -24,8 +24,23 @@ ROUTE = (point(1000.0, 0.0), point(1000.0, 1000.0, 20.0), point(2000.0, 1000.0, 
 def test_receipt_and_execution_field_names_follow_the_document():
     assert make_receipt(True) == {"state": 1} and make_receipt(False) == {"state": 0}
     assert make_execution(False, 2, 3, True, False) == {
-        "taskState": 1, "taskType": 2, "taskPointIndex": 3, "trackErrorAlarm": 1, "isAvoidingObstacle": 0}
+        "taskState": 1, "taskType": 2, "taskPointIndex": 3, "trackErrorAlarm": 1, "isAvoidingObstacle": 0,
+        "errorInfo": ""}
     assert make_execution(True, 7, 1, False, True)["taskState"] == 2
+    # 0211 的 0 修改航路原样报 0。
+    assert make_execution(False, 0, 0, False, False)["taskType"] == 0
+
+
+# 异常结束：taskState 3，errorInfo 带说明；认识的原因换成中文，决策给的细节附在后面，不认识的原样上报。
+def test_abnormal_end_reports_state_3_with_error_info():
+    failed = make_execution(True, 16, 2, False, False, "靠离泊失败")
+    assert (failed["taskState"], failed["errorInfo"]) == (3, "靠离泊失败")
+    assert describe_abort("BERTH_FAILED") == "靠离泊失败"
+    assert describe_abort("MODULE_RESTART: control restarted; submit a new goal") == (
+        "感知或航控模块重启，任务中断：control restarted; submit a new goal")
+    assert describe_abort("Navigation decision session changed") == "决策模块重启，任务中断"
+    assert describe_abort("something new") == "something new"
+    assert describe_abort("") == "任务异常结束（原因未知）"
 
 
 def test_path_feedback_keeps_point_types_and_speeds():

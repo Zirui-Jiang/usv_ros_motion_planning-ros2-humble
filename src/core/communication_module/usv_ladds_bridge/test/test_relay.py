@@ -500,6 +500,9 @@ def test_relay_protocol_topic_arguments():
                                    "--extra-send-topics", "0001, 0234,"])
     assert parsed.position_hold_receive_topic == "0331"
     assert split_topics(parsed.extra_send_topics) == ("0001", "0234")
+    assert _parser().parse_args(["--library", "LaDDS.dll"]).marker_receive_topic == ""
+    parsed = _parser().parse_args(["--library", "LaDDS.dll", "--marker-receive-topic", "0153"])
+    assert parsed.marker_receive_topic == "0153"
 
 
 def test_relay_thrust_topic_argument_is_optional():

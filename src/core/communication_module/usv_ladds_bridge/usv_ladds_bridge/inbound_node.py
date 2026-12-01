@@ -1,4 +1,5 @@
-"""LaDDS 接收节点 usv_ladds_rx：订 0211/0331/0332/0212 任务和 0254 完整航路，0411 解成内部 odom，0141 画成障碍栅格。"""
+"""LaDDS 接收节点 usv_ladds_rx：订 0211/0331/0332/0212/0221 任务、0235/0014/0093 命令和 0254 完整航路，
+0411 解成内部 odom，0141 画成障碍栅格；0153 物标（浮标、禁航区）记在本节点、画进同一张栅格，查询时回 0154。"""
 
 from __future__ import annotations
 
@@ -23,7 +24,10 @@ from .config import (
     receive_channel,
     split_topics,
 )
+from .envelope import SEND_PLATFORM
 from .ladds_client import LaDDSClient
+from .marker_task import (ADD, DELETE, MARKER_TYPE_NAMES, MarkerBook, describe_marker, make_marker_list,
+                          parse_marker_command)
 from .obstacle_grid import ObstacleDisc, parse_obstacle_message, rasterize, target_discs
 from .ownship import odometry_from_ownship_payload, parse_ownship_payload
 from common.geodesy import GeoReference
@@ -61,6 +65,9 @@ class LaDDSInboundNode(Node):
         self._keepout_margin = 0.0
         self._last_discs: tuple = ()
         self._grid_anchor: Optional[tuple[float, float]] = None
+        # 0153 添加的物标（浮标、禁航区）：与任务无关，一直画在栅格里，直到 0153 删除或本节点重启；0154 的回复经通用发送通道发出。
+        self._markers = MarkerBook()
+        self._topic_tx_publisher = None
 
         try:
             self.bridge_config = self._read_config()
@@ -113,6 +120,12 @@ class LaDDSInboundNode(Node):
         self._track_rx_publisher = self.create_publisher(
             String, "/ladds/track_rx", config.queue_depth
         )
+        self._permission_rx_publisher = self.create_publisher(
+            String, "/ladds/permission_rx", config.queue_depth
+        )
+        self._param_rx_publisher = self.create_publisher(
+            String, "/ladds/param_rx", config.queue_depth
+        )
         self._berth_rx_publisher = self.create_publisher(
             String, "/ladds/berth_rx", config.queue_depth
         )
@@ -125,6 +138,17 @@ class LaDDSInboundNode(Node):
         self._info_rx_publisher = self.create_publisher(
             String, "/ladds/rx_info", config.queue_depth
         )
+        if config.marker_receive_topic:
+            # 0154 交给 usv_ladds_tx 的通用发送通道，由它补 head 后发出。
+            self._topic_tx_publisher = self.create_publisher(
+                String, "/ladds/topic_tx", config.queue_depth
+            )
+            self.get_logger().info(
+                f"{config.marker_receive_topic} markers: buoys drawn at threatingRadius, keep-out areas "
+                f"expanded by {config.marker_keepout_margin:g} m"
+                + ("" if config.obstacle_grid_topic else " (no obstacle grid configured; markers are only recorded)")
+                + f"; queries answered on {config.marker_reply_topic}"
+            )
         odom_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self._odom_publisher = None
         if config.ownship_output_topic:
@@ -298,6 +322,9 @@ class LaDDSInboundNode(Node):
             anchor=self._ownship_xy,
             keepouts=self._keepouts,
             keepout_margin=self._keepout_margin,
+            marker_discs=self._markers.discs(config.obstacle_default_radius),
+            marker_keepouts=self._markers.polygons(),
+            marker_margin=config.marker_keepout_margin,
         )
         message = OccupancyGrid()
         stamp = self.get_clock().now().to_msg()
@@ -332,9 +359,9 @@ class LaDDSInboundNode(Node):
         if self._grid_publisher is not None:
             self._publish_obstacle_grid(self._last_discs)
 
-    # 有禁航区时，船位离上一张栅格的中心超过四分之一窗口就重画，免得 0141 不来时禁航区停在旧窗口里。
+    # 有禁航区或 0153 物标时，船位离上一张栅格的中心超过四分之一窗口就重画，免得 0141 不来时它们停在旧窗口里。
     def _refresh_keepout_window(self) -> None:
-        if not self._keepouts or self._grid_publisher is None or self._ownship_xy is None:
+        if (not self._keepouts and not len(self._markers)) or self._grid_publisher is None or self._ownship_xy is None:
             return
         anchor = self._grid_anchor
         quarter = self.bridge_config.obstacle_grid_max_size / 4.0
@@ -368,6 +395,8 @@ class LaDDSInboundNode(Node):
         finally:
             self._report_dropped_messages(client)
 
+        # 前端一次下发若干条 0153：这一批收完再重画一次栅格。
+        markers_changed = False
         for packet in packets:
             bytes_message = UInt8MultiArray()
             bytes_message.data = list(packet.payload)
@@ -406,8 +435,19 @@ class LaDDSInboundNode(Node):
                 position_hold_topic=config.position_hold_receive_topic,
                 terminate_topic=config.terminate_receive_topic,
                 track_topic=config.track_receive_topic,
+                permission_topic=config.permission_receive_topic,
+                param_topic=config.param_receive_topic,
+                marker_topic=config.marker_receive_topic,
             )
-            if channel == "position_hold":
+            if channel == "marker":
+                markers_changed = self._on_marker(decoded) or markers_changed
+            elif channel == "permission":
+                self.get_logger().info(f"收到 {packet.topic} 推进设备权限切换，交给航路适配节点")
+                self._permission_rx_publisher.publish(text_message)
+            elif channel == "param":
+                # 0093 的应答也发在这个主题上，收到自己发的应答由航路适配节点认出来丢掉；这里不逐包打日志。
+                self._param_rx_publisher.publish(text_message)
+            elif channel == "position_hold":
                 self.get_logger().info(f"收到 {packet.topic} 定点位控，交给航路适配节点")
                 self._position_hold_rx_publisher.publish(text_message)
             elif channel == "terminate":
@@ -430,6 +470,47 @@ class LaDDSInboundNode(Node):
                 self.get_logger().warning(
                     f"Ignoring unconfigured DDS text topic: {packet.topic!r}"
                 )
+        if markers_changed and self._grid_publisher is not None:
+            self._publish_obstacle_grid(self._last_discs)
+
+    # 一条 0153：添加、删除改物标表（返回 True，调用方重画栅格）；查询立刻回一条 0154。坏包只记日志，物标表不变。
+    def _on_marker(self, text: str) -> bool:
+        config = self.bridge_config
+        topic = config.marker_receive_topic
+        try:
+            command = parse_marker_command(text, self._origin)
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            self.get_logger().warning(f"{topic} 物标指令无效，已丢弃：{_short_error(exc)}")
+            return False
+        for note in command.warnings:
+            self.get_logger().warning(f"{topic}：{note}")
+        markers = self._markers
+        if command.command == ADD:
+            marker = command.marker
+            replaced = markers.add(marker)
+            self.get_logger().info(
+                f"{topic} {'覆盖' if replaced else '添加'}物标 markId {marker.mark_id}"
+                f"（{describe_marker(marker, config.obstacle_default_radius)}），现有 {len(markers)} 个物标"
+            )
+            return True
+        if command.command == DELETE:
+            if markers.delete(command.delete_id):
+                self.get_logger().info(f"{topic} 删除物标 markId {command.delete_id}，现有 {len(markers)} 个物标")
+                return True
+            self.get_logger().warning(
+                f"{topic} 删除物标 markId {command.delete_id}：没有这个物标（现有 {len(markers)} 个），不做改动"
+            )
+            return False
+        found = markers.query(command.search_type)
+        platform = SEND_PLATFORM if command.platform is None else command.platform
+        reply = make_marker_list(platform, found)
+        self._topic_tx_publisher.publish(String(data=json.dumps(
+            {"topic": config.marker_reply_topic, "content": reply}, ensure_ascii=False)))
+        self.get_logger().info(
+            f"{topic} 查询物标（{MARKER_TYPE_NAMES[command.search_type]}），"
+            f"回 {config.marker_reply_topic}：{len(found)} 个"
+        )
+        return False
 
     def _report_dropped_messages(self, client: Any) -> None:
         try:
@@ -494,6 +575,9 @@ def _create_client(
         position_hold_receive_topic=config.position_hold_receive_topic,
         terminate_receive_topic=config.terminate_receive_topic,
         track_receive_topic=config.track_receive_topic,
+        permission_receive_topic=config.permission_receive_topic,
+        param_receive_topic=config.param_receive_topic,
+        marker_receive_topic=config.marker_receive_topic,
         berth_receive_topic=config.berth_receive_topic,
         ownship_receive_topic=config.ownship_receive_topic,
         obstacle_receive_topic=config.obstacle_receive_topic,

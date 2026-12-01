@@ -10,6 +10,9 @@ $routeTopics = @{
     PositionHoldReceiveTopic = '0331'
     TerminateReceiveTopic = '0235'
     TrackReceiveTopic    = '0221'
+    PermissionReceiveTopic = '0014'
+    ParamReceiveTopic    = '0093'
+    MarkerReceiveTopic   = '0153'
     BerthReceiveTopic    = '0212'
     FullRouteReceiveTopic = '0254'
     OwnshipReceiveTopic  = '0411'
@@ -21,7 +24,8 @@ $routeTopics = @{
     ThrustSendTopic      = '0054'
     OwnshipSendTopic     = '0411'
     ObstacleSendTopic    = '0141'
-    # 任务回报 0001、0234、0236、0237、0238（目标跟踪路径反馈），推进设备权限状态 0612，平台状态 0012，和发给 CCS 平台的四条报文。
-    ExtraSendTopics      = '0001,0234,0236,0237,0238,0612,0012,COLTYP,OSBHV,OSCA,OSJET'
+    # 任务回报 0001、0234、0236、0237、0238（目标跟踪路径反馈），推进设备权限状态 0612，平台状态 0012，
+    # 0093 规划参数应答（与请求同一主题），0154 物标列表（回 0153 查询），和发给 CCS 平台的四条报文。
+    ExtraSendTopics      = '0001,0234,0236,0237,0238,0612,0012,0093,0154,COLTYP,OSBHV,OSCA,OSJET'
 }
 & $relay @routeTopics @args

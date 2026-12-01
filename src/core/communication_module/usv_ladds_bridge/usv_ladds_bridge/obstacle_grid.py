@@ -3,9 +3,10 @@
 
 Target latitude/longitude are converted with the same ``GeoReference`` that
 decodes 0411 into odometry, so obstacles and the vessel share one map frame.
-Each target becomes a filled disc, keep-out polygons of the current task are
-filled in as well, and every packet yields a complete grid that replaces the
-previous one. This module has no ROS dependency.
+Each target becomes a filled disc, keep-out polygons of the current task and
+the buoys and keep-out areas added by 0153 are filled in as well, and every
+packet yields a complete grid that replaces the previous one. This module has
+no ROS dependency.
 """
 from __future__ import annotations
 
@@ -141,6 +142,9 @@ def rasterize(
     anchor: Optional[Tuple[float, float]] = None,
     keepouts: Sequence[Sequence[Tuple[float, float]]] = (),
     keepout_margin: float = 0.0,
+    marker_discs: Sequence[ObstacleDisc] = (),
+    marker_keepouts: Sequence[Sequence[Tuple[float, float]]] = (),
+    marker_margin: float = 0.0,
 ) -> ObstacleGrid:
     """Draw discs and keep-out polygons into one grid that replaces the previous one.
 
@@ -148,31 +152,41 @@ def rasterize(
     centred on ``anchor`` (normally the latest 0411 position, otherwise the
     first disc or polygon). Without either, one free cell still gives the
     costmap a valid map so that the previous obstacles are cleared.
+    ``marker_discs`` and ``marker_keepouts`` (0153 buoys and keep-out areas)
+    are drawn the same way; markers outside the window are not counted in
+    ``dropped``, which only reports 0141 targets.
     """
     if anchor is None:
-        anchor = (discs[0].x, discs[0].y) if discs else (keepouts[0][0] if keepouts else (0.0, 0.0))
+        firsts = [(disc.x, disc.y) for disc in (*discs, *marker_discs)]
+        firsts += [polygon[0] for polygon in (*keepouts, *marker_keepouts)]
+        anchor = firsts[0] if firsts else (0.0, 0.0)
     half = max_size / 2.0
     low_x, high_x = anchor[0] - half, anchor[0] + half
     low_y, high_y = anchor[1] - half, anchor[1] + half
-    inside = [
-        disc for disc in discs
-        if disc.x + disc.radius > low_x and disc.x - disc.radius < high_x
-        and disc.y + disc.radius > low_y and disc.y - disc.radius < high_y
-    ]
+
+    def overlaps(disc: ObstacleDisc) -> bool:
+        return (disc.x + disc.radius > low_x and disc.x - disc.radius < high_x
+                and disc.y + disc.radius > low_y and disc.y - disc.radius < high_y)
+
+    inside = [disc for disc in discs if overlaps(disc)]
     dropped = len(discs) - len(inside)
+    inside += [disc for disc in marker_discs if overlaps(disc)]
     # 与窗口相交的禁航区；窗口外的等船开近了再画（船位每走过四分之一窗口，接收节点就重画一次）。
-    boxes = [bounds(polygon, keepout_margin) for polygon in keepouts]
-    areas = [(polygon, box) for polygon, box in zip(keepouts, boxes)
-             if box[2] > low_x and box[0] < high_x and box[3] > low_y and box[1] < high_y]
+    areas = []
+    for polygons, margin in ((keepouts, keepout_margin), (marker_keepouts, marker_margin)):
+        for polygon in polygons:
+            box = bounds(polygon, margin)
+            if box[2] > low_x and box[0] < high_x and box[3] > low_y and box[1] < high_y:
+                areas.append((polygon, margin, box))
     if not inside and not areas:
         origin_x = math.floor(anchor[0] / resolution) * resolution
         origin_y = math.floor(anchor[1] / resolution) * resolution
         return ObstacleGrid(origin_x, origin_y, resolution, 1, 1, array("b", [FREE]), dropped)
 
-    lows_x = [disc.x - disc.radius for disc in inside] + [box[0] for _, box in areas]
-    highs_x = [disc.x + disc.radius for disc in inside] + [box[2] for _, box in areas]
-    lows_y = [disc.y - disc.radius for disc in inside] + [box[1] for _, box in areas]
-    highs_y = [disc.y + disc.radius for disc in inside] + [box[3] for _, box in areas]
+    lows_x = [disc.x - disc.radius for disc in inside] + [box[0] for _, _, box in areas]
+    highs_x = [disc.x + disc.radius for disc in inside] + [box[2] for _, _, box in areas]
+    lows_y = [disc.y - disc.radius for disc in inside] + [box[1] for _, _, box in areas]
+    highs_y = [disc.y + disc.radius for disc in inside] + [box[3] for _, _, box in areas]
     min_x, max_x = max(low_x, min(lows_x)), min(high_x, max(highs_x))
     min_y, max_y = max(low_y, min(lows_y)), min(high_y, max(highs_y))
     # Snap to whole cells so successive packets share cell boundaries.
@@ -185,8 +199,8 @@ def rasterize(
         _fill_disc(data, width, height, origin_x, origin_y, resolution, disc)
     if areas:
         cells = np.frombuffer(data, dtype=np.int8).reshape(height, width)
-        for polygon, _ in areas:
-            fill_keepout(cells, origin_x, origin_y, resolution, polygon, keepout_margin, OCCUPIED)
+        for polygon, margin, _ in areas:
+            fill_keepout(cells, origin_x, origin_y, resolution, polygon, margin, OCCUPIED)
     return ObstacleGrid(origin_x, origin_y, resolution, width, height, data, dropped)
 
 

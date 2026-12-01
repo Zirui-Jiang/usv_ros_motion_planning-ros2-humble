@@ -303,6 +303,21 @@ def _parser() -> argparse.ArgumentParser:
         help="optional target tracking subscription, e.g. 0221",
     )
     parser.add_argument(
+        "--permission-receive-topic",
+        default="",
+        help="optional propulsion permission switch subscription, e.g. 0014",
+    )
+    parser.add_argument(
+        "--param-receive-topic",
+        default="",
+        help="optional planning parameter query/set subscription, e.g. 0093 (replies use the same topic)",
+    )
+    parser.add_argument(
+        "--marker-receive-topic",
+        default="",
+        help="optional marker add/query/delete subscription, e.g. 0153 (query replies go out on an extra send topic)",
+    )
+    parser.add_argument(
         "--extra-send-topics",
         default="",
         help="comma-separated extra publications, e.g. 0001,0234,0236,0237",
@@ -376,6 +391,9 @@ def main() -> None:
         position_hold_receive_topic=args.position_hold_receive_topic,
         terminate_receive_topic=args.terminate_receive_topic,
         track_receive_topic=args.track_receive_topic,
+        permission_receive_topic=args.permission_receive_topic,
+        param_receive_topic=args.param_receive_topic,
+        marker_receive_topic=args.marker_receive_topic,
         extra_send_topics=split_topics(args.extra_send_topics),
         src=args.src,
         dst=args.dst,

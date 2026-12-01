@@ -40,6 +40,25 @@ def test_terminate_subscription_routing_and_validation():
         BridgeConfig.from_mapping({'terminate_receive_topic': '0235', 'extra_send_topics': '0001,0235'})
 
 
+# 0153 物标（1130 版）有自己的接收主题和分派；订了它，回复主题 0154 必须登记在通用发送主题里。
+def test_marker_subscription_routing_and_validation():
+    config = BridgeConfig.from_mapping({'marker_receive_topic': '0153', 'extra_send_topics': '0001,0154'})
+    assert receive_channel('0153', config.receive_topic, config.stop_receive_topic,
+                           marker_topic=config.marker_receive_topic) == 'marker'
+    assert (config.marker_reply_topic, config.marker_keepout_margin) == ('0154', 5.0)
+    with pytest.raises(ValueError, match='marker_reply_topic'):
+        BridgeConfig.from_mapping({'marker_receive_topic': '0153', 'extra_send_topics': '0001'})
+    with pytest.raises(ValueError, match='marker_receive_topic must be different'):
+        BridgeConfig.from_mapping({'param_receive_topic': '0093', 'marker_receive_topic': '0093',
+                                   'extra_send_topics': '0154'})
+    with pytest.raises(ValueError, match='extra_send_topics must not contain'):
+        BridgeConfig.from_mapping({'marker_receive_topic': '0153', 'extra_send_topics': '0153,0154'})
+    with pytest.raises(ValueError, match='marker_keepout_margin'):
+        BridgeConfig.from_mapping({'marker_keepout_margin': -1.0})
+    # 不订 0153 时不要求登记 0154。
+    BridgeConfig.from_mapping({'extra_send_topics': '0001'})
+
+
 def test_optional_stop_subscription_has_explicit_topic_routing():
     config = BridgeConfig.from_mapping({'stop_receive_topic': '0331'})
     assert receive_channel('0331', config.receive_topic, config.stop_receive_topic) == 'stop'
@@ -338,6 +357,17 @@ def test_bridge_yaml_keeps_ladds_topic_ids_as_strings():
     assert route["usv_ladds_rx"]["ros__parameters"]["extra_send_topics"].endswith("COLTYP,OSBHV,OSCA,OSJET")
     assert {"0612", "0012"} <= set(route["usv_ladds_rx"]["ros__parameters"]["extra_send_topics"].split(","))
     assert route["usv_ladds_rx"]["ros__parameters"]["terminate_receive_topic"] == "0235"
+    # 1123 版：收 0014、0093，0093 的应答发回同一主题。
+    assert route["usv_ladds_rx"]["ros__parameters"]["permission_receive_topic"] == "0014"
+    assert route["usv_ladds_rx"]["ros__parameters"]["param_receive_topic"] == "0093"
+    assert "0093" in route["usv_ladds_rx"]["ros__parameters"]["extra_send_topics"].split(",")
+    assert route["usv_ladds_route"]["ros__parameters"]["param_reply_topic"] == "0093"
+    # 1130 版：收 0153 物标，查询回 0154；禁航区外扩与航路适配节点的 keepout_margin 一致。
+    assert route["usv_ladds_rx"]["ros__parameters"]["marker_receive_topic"] == "0153"
+    assert route["usv_ladds_rx"]["ros__parameters"]["marker_reply_topic"] == "0154"
+    assert "0154" in route["usv_ladds_rx"]["ros__parameters"]["extra_send_topics"].split(",")
+    assert (route["usv_ladds_rx"]["ros__parameters"]["marker_keepout_margin"]
+            == route["usv_ladds_route"]["ros__parameters"]["keepout_margin"])
     assert (route["usv_ladds_route"]["ros__parameters"]["drive_mode"],
             route["usv_ladds_route"]["ros__parameters"]["control_permission"]) == (0, 6)
     assert route["usv_ladds_ccs"]["ros__parameters"]["navigation_namespace"] == "/otter"
@@ -472,3 +502,26 @@ def test_packet_info_json_contains_observation_fields_and_byte_length():
         "dst": 52,
         "length": 3,
     }
+
+
+# Windows 中继入口 start_ladds_route_relay.ps1 登记的主题要与 route.yaml 一致：少登记一个，桥起不来或收不到。
+def test_route_relay_script_registers_the_route_yaml_topics():
+    script = Path(__file__).resolve().parents[5] / "scripts" / "start_ladds_route_relay.ps1"
+    if not script.is_file():
+        pytest.skip("start_ladds_route_relay.ps1 is not in this checkout")
+    values = {}
+    for line in script.read_text(encoding="utf-8-sig").splitlines():
+        name, _, value = line.strip().partition("=")
+        if value.strip().startswith("'"):
+            values[name.strip()] = value.strip().strip("'")
+    route = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "route.yaml").read_text(encoding="utf-8"))
+    rx = route["usv_ladds_rx"]["ros__parameters"]
+    for parameter, key in (("TerminateReceiveTopic", "terminate_receive_topic"),
+                           ("TrackReceiveTopic", "track_receive_topic"),
+                           ("PermissionReceiveTopic", "permission_receive_topic"),
+                           ("ParamReceiveTopic", "param_receive_topic"),
+                           ("MarkerReceiveTopic", "marker_receive_topic"),
+                           ("PositionHoldReceiveTopic", "position_hold_receive_topic"),
+                           ("StopReceiveTopic", "stop_receive_topic")):
+        assert values[parameter] == rx[key], parameter
+    assert values["ExtraSendTopics"].split(",") == rx["extra_send_topics"].split(",")

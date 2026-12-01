@@ -16,3 +16,6 @@ class StopExecution:
     stopped: bool = False
     attempts: int = 0
     state: str = 'STOP_PENDING'
+    # 0234（任务类型 40 紧急停船）：reported 已发过执行中的那包；report_closed 已发过结束（或异常结束）的那包，之后不再发。
+    reported: bool = False
+    report_closed: bool = False

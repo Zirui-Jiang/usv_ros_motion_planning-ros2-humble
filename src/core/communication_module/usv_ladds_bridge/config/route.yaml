@@ -12,6 +12,16 @@ usv_ladds_rx:
     terminate_receive_topic: "0235"
     # 0221 目标跟踪（taskType 32）：跟着 0141 里的一个目标走，保持在它周围指定的距离和方位上。
     track_receive_topic: "0221"
+    # 0014 推进设备权限切换（1123 版）：控制权切离 6（自主）时终止当前任务、切回前拒收新任务；0612 跟着变。
+    permission_receive_topic: "0014"
+    # 0093 规划参数查询/控制（1123 版）：查询、修改决策的避碰参数，应答发回同一主题（所以 0093 也在 extra_send_topics 里）。
+    param_receive_topic: "0093"
+    # 0153 物标接收（1130 版）：前端添加（cmdType 1）、删除（3）浮标和禁航区，画进下面的障碍栅格，一直保留到删除或桥重启；
+    # 查询（2）立刻回一条 0154 物标列表（所以 0154 在 extra_send_topics 里）。
+    marker_receive_topic: "0153"
+    marker_reply_topic: "0154"
+    # 0153 禁航区画进栅格时向外扩的米数，与下面 usv_ladds_route 的 keepout_margin 取同一个值；浮标按威胁半径画、不外扩。
+    marker_keepout_margin: 5.0
     berth_receive_topic: "0212"
     send_topic: "0052"
     # 回航时后端发 0254 完整航路，桥按当前船位回 0255（所在航段 taskNo 与下一个点 taskIndex），不启动导航。
@@ -23,9 +33,9 @@ usv_ladds_rx:
     status_send_topic: "0051"
     progress_send_topic: "0053"
     # 任务回报（0001 接收回执、0234 执行情况、0236 任务反馈、0237 航路执行情况、0238 目标跟踪路径反馈）、
-    # 0612 推进设备权限状态、0012 平台状态，
+    # 0612 推进设备权限状态、0012 平台状态、0093 规划参数应答、0154 物标列表，
     # Windows 中继也要登记。
-    extra_send_topics: "0001,0234,0236,0237,0238,0612,0012,COLTYP,OSBHV,OSCA,OSJET"
+    extra_send_topics: "0001,0234,0236,0237,0238,0612,0012,0093,0154,COLTYP,OSBHV,OSCA,OSJET"
     # 航控桨角/转速命令经 0054 发出；Windows 中继默认登记 0054。留空则不订阅也不发送。
     thrust_send_topic: "0054"
     thrust_input_topic: "/otter/thrusters/vector_cmd"
@@ -54,8 +64,8 @@ usv_ladds_rx:
     obstacle_timeout_sec: 0.0
     ownship_frame_id: "otter/odom"
     ownship_child_frame_id: "otter/base_link"
-    origin_latitude: 38.8344490782
-    origin_longitude: 118.0736879939
+    origin_latitude: 30.5264399537
+    origin_longitude: 114.4201784429
     origin_altitude: 0.0
 usv_ladds_radar:
   ros__parameters:
@@ -63,8 +73,8 @@ usv_ladds_radar:
     odom_topic: /otter/odom_gt
     # 仿真激光目标不再发到 0141（发布节点只转发 /ladds/obstacle_in），避免与对端雷达的 0141 混在一起。
     output_topic: /ladds/lidar_targets
-    origin_latitude: 38.8344490782
-    origin_longitude: 118.0736879939
+    origin_latitude: 30.5264399537
+    origin_longitude: 114.4201784429
     origin_altitude: 0.0
     cluster_gap_m: 3.0
     min_points: 3
@@ -80,8 +90,8 @@ usv_ladds_targets:
     input_topic: /ladds/targets
     output_topic: /otter/perception/track_targets
     frame_id: otter/map
-    origin_latitude: 38.8344490782
-    origin_longitude: 118.0736879939
+    origin_latitude: 30.5264399537
+    origin_longitude: 114.4201784429
     origin_altitude: 0.0
 # 把本船探测到的目标（仿真里是目标船真值 perception/targets）编成 0141 发出去，前端据此看到目标、按批号下发 0221。
 # 批号取目标编号里的数字（b7 → 7）。没有目标列表时不发；前端自己发 0141 的联调不受影响。
@@ -90,8 +100,8 @@ usv_ladds_target_report:
     input_topic: /otter/perception/targets
     odom_topic: /otter/odom
     output_topic: /ladds/obstacle_in
-    origin_latitude: 38.8344490782
-    origin_longitude: 118.0736879939
+    origin_latitude: 30.5264399537
+    origin_longitude: 114.4201784429
     origin_altitude: 0.0
     period: 1.0
 usv_ladds_ccs:
@@ -106,8 +116,8 @@ usv_ladds_ccs:
     avoidance_arrive_distance: 60.0
 usv_ladds_route:
   ros__parameters:
-    origin_latitude: 38.8344490782
-    origin_longitude: 118.0736879939
+    origin_latitude: 30.5264399537
+    origin_longitude: 114.4201784429
     map_frame: otter/map
     navigation_namespace: /otter
     receive_topic: /ladds/rx
@@ -117,6 +127,10 @@ usv_ladds_route:
     track_receive_topic: /ladds/track_rx
     # 0221 目标跟踪：0141 的批号加这个前缀就是决策目标列表里的编号（usv_ladds_targets 把批号 7 发成 "b7"）。
     track_target_prefix: "b"
+    permission_receive_topic: /ladds/permission_rx
+    param_receive_topic: /ladds/param_rx
+    # 0093 应答发到的 LaDDS 主题（与请求同一主题）；要在上面 extra_send_topics 和 Windows 中继里登记。
+    param_reply_topic: "0093"
     segment_topic: /ladds/segment_tx
     transmit_topic: /ladds/tx
     progress_topic: /ladds/progress_tx
@@ -133,6 +147,7 @@ usv_ladds_route:
     keepout_margin: 5.0
     # 0612 推进设备权限状态，算法启动后每秒一条：驾驶模式（1 有人、0 无人）和当前控制权
     # （1 驾驶台、2 紧急遥控器、3 集成显控台、4 便携式控制设备、5 艇端显控模块、6 自主、7 控制释放）。
+    # 这是启动时的值，之后跟着 0014 变；控制权不是 6 时不受理任务。
     drive_mode: 0
     control_permission: 6
     waypoint_radius: 3.0

@@ -21,15 +21,18 @@ BERTHING = 8
 # （16 航渡、17 航渡-避碰关闭、20 时间航渡、80 定点值守等），0212 报 63 抵泊 / 64 离泊 / 65 靠泊
 # （2026-11-12 前端定，64、65 与协议文档相反），0331 定点位控报 48 动力定位。
 EXECUTION_TRACK_TARGET = 32
+# 1123 版 0234 表新增 40 紧急停船：0332 刹停按这个类型报。
+EXECUTION_EMERGENCY_STOP = 40
 EXECUTION_DYNAMIC_POSITIONING = 48
 EXECUTION_ARRIVE_BERTH = 63
 EXECUTION_UNBERTH = 64
 EXECUTION_BERTH = 65
-# 0234、0236 的 taskState：执行中、已结束。
+# 0234、0236 的 taskState：执行中、已结束。0234 另有 3 异常结束（前端 2026-11-23 清单新增，带 errorInfo）。
 TASK_RUNNING = 1
 TASK_FINISHED = 2
+TASK_FAILED = 3
 # 0237 里局部路径最多带这么多个点。
-LOCAL_PATH_POINTS = 20
+LOCAL_PATH_POINTS = 5
 # 0236、0237 的路径点类型：区间起点、点线、区间终点。
 POINT_START, POINT_LINE, POINT_END = 0, 1, 6
 # 0612 驾驶模式：1 有人、0 无人；当前控制权信息：1 驾驶台、2 紧急遥控器、3 集成显控台、4 便携式控制设备、
@@ -75,18 +78,51 @@ def make_platform_status(speed_knots: float) -> dict:
     return status
 
 
-# 0234 航控任务执行情况：任务开始、每秒、结束各发。task_type 用 1110 版 0234 的编码（见 EXECUTION_*），
-# point_index 为正在前往的航点序号（从 0 起）。
+# 0234 航控任务执行情况：任务开始、每秒、结束各发。task_type 用 1110 版 0234 的编码（见 EXECUTION_*，
+# 0211 的 0 修改航路原样报 0），point_index 为正在前往的航点序号（从 0 起）。
+# error_info 非空表示任务异常结束：taskState 报 3，errorInfo 带异常说明；其余时候 errorInfo 为空串。
 def make_execution(finished: bool, task_type: int, point_index: int, track_error_alarm: bool,
-                   avoiding: bool) -> dict:
+                   avoiding: bool, error_info: str = "") -> dict:
+    if error_info:
+        state = TASK_FAILED
+    else:
+        state = TASK_FINISHED if finished else TASK_RUNNING
     return {
         # 文档示例写成小写 taskstate、tasktype，前端按 taskState、taskType 解析（2026-11-10、11-11 联调定）。
-        "taskState": TASK_FINISHED if finished else TASK_RUNNING,
+        "taskState": state,
         "taskType": task_type,
         "taskPointIndex": int(point_index),
         "trackErrorAlarm": int(bool(track_error_alarm)),
         "isAvoidingObstacle": int(bool(avoiding)),
+        "errorInfo": str(error_info),
     }
+
+
+# 任务异常结束的原因（航路适配器记录里的 reason：决策状态名或适配器自己的说明，可带 "：" 后的决策细节）→ 0234 errorInfo 的中文说明。
+ABORT_DESCRIPTIONS = {
+    "CANCELLED": "导航被其他来源取消",
+    "MODULE_RESTART": "感知或航控模块重启，任务中断",
+    "CLOCK_RESET": "时钟回拨，任务中止",
+    "SHUTDOWN": "决策节点关闭，任务中止",
+    "INVALID_GOAL": "目标无效，任务中止",
+    "STOPPING": "导航被刹停",
+    "STOPPED": "导航被刹停",
+    "BERTH_FAILED": "靠离泊失败",
+    "TARGET_LOST": "跟踪目标丢失",
+    "Navigation decision session changed": "决策模块重启，任务中断",
+    "Decision session changed while submitting navigation": "决策模块重启，任务中断",
+    "Navigation was restarted or replaced": "导航目标被其他来源替换，任务中断",
+    "Navigation service and status reported different task IDs": "决策服务与状态的任务号不一致，任务中断",
+}
+
+
+# 把异常结束的原因换成 errorInfo：认识的原因给中文说明，决策带的细节原样附在后面；不认识的原样上报。
+def describe_abort(reason: str) -> str:
+    head, _, detail = str(reason or "").partition(": ")
+    text = ABORT_DESCRIPTIONS.get(head)
+    if text is None:
+        return str(reason or "") or "任务异常结束（原因未知）"
+    return f"{text}：{detail}" if detail else text
 
 
 # 0236 航控任务反馈的路径跟踪形式。一包带全部路径点，不分包；loop_count 为循环次数（0211 的 loopCount，0 为一直循环）。
@@ -165,11 +201,13 @@ def make_hold_feedback(point, heading: Optional[float], cmd_num: int, platform: 
     }
 
 
-# 0236 航控任务反馈的目标跟踪形式：目标批号、跟踪距离（米）、跟踪相对方位（度，目标正前方为 0、顺时针），
-# 都原样回 0221 下发的值。task_type：协议 0236 表里目标跟踪是 5，航路适配器按与 0234 相同的新编码传 32。
+# 0236 航控任务反馈的目标跟踪形式：目标批号、跟踪距离（米）、跟踪方位（度，顺时针），都原样回 0221 下发的值；
+# 0221 带了 directType（0 相对目标船头、1 真方位）时也原样带回，没带不加。
+# task_type：协议 0236 表里目标跟踪是 5，航路适配器按与 0234 相同的新编码传 32。
 def make_track_feedback(batch: int, distance: float, bearing: float, cmd_num: int, platform: int,
-                        task_state: int = TASK_RUNNING, task_type: int = TARGET_TRACKING) -> dict:
-    return {
+                        task_state: int = TASK_RUNNING, task_type: int = TARGET_TRACKING,
+                        direct_type: Optional[int] = None) -> dict:
+    feedback = {
         "taskState": int(task_state),
         "cmdNum": int(cmd_num),
         "platform": int(platform),
@@ -178,6 +216,9 @@ def make_track_feedback(batch: int, distance: float, bearing: float, cmd_num: in
         "maintainDistance": distance,
         "relativeDirect": bearing,
     }
+    if direct_type is not None:
+        feedback["directType"] = int(direct_type)
+    return feedback
 
 
 # 0238 目标跟踪路径反馈（目标跟踪任务开始后每秒一次）：path 为决策当前的局部路径（地图坐标），抽到 LOCAL_PATH_POINTS 个点

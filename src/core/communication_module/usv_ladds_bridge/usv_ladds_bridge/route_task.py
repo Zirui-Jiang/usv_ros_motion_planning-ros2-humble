@@ -47,6 +47,8 @@ NO_AVOIDANCE_WARNING = "航渡-避碰关闭（17）按航渡执行：本分支�
 # 时间航渡（20）路径点的 time：到达耗时，相对开始时间的秒数，精度 1 秒，4 字节无符号全 1 表示未知。
 # 开始时间取本系统受理任务的时刻。这类任务不看 speed，其余任务不看 time；不用的字段前端置 0（2026-11-11 用户定）。
 ARRIVE_TIME_UNKNOWN = 0xFFFFFFFF
+# 航路修改（0）时新航线的点离原航线同序号的点在这个距离（米）以内算没改；同一经纬度换算出的坐标完全相同。
+MODIFY_MATCH_TOLERANCE = 1.0
 
 
 @dataclass(frozen=True)
@@ -462,6 +464,24 @@ def parse_route(text: str, origin: GeoReference) -> RouteTask:
         keepouts=keepouts,
         echo_task_id=task_id,
     )
+
+
+# 航路修改（0）从新航线的第几个点（从 0 起）接着走（2026-11-23 前端清单：下发的仍是全局航线，只有还没到的点变了）：
+# 原航线已走过 passed 个点，新航线开头与这些点一致的部分算已走过。返回 (序号, 告警，没有时为空串)：
+# 已走过的点被改了时从改了的那个点接着走；新航线的点都已走过时只开往最后一个点。
+def modify_resume_index(old_points, new_points, passed: int) -> Tuple[int, str]:
+    """Index of the first point of ``new_points`` that still has to be visited."""
+    passed = max(0, min(int(passed), len(old_points)))
+    same = 0
+    while (same < passed and same < len(new_points) and math.hypot(
+            new_points[same].x - old_points[same].x,
+            new_points[same].y - old_points[same].y) <= MODIFY_MATCH_TOLERANCE):
+        same += 1
+    if same >= len(new_points):
+        return len(new_points) - 1, f"航路修改：新航线的 {len(new_points)} 个航点都已走过，只开往最后一个点"
+    if same < passed:
+        return same, f"航路修改：已走过的第 {same + 1} 个航点与原航线的不同，从这个点接着走"
+    return same, ""
 
 
 # 0211 的 loopCount（也收全小写的 loopcount）：只认航渡（16），其余任务（17、20 时间航渡、80 值守等）带了不看、

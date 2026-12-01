@@ -22,10 +22,15 @@ TARGET_FROM_SWARM, TARGET_FROM_OWN = 0, 1
 MAX_MAINTAIN_DISTANCE = 20000.0
 # 跟踪时长的上限，秒（UDP 表里是 2 字节）。
 MAX_TRACK_TIME = 65535
+# 跟踪方位的参照（directType，1123 版协议之外的约定，2026-11-24 用户定加这个字段）：0 相对跟踪，方位相对目标船头
+# （目标正前方为 0、顺时针，目标转向时阵位绕目标转）；1 绝对跟踪，方位为真方位（正北为 0、顺时针，阵位不随目标转向）。
+DIRECT_RELATIVE, DIRECT_ABSOLUTE = 0, 1
 
 
-# 一条目标跟踪命令：batch 为 0141 的目标批号；distance（米）、bearing（度，目标正前方为 0、顺时针）给出阵位；
-# duration 为跟踪时长（秒，0 不限时）。forward、left 是换到目标船体系里的偏移（米，前、左为正），提交给决策用。
+# 一条目标跟踪命令：batch 为 0141 的目标批号；distance（米）、bearing（度，顺时针）给出阵位，bearing 的 0 度是目标正前方
+# （相对跟踪）或正北（绝对跟踪，absolute 为真）；duration 为跟踪时长（秒，0 不限时）；direct_type 为报文带的 directType，
+# 没带为 None（按相对跟踪）。forward、left 是换到决策跟踪服务坐标系里的偏移（米）：相对跟踪为目标船体系的前、左，
+# 绝对跟踪为以正北为船头的坐标系的北、西，两种的换算公式相同。
 @dataclass(frozen=True)
 class TrackOrder:
     """Station to keep relative to one 0141 target."""
@@ -35,6 +40,11 @@ class TrackOrder:
     distance: float
     bearing: float
     duration: float
+    direct_type: Optional[int] = None
+
+    @property
+    def absolute(self) -> bool:
+        return self.direct_type == DIRECT_ABSOLUTE
 
     @property
     def forward(self) -> float:
@@ -45,7 +55,8 @@ class TrackOrder:
         return -self.distance * math.sin(math.radians(self.bearing))
 
 
-# 0221 目标跟踪。必填 taskType（32）、batch、maintainDistance、relativeDirect；trackTime 没带按 0（不限时）。
+# 0221 目标跟踪。必填 taskType（32）、batch、maintainDistance、relativeDirect；trackTime 没带按 0（不限时）；
+# directType 没带按 0（相对跟踪），1 为绝对跟踪（relativeDirect 按真方位解释）。
 # 保护目标（protectTargetId、protectTargetFrom，只有拦截保护才用）和靠梆方向（berthDirection）本版本不执行，
 # 带了非零值时给出告警。areas 里的禁航区（funcId 4）与 0211、0212 一样画进障碍栅格。
 # 返回的 RouteTask 里 points 只有一个占位点（跟踪没有固定航点；航路适配器按“一个航点、一直没到”核对决策状态）。
@@ -81,9 +92,15 @@ def parse_track(text: str, origin: GeoReference) -> RouteTask:
     distance = _require_finite_number("maintainDistance", _required(content, "maintainDistance"))
     if not 0.0 < distance <= MAX_MAINTAIN_DISTANCE:
         raise ValueError(f"maintainDistance must be in (0, {MAX_MAINTAIN_DISTANCE:g}] metres")
+    direct_type = content.get("directType")
+    if direct_type is not None:
+        _require_exact_integer("directType", direct_type)
+        if direct_type not in (DIRECT_RELATIVE, DIRECT_ABSOLUTE):
+            raise ValueError("directType must be 0 (relative to the target's bow) or 1 (true bearing)")
     bearing = _require_finite_number("relativeDirect", _required(content, "relativeDirect"))
     if not 0.0 <= bearing <= 360.0:
-        raise ValueError("relativeDirect must be degrees in [0, 360], clockwise from the target's bow")
+        reference = "true north" if direct_type == DIRECT_ABSOLUTE else "the target's bow"
+        raise ValueError(f"relativeDirect must be degrees in [0, 360], clockwise from {reference}")
     duration = content.get("trackTime")
     duration = 0.0 if duration is None else _require_finite_number("trackTime", duration)
     if not 0.0 <= duration <= MAX_TRACK_TIME:
@@ -100,9 +117,9 @@ def parse_track(text: str, origin: GeoReference) -> RouteTask:
     warnings.extend(area_warnings)
 
     order = TrackOrder(batch=batch, target_from=target_from, distance=distance, bearing=bearing % 360.0,
-                       duration=duration)
+                       duration=duration, direct_type=direct_type)
     summary = {"taskType": task_type, "batch": batch, "targetFrom": target_from, "maintainDistance": distance,
-               "relativeDirect": order.bearing, "trackTime": duration}
+               "relativeDirect": order.bearing, "trackTime": duration, "directType": direct_type or 0}
     canonical = json.dumps(summary, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return RouteTask(
         travel_id=travel_id,
