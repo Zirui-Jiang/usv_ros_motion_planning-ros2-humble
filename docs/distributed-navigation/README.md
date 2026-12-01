@@ -183,7 +183,8 @@ ros2 param set /otter/usv_simulation usv_simulation.controller.pid_controller.k_
 | `goal` | 外部任务工具 | 决策 | 原 PoseStamped |
 | `cancel_navigation` | 决策服务 | 外部任务工具 | 原 Trigger；成功前确认航控已发布零输出 |
 | `navigation/berth` | 决策服务 | 外部任务工具、LaDDS 航路适配器（0212） | `Berth`：矢量平移靠泊（先导航到泊前点，再保持艏向平移到泊位）或离泊（从泊位平移到离泊点）；只有能产生横向力的船模接受 |
-| `navigation/track_target` | 决策服务 | 外部任务工具、LaDDS 航路适配器（0221） | `TrackTarget`：跟着目标列表里的一个目标走，保持在它周围指定的偏移上，见[目标跟踪](../target-tracking.md) |
+| `navigation/track_target` | 决策服务 | 外部任务工具、LaDDS 航路适配器（0221） | `TrackTarget`：跟着目标列表里的一个目标走，保持在它周围指定的偏移上；`offset_frame` 选偏移按目标船头量（相对跟踪）还是按真北量（绝对跟踪，0221 `directType` 1），见[目标跟踪](../target-tracking.md) |
+| `navigation/avoidance_parameters` | 决策服务 | 外部任务工具、LaDDS 航路适配器（0093） | `AvoidanceParameters`：查询或在线修改 12 个避碰参数（JSON，键不带 `collision_avoidance.` 前缀，空串只查询），整组校验通过才生效；改动只进规划请求、不进发给航控的参数快照，决策重启后回到 YAML，见[动态避碰](../dynamic-collision-avoidance.md)第 9 节 |
 | `perception/track_targets` | 0141 转换节点（`usv_ladds_targets`，LaDDS 联调） | 决策 | `TrackedTargetArray`：只供目标跟踪用的目标列表，不参与动态避碰；跟踪时两路目标列表都看 |
 | `track_station` | 决策 | RViz/监控 | `PoseStamped`：目标跟踪的阵位，朝向为目标船头方向 |
 | `perception/targets` | 仿真目标船节点（`sim_env/target_vessels`）、0141 转换节点（`usv_ladds_targets`） | 决策（`collision_avoidance.targets_topic`） | `TrackedTargetArray`：某一时刻的完整目标快照（地图系位置、对地速度、外接圆半径、稳定编号），用于动态避碰，见[动态避碰](../dynamic-collision-avoidance.md) |

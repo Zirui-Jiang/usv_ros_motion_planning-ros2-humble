@@ -43,7 +43,8 @@
 |---|---|---|
 | `perception/targets` | 目标来源 → 决策 | `usv_navigation_interfaces/TrackedTargetArray`：每条消息是某一时刻的**完整**目标快照（没列出的视为不在视野内）。`header.frame_id` 必须是本船 map（如 `otter/map`），`header.stamp` 是测量时刻。每个 `TrackedTarget` 有 `id`（跨帧稳定）、`source`、地图系 `x/y`（米）、对地 `vx/vy`（米/秒）、`radius`（外接圆半径，米）、`length/width` |
 | `avoidance_path` | 决策 → RViz | `nav_msgs/Path`：正在执行的避让折线，没有机动时为空 |
-| `navigation_status` 的 `avoidance` 字段 | 决策 → 监控 | `enabled`、`targets`（新鲜目标数）、`active`、`maneuver`（例如 `starboard 30 deg, hold 60 s`）、`decision`（见 5.6）、`encounters`（各目标局面、责任和进入时方位）、`nominal_clearance` / `trajectory_clearance`（原航线 / 所发轨迹的预测最小净距，米）、`targets_detail`（距离、TCPA、DCPA）、`planner`（`sbmpc` / `dwa`）、`risk_levels`（各目标风险等级，见 5.12）、`review`（所发轨迹的独立复核结果，见 5.16）、`rule_departure`（声明的规则背离，见 5.13）、`emergency` / `takeover_request`（紧急处置与人工接管请求） |
+| `navigation_status` 的 `avoidance` 字段 | 决策 → 监控 | `enabled`、`targets`（新鲜目标数）、`active`、`maneuver`（例如 `starboard 30 deg, hold 60 s`）、`decision`（见 5.6）、`encounters`（各目标局面、责任和进入时方位）、`nominal_clearance` / `trajectory_clearance`（原航线 / 所发轨迹的预测最小净距，米）、`targets_detail`（距离、TCPA、DCPA）、`planner`（`sbmpc` / `dwa`）、`risk_levels`（各目标风险等级，见 5.12）、`review`（所发轨迹的独立复核结果，见 5.16）、`rule_departure`（声明的规则背离，见 5.13）、`emergency` / `takeover_request`（紧急处置与人工接管请求）、`parameters`（可在线改的 12 个参数的当前值，见第 9 节） |
+| `navigation/avoidance_parameters` | 外部任务工具、LaDDS 航路适配器（0093）→ 决策 | `usv_navigation_interfaces/AvoidanceParameters` 服务：查询或在线修改避碰参数，见第 9 节 |
 | `perception/target_markers` | 仿真目标船 → RViz | `MarkerArray`：船体方块、10 秒速度箭头、编号 |
 
 目标来源有三种，下游代码都不用改：
@@ -58,9 +59,9 @@
 |---|---|
 | `src/core/decision_module/collision_avoidance/`（新算法包，纯 Python） | `config.py` 参数与校验；`targets.py` 目标快照、匀速预测、CPA/TCPA、筛选；`prediction.py` 多模式预测与西格玛点传播；`risk.py` 概率净距项与风险等级；`encounters.py` 会遇分类与记忆（COLREGs 13–19）；`rules.py` 规则标志与规则代价；`velocity_obstacle.py` 速度障碍预筛；`reachability.py` 三自由度可达性推演；`review.py` 独立安全复核；`tactical.py` 候选生成（含动态窗口）、向量化推演、代价、门禁选择与保持；`geometry.py` 折线工具；`mask.py` 抹掉代价地图里的运动目标 |
 | `common/common/dynamics.py` | 新增 `model_matrices`：把仿真与航控预测用的那组船模矩阵公开给批量推演 |
-| `usv_decision/usv_decision/avoidance.py` | 规划进程里的衔接：抹地图 → 原规划 → 战术决定（门禁里按候选生成 LOS 轨迹、扫掠检查、独立复核）→ 发布选中的轨迹 |
+| `usv_decision/usv_decision/avoidance.py` | 规划进程里的衔接：抹地图 → 原规划 → 战术决定（门禁里按候选生成 LOS 轨迹、扫掠检查、独立复核）→ 发布选中的轨迹；`ONLINE_PARAMETERS` / `apply_online_parameters`：可在线改的参数与整组校验 |
 | `usv_decision/usv_decision/runtime.py` | `PlanningRequest.avoidance`、`PlanningResponse.avoidance`；`plan_navigation` 带避碰输入时走包装；排队请求继承最新避碰记忆 |
-| `usv_decision/usv_decision/decision.py` | 订阅目标、组装避碰输入、复检用抹过的地图、吸收结果、发布 `avoidance_path`、状态摘要；换任务时清掉避碰记忆 |
+| `usv_decision/usv_decision/decision.py` | 订阅目标、组装避碰输入、复检用抹过的地图、吸收结果、发布 `avoidance_path`、状态摘要；换任务时清掉避碰记忆；在线参数服务 `navigation/avoidance_parameters`（0093） |
 | `usv_navigation_interfaces/msg/TrackedTarget.msg`、`TrackedTargetArray.msg` | 目标列表消息 |
 | `usv_navigation/configuration.py`、`usv_mission/configuration.py` | 登记 `collision_avoidance.*` 参数（任务模块只接受、不使用） |
 | `sim_env/sim_env/target_scenario.py`、`target_vessels.py`、`launch/target_vessels.launch.py`、`config/targets/*.yaml` | 仿真目标船 |
@@ -565,11 +566,24 @@ Gazebo 各场景（Otter，ADRC，目标真值经 `perception/targets`，本机�
 
 ## 9. 参数
 
-全部在 `common_planner_params.yaml` 的 `collision_avoidance:` 段，前缀 `collision_avoidance.`，在 `usv_navigation/configuration.py` 的 `DEFAULTS` 里登记。默认值和校验见 `collision_avoidance/config.py`。启动后不可在线修改。
+全部在 `common_planner_params.yaml` 的 `collision_avoidance:` 段，前缀 `collision_avoidance.`，在 `usv_navigation/configuration.py` 的 `DEFAULTS` 里登记。默认值和校验见 `collision_avoidance/config.py`。
+
+**在线修改**（2026-11-24 起，对应 LaDDS 0093）：`enabled`、`restricted_visibility`、`colregs_enabled`、`safety_distance`、`sda_maneuver_margin`、`dwa_action_lead`、`consider_range`、`target_timeout`、`encounter_tcpa`、`encounter_dcpa_factor`、`dwa_pass_margin_time`、`dwa_return_angle_deg` 这 12 个可以经决策服务 `navigation/avoidance_parameters`（`usv_navigation_interfaces/AvoidanceParameters`）查询和修改，其余参数启动后不可在线修改。
+
+- 请求 `parameters_json` 是不带前缀的 JSON 对象，空串只查询；开关要给 JSON 布尔，其余要给有限数。有未知键、类型不对，或整组过不了 `config.py` 的校验（如要求净距不大于碰撞净距），就整条拒收（`accepted: false`），一个都不改。应答的 `effective_json` 总是这 12 个参数的当前值。
+- 生效后从下一次规划起按新值避碰：作废在途的规划结果，当前参考不清。关掉 `enabled` 时同时结束正在执行的机动、清掉会遇记录。
+- 改动只进规划请求，不进发给航控的参数快照（航控按启动配置校验快照，避碰参数它用不到）；决策重启后回到 YAML。当前值也在 `navigation_status` 的 `avoidance.parameters` 里。
+- LaDDS 0093 的字段、整数单位（如 `safetyDistance` 3704 = 370.4 米）和应答规则见 `usv_ladds_bridge/README.md` 的“算法协议 1123 版”一节。
+
+```bash
+ros2 service call /otter/navigation/avoidance_parameters usv_navigation_interfaces/srv/AvoidanceParameters '{parameters_json: ""}'
+ros2 service call /otter/navigation/avoidance_parameters usv_navigation_interfaces/srv/AvoidanceParameters \
+  '{parameters_json: "{\"safety_distance\": 30.0, \"colregs_enabled\": true}"}'
+```
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `enabled` | `true` | 总开关；关闭时不订阅目标 |
+| `enabled` | `true` | 总开关；关闭时仍订阅目标（目标跟踪要用），只是不拿它做避碰 |
 | `targets_topic` | `perception/targets` | 目标话题（相对本船命名空间） |
 | `target_timeout` | 2.0 s | 快照过期时间 |
 | `consider_range` / `max_targets` | 2500 m / 8 | 考虑的目标范围与数量（10-22 按 2 公里探测距离由 1500 米放大） |

@@ -67,8 +67,8 @@ ownship_receive_topic: "0411"
 ownship_input_topic: "/otter/odom_gt"
 ownship_json_topic: "/ladds/ownship"
 ownship_output_topic: "/otter/odom"
-origin_latitude: 38.8344490782
-origin_longitude: 118.0736879939
+origin_latitude: 30.5264399537
+origin_longitude: 114.4201784429
 origin_altitude: 0.0
 ```
 
