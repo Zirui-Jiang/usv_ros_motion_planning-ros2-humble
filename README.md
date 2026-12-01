@@ -4,7 +4,7 @@
 
 本文对应按业务模块整理后的源码。当前工作分支为 `cursor/ros2toladds`，远端默认分支为 `ziruijiang/ladds-adapter-integration`。首次接手项目可从“构建与启动”开始；模块接口与独立运行说明见[三模块普通导航](docs/distributed-navigation/README.md)。
 
-LaDDS 联调工具与 ROS 2 的通信入口见 [LaDDS 双向通信桥](src/core/communication_module/usv_ladds_bridge/README.md)。航路联调配置使用 DDS 域 1、尽力传输：接收 `0211`（航路）、`0212`（靠离泊）、`0254`（回航时的完整航路）、`0331`（刹停）、`0411`（本船导航）和 `0141`（目标运动），发送 `0051`（模块状态）、`0052`（任务完成）、`0053`（航点进度）、`0054`（航控推力）、`0255`（当前所属航段）和 `0411`；`0141` 在航路配置下只收不发。默认通过 Windows SDK + 本机 TCP 中继连接 WSL，另保留 Linux SDK 的 `native` 后端。接收节点 `usv_ladds_rx` 把 `0411` 解成内部 `odom`，把收到的 `0141` 解到 `/ladds/targets` 并画成障碍栅格供代价地图叠加。
+LaDDS 联调工具与 ROS 2 的通信入口见 [LaDDS 双向通信桥](src/core/communication_module/usv_ladds_bridge/README.md)。航路联调配置使用 DDS 域 1、尽力传输：接收 `0211`（航路）、`0212`（靠离泊）、`0254`（回航时的完整航路）、`0331`（刹停）、`0411`（本船导航）和 `0141`（目标运动），发送 `0051`（模块状态）、`0052`（任务完成）、`0053`（航点进度）、`0054`（航控推力）、`0255`（当前所属航段）和 `0411`；`0141` 在航路配置下只收不发。桥在自己的进程里直接加载 Linux 版 LaDDS SDK 2.0.2（默认 `local/ladds/lib/libLaDDS.so`），不再需要 Windows 侧中继。接收节点 `usv_ladds_rx` 把 `0411` 解成内部 `odom`，把收到的 `0141` 解到 `/ladds/targets` 并画成障碍栅格供代价地图叠加。
 
 0914 控制器使用独立 Otter 参数文件启动，接入接口、参数来源、运行和回退命令见 [0914 控制器接入说明](docs/0914-controller-integration.md)，实际验证结果见[接入验证记录](docs/validation/adrc-0914-v1/README.md)。
 
@@ -81,14 +81,15 @@ flowchart LR
 
 | 项目 | 本项目使用的环境 |
 | --- | --- |
-| 操作系统 | Ubuntu 22.04；Windows 下通过 WSL2 Ubuntu 22.04 运行 |
+| 操作系统 | x86_64 的 Ubuntu 22.04（原生安装；本分支不再依赖 Windows） |
 | ROS | ROS 2 Humble |
 | 仿真器 | Gazebo Classic 11；已有环境记录为 11.10.2 |
 | 构建工具 | colcon、CMake、C++ 编译器、rosdep |
 | Python | Ubuntu 系统 Python 3，主要依赖 NumPy、PyYAML；测试使用 pytest |
-| 图形界面 | Gazebo GUI / RViz 需要可用桌面或 WSLg；无界面运行使用 `headless:=true` |
+| 图形界面 | Gazebo GUI / RViz 需要 Ubuntu 桌面会话；无界面运行使用 `headless:=true` |
+| LaDDS SDK | Linux 版 2.0.2（`LaDDS2.0.2-ubuntu22-x64`），放到 `local/ladds/`，只有 LaDDS 联调需要 |
 
-以下命令均在 **Linux / WSL 的 Bash 终端**执行。建议将收到的源码放在 Linux 文件系统中，并在项目根目录操作；不要复用其他机器的 `build/` 或 `install/`。先安装上述 ROS、Gazebo 和工具，并完成 rosdep 初始化；本项目已有环境记录见[环境变更](docs/validation/environment-changes.md)。`docker/` 中保留了容器配置，但当前模块整理的验证记录不覆盖 Docker 构建。
+以下命令均在 **Ubuntu 的 Bash 终端**执行。建议将收到的源码放在 Linux 文件系统中，并在项目根目录操作；不要复用其他机器的 `build/` 或 `install/`。先安装上述 ROS、Gazebo 和工具，并完成 rosdep 初始化；本项目已有环境记录见[环境变更](docs/validation/environment-changes.md)。`docker/` 中保留了容器配置，但当前模块整理的验证记录不覆盖 Docker 构建。
 
 ### 首次构建与无界面启动
 
@@ -117,13 +118,7 @@ ros2 launch sim_env main.launch.py world:=ocean headless:=true
 
 先结束上面的主 launch，再选择以下任一种启动方式。每次只运行一个完整导航实例：
 
-Windows 10 要看见窗口，必须先开 VcXsrv，再 `ros2 launch`。只开一次 X 服务器：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_sim_gui.ps1 -XServerOnly
-```
-
-任务栏出现 **X** 图标后，在 WSL 里按平时方式启动即可（不要加 `headless:=true`）：
+带界面时在 Ubuntu 桌面的终端里启动（不要加 `headless:=true`），Gazebo 和 RViz 直接用当前会话的 `DISPLAY`：
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -132,11 +127,7 @@ source /usr/share/gazebo/setup.sh
 ros2 launch sim_env main.launch.py world:=ocean
 ```
 
-`ros2 launch` 和 `scripts/main.sh` 会探测 Windows 的 6000 端口；VcXsrv 在听就把 `DISPLAY` 指过去。也可以一条命令同时开 X 和仿真：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_sim_gui.ps1
-```
+`bash scripts/main.sh` 也可以，它会先加载 Gazebo 环境、按场景配置生成障碍，再启动同一个 launch。
 
 ```bash
 # 无界面运行，切换为 Dijkstra + LOS + LQR。

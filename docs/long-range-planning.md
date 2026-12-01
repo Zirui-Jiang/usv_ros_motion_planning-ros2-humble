@@ -178,7 +178,7 @@
    - `navigation_status` 保持 `NAVIGATING`；
    - 航速达到巡航速度；
    - `planning_ms` 和 `global_searches` 计数：开阔水面应只搜一次。
-4. LaDDS 0211 约 4 公里航路联调：需要 Windows 侧中继和 LaDDS 环境，由用户按 `docs/ladds-multi-waypoint-quickstart.md` 跑。
+4. LaDDS 0211 约 4 公里航路联调：需要 LaDDS 联调环境，由用户按 `docs/ladds-multi-waypoint-quickstart.md` 跑。
 
 2026-10-15 的实际结果：
 

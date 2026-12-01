@@ -98,7 +98,7 @@ def test_0141_packets_replace_the_obstacle_grid(ros, prefix):
         clients.append(FakeClient(**settings))
         return clients[-1]
 
-    node = LaDDSInboundNode(tcp_client_factory=factory)
+    node = LaDDSInboundNode(native_client_factory=factory)
     driver = rclpy.create_node("rx_obstacle_driver_" + uuid.uuid4().hex[:8])
     grids, targets = [], []
     latched = QoSProfile(

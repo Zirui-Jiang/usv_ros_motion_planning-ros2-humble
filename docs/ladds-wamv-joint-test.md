@@ -5,9 +5,8 @@
 ## 链路
 
 ```text
-上位机 ──LaDDS（DDS 域 1）── Windows 中继 start_ladds_route_relay.ps1
-                                   │ TCP 17880
-WSL：LaDDS 桥 usv_ladds_rx/tx + 航路适配器 usv_ladds_route ──ROS 域 42── 感知 / 决策 / 航控 + Gazebo WAM-V
+上位机 ──LaDDS（DDS 域 1，局域网）── Ubuntu：LaDDS 桥 usv_ladds_rx/tx（进程内加载 libLaDDS.so）
+                                          + 航路适配器 usv_ladds_route ──ROS 域 42── 感知 / 决策 / 航控 + Gazebo WAM-V
 ```
 
 - 上位机发 `0211`（航路）、`0212`（靠离泊）、`0331`（刹停），收 `0052`（完成）、`0051`（模块心跳）、`0053`（航点进度）、`0411`（本船船位）、`0054`（推力）。
@@ -15,7 +14,7 @@ WSL：LaDDS 桥 usv_ladds_rx/tx + 航路适配器 usv_ladds_route ──ROS 域 
 
 ## 1. 构建（只在代码有改动或换电脑时）
 
-本机仓库的安装区已经是最新的。换电脑或拉了新代码后，在 WSL 仓库根目录执行：
+换电脑或拉了新代码后，在 Ubuntu 的仓库根目录执行：
 
 ```bash
 bash scripts/build_ladds_route.bash
@@ -26,19 +25,11 @@ bash scripts/build_ladds_route.bash --packages sim_env usv_perception
 
 ## 2. 启动
 
-**Windows PowerShell**（仓库根目录），和 Otter 联调相同：
-
-```powershell
-.\scripts\start_ladds_route_relay.ps1
-```
-
-记下它显示的 WSL 虚拟网卡地址（下面的 `<中继地址>`）。多网卡、上位机在另一台电脑时的 `-BindIp` 等参数见 [LaDDS 0211 多航点快速联调](ladds-multi-waypoint-quickstart.md) 第 2 节。
-
-**WSL**，新开一个终端（不要先 `source` 任何安装区）：
+LaDDS SDK 要先放到仓库 `local/ladds/`（见 [LaDDS 0211 多航点快速联调](ladds-multi-waypoint-quickstart.md) 第 2 节，多网卡时的 `bind_ip` 也在那里）。新开一个终端（不要先 `source` 任何安装区）：
 
 ```bash
-cd /mnt/e/usv_ros_motion_planning-ros2-humble
-bash scripts/start_ladds_wamv.bash --relay-host <中继地址> --headless false
+cd ~/usv_ros_motion_planning-ros2-humble    # 仓库根目录，按实际位置
+bash scripts/start_ladds_wamv.bash --headless false
 ```
 
 - 同一终端启动仿真和桥，`Ctrl+C` 一起停；再按一次强制停止。
@@ -47,21 +38,22 @@ bash scripts/start_ladds_wamv.bash --relay-host <中继地址> --headless false
 
   ```bash
   bash scripts/start_ladds_route_sim.bash --robot wamv --headless false
-  bash scripts/start_ladds_route.bash --robot wamv --relay-host <中继地址>
+  bash scripts/start_ladds_route.bash --robot wamv
   ```
 
 - 两个脚本的 `--robot` 必须一致。默认是 `otter`，不加参数就是原来的 Otter 联调。
+- SDK 不在 `local/ladds/` 时加 `--library FILE`（一键入口和 `start_ladds_route.bash` 都认）。
 - **出生船位**取 `src/user_config/user_config.yaml` 的 `robot1_x_pos`、`robot1_y_pos`（地图坐标，米）和 `robot1_yaw`（弧度，正东为 0）。现在填的是联调初始泊位：船就在泊位中心，纬度 38.830842、经度 118.079308（2026-11-10 起，原为 39.941483710845375 / 116.33994070434356），地图 (487.998, -400.415)；船头朝北（`robot1_yaw` 1.5707963），左舷靠西侧码头。现场若船头朝南，改成 -1.5707963。这个文件启动时直接从源码读，改完不用重新构建，重启仿真即可。
 - RViz 的视角中心跟着出生点走：出生点不是默认的 (23, -10) 时，启动时生成一份临时 RViz 配置，把视角中心挪到出生点，打开就能看到船。
 - 离泊时船保持当前艏向横移到离泊点，再原地转到 `berthHeading`；报文不给 `berthCenter` 时以船的当前位置为泊位（见第 3 节）。临时换位置可以不改文件，加 `--start-pose 纬度,经度,艏向`（艏向真北顺时针度），脚本按桥的坐标原点换成地图坐标，启动时打印 `start pose: ... -> map (x, y)`。
 - 出生点不在仿真的码头旁时，离泊、靠泊就在开阔水面上做（船体横移照常，只是旁边没有岸壁）。
 
-**观察终端**（WSL，可开多个）：
+**观察终端**（可开多个，在仓库根目录）：
 
 ```bash
 source /opt/ros/humble/setup.bash
-source /home/usv/.local/share/usv_ros_motion_planning/base/install/setup.bash   # 没有这个基线的电脑跳过
-source /mnt/e/usv_ros_motion_planning-ros2-humble/install/setup.bash
+source ~/.local/share/usv_ros_motion_planning/base/install/setup.bash   # 没有这个基线的电脑跳过
+source install/setup.bash
 export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1
 ros2 topic echo /ladds/task_status        # 桥对每个任务的受理、执行、完成、拒收
 ros2 topic echo /wamv/navigation_status   # 决策状态：NAVIGATING / WAITING_BERTH_MAP / TRANSLATING / GOAL_REACHED
@@ -72,7 +64,7 @@ ros2 topic echo /ladds/tx                 # 发给上位机的 0052 原文
 
 启动正常的标志：
 
-- 桥的日志有 `LaDDS bridge started (rx; TCP relay ...)` 和 `LaDDS bridge for wamv: ...route_wamv.yaml`。
+- 桥的日志有 `LaDDS bridge started (rx; native SDK 2.0.2 ...)` 和 `LaDDS bridge for wamv: ...route_wamv.yaml`。
 - 上位机收到三条 `0051`（`decision`、`control`、`perception`），`state` 都是 1。
 - 上位机收到 `0411`，船位在下面"船的出生点"处。
 

@@ -12,7 +12,7 @@
   - `taskTerminate` 0：任务继续，什么都不改，只再发一次当前任务的 0236（`taskState` 1）。没有任务时两种都只在 `/ladds/task_status` 记一笔（`TASK_TERMINATE`、`TASK_CONTINUE`）。新 0211 还在排队、没被受理时（前端常在 0211 后紧跟 0235），不拿将被替换的旧任务回，新任务受理时发的那包 0236 就是回复。
   - 文档里 0235 的标题和"要求"抄的 0234（"航控任务执行情况""每 1 秒上报"），按字段把它当作下发的终止命令处理。
 - 《算法协议整理1111(6)》又新增 **0012 平台状态**（每秒一条，见下面任务回报表）。仿真没有主机、电机、螺旋桨，六个转速字段一律按 `25.5 × 航速（节）+ 600` 估算（2026-11-11 用户定）。文档"要求"一句抄的 0234（"任务开始后立即回执……"），按平台状态处理成有没有任务都每秒发。
-- **Windows 中继要用新的 `start_ladds_route_relay.ps1` 重开**（多登记了发送 0612、0012，接收 0235），否则 `usv_ladds_tx` 启动就报主题没登记，0235 也收不到。
+- 发送 0612、0012 和接收 0235 都写在 `route.yaml` 里，桥启动时一并向 SDK 登记；改了 `route.yaml` 要重新构建（launch 读安装区）再重启桥。
 
 1110 版相对 1109 版只改了任务类型编码，另在 0211 加了值守类型：
 
@@ -36,7 +36,7 @@
 - **0331 定点位控**：开到 `longitude`、`latitude` 并在那里保持（决策的值守模式，和 0x50 同一套），艏向转到 `heading`（真北顺时针度，没带或 361 时不限制）。报文不带航速，开过去的航速是 `usv_ladds_route` 的 `position_hold_speed`（4 节）。到点不发 0052（协议没给它定义），0234 一直发到被新任务或 0332 结束。没有有效经纬度的 0331 拒收，不打断当前任务，**也不再当刹车用**，旧工具要改发 0332。
 - **0211 受理范围**：`taskType` 0（修改航路，新航路替换当前航路）、0x10（航渡）、0x11（航渡-避碰关闭，1110 版）、0x12（巡逻，暂按一次性航渡，告警）、0x14（时间航渡，按各点的 `time` 走，见上）、0x50（走完航路后定点值守）。路径点类型 0、1、6（直线段）照常走，9（值守中心）只在 0x50 里有效，圆弧点（2～5、7、8）整包拒收。`areas` 的禁航区见下一条。`travelId`、`head` 可以没有，没带 `travelId` 时回报填 0。值守艏向 361 表示不限制。
 - **禁航区**：0211 里 `funcId` 0、0212 里 `funcId` 4 的区域按禁航区执行（其他区域仍只告警）。多边形按与 0411 相同的原点换成地图坐标，向外扩 `keepout_margin` 米（`usv_ladds_route` 的参数，默认 5 米）画进 0141 的障碍栅格，代价地图、全局规划和避碰的候选机动都会绕开。航线提交前先等 2 秒，让禁航区进了代价地图再规划；任务结束时撤销。航点（或泊位）离禁航区不到外扩距离、或者船已经在禁航区里的任务拒收（0211 回 0001=0）；船在外扩的范围里只告警。绕禁航区偏离原航线时 0234 不报航迹误差。障碍栅格是以船为中心 1500 米的窗口，远处的禁航区等船开近了才画进去，船每走四分之一窗口重画一次。
-- **任务回报**走 `usv_ladds_tx` 的通用发送通道 `/ladds/topic_tx`（JSON `{"topic", "content"}`，补 `head` 后发到该主题；主题要写进 `extra_send_topics`，Windows 中继也要用 `-ExtraSendTopics` 登记，`start_ladds_route_relay.ps1` 已写好，旧中继没登记时 `usv_ladds_tx` 启动就报错）：
+- **任务回报**走 `usv_ladds_tx` 的通用发送通道 `/ladds/topic_tx`（JSON `{"topic", "content"}`，补 `head` 后发到该主题；主题要写进 `extra_send_topics`，桥启动时向 SDK 登记）：
 
 | 报文 | 什么时候发 | 内容的取法 |
 |---|---|---|
@@ -73,7 +73,6 @@ taskType=80 到终点进入值守时也回一次 0052，回传 `taskType: 80`、
 协议原文格式（`outBerthLat`/`outBerthLon`/`berthSpeed`）用 `taskType` `63` 抵泊、`64` 离泊、`65` 靠泊，也兼容旧编码 `1`/`2` 和 `3`/`4`；旧 `points` 单点格式收 `63` 抵泊、`64`/`3` 离泊、`65`/`4` 靠泊；
 不做锁船。单点航路的示例报文见
 [`docs/examples/ladds-0212-single-waypoint.json`](../../../../docs/examples/ladds-0212-single-waypoint.json)。
-航路联调时 Windows 中继需显式加上 `-BerthReceiveTopic '0212'`，只改 ROS YAML 不够。
 
 ## 0254 完整航路 → 0255 当前航段
 
@@ -90,9 +89,9 @@ taskType=80 到终点进入值守时也回一次 0052，回传 `taskType: 80`、
 - 船位取自 `/otter/odom`（联调时由 0411 解出）。收到 0254 时如果船位已超过 2 秒没更新，就先挂起；10 秒内等到新船位再回复，超时放弃，并在 `/ladds/task_status` 报 `FULL_ROUTE_UNANSWERED`。船离航线超过 100 米时仍回 0255，但会打告警。新到的 0254 会替换还没回复的旧 0254。
 - 尚未处理的情况：环线（起点和终点重合）或往返航线的掉头点附近停船时，分不清是刚出发还是快跑完，目前只按几何最近来判断。
 - 外层 `head` 由发布节点补上，`packageSeq` 用桥自己的递增序号，不回填 0254 的序号。
-- Windows 中继必须同时登记这两个主题：`start_ladds_route_relay.ps1` 已带上 `-FullRouteReceiveTopic '0254' -SegmentSendTopic '0255'`，改用旧中继时收不到 0254。中继没登记 0255 时，ROS 端的发布节点启动时会报错提示，但不会退出，其它主题照常工作。
+- 这两个主题写在 `route.yaml`（`full_route_receive_topic`、`segment_send_topic`），桥启动时向 SDK 登记。
 
-改了桥的代码后要按下文第 1 节重新构建。仿真按[多航点快速联调](../../../../docs/ladds-multi-waypoint-quickstart.md)起好以后（Windows 中继也要开着：桥连不上中继就起不来，仿真里也就没有 `/otter/odom`），不用联调工具也能自测，直接往航路适配器的 ROS 话题发报文。
+改了桥的代码后要按下文第 1 节重新构建。仿真按[多航点快速联调](../../../../docs/ladds-multi-waypoint-quickstart.md)起好以后（桥要起着：`/otter/odom` 是桥由 0411 解出来的），不用联调工具也能自测，直接往航路适配器的 ROS 话题发报文。
 
 两份示例围绕 `user_config.yaml` 的联调出生点 (488, -400)（船头朝北）：[`ladds-0254-full-route.json`](../../../../docs/examples/ladds-0254-full-route.json) 是 `travelId` 3 的完整航路，航段 1 为 (488,-400) → (488,-320) → (568,-320)，航段 2 为 (568,-240) → (488,-240)；[`ladds-0211-full-route-segment-1.json`](../../../../docs/examples/ladds-0211-full-route-segment-1.json) 是同一航次的航段 1（4 节）。各位置的预期回执：
 
@@ -121,10 +120,10 @@ ros2 topic pub --once /ladds/full_route_rx std_msgs/msg/String \
 ```
 
 - 桨角单位弧度、0 指向船艏；转速单位 rpm，带符号，正值沿桨角方向推。正桨角表示推力方向由船艏转向左舷（俯视逆时针），这是本工程 ROS 侧的约定，实船执行端的桨角正方向需与之核对。固定桨船型 `mode` 恒为 0、桨角恒为 0；仿真船型为 WAM-V（两台全回转桨）且横向力需求非零时 `mode` 为 1，桨角不超过 ±45°，倒推用负转速。
-- 航控每拍（10 Hz）都发，空闲时就是零推力；命令到达即转发，只保留最新一条，中继回执卡住后不会补发旧命令。
+- 航控每拍（10 Hz）都发，空闲时就是零推力；命令到达即转发，只保留最新一条，发送卡住后不会补发旧命令。
 - 看门狗：超过 `thrust_timeout_sec`（0.5 s）收不到有效航控命令，或航控尚未启动时，每 0.1 s 发一次零推力，直到命令恢复。
-- 执行端须自行实现 0.5 s 收不到 0054 即归零；桥、中继或网络中断时只有这一层能兜底。
-- `start_ladds_relay.ps1` 默认 `-ThrustSendTopic '0054'`，启动行末尾列出已登记的发送主题；中继未登记 0054 时 ROS 端桥启动即报错退出。不发推力时把 `thrust_send_topic` 设为 `""`，或给中继传 `-ThrustSendTopic ''`（两端都关）。
+- 执行端须自行实现 0.5 s 收不到 0054 即归零；桥或网络中断时只有这一层能兜底。
+- 不发推力时把 `thrust_send_topic` 设为 `""`，桥就不订阅也不登记 0054。
 - 同一 DDS 域中订阅 0054 的实船执行端也会收到仿真算出的推力，仿真联调时注意隔离。
 
 ## 当前推荐：0211 多航点航路
@@ -151,21 +150,32 @@ ROS 图里节点：`/usv_ladds_rx` 接收，`/usv_ladds_tx` 发布，
 
 单段航渡已增加独立入口：见 [0211 单段航渡联调](README.single-leg.md)，包含给定经纬度原点、4节速度、任务执行及0052完成反馈。
 
-当前实测链路：**Windows LaDDS SDK 1.0.5 → 本机 TCP → WSL Ubuntu 22.04 / ROS 2 Humble**，双向可用。1.0.5 不需要授权文件；中继默认加载 `local\ladds\LaDDS.dll`，1.0.5 之前的旧版 SDK（没有 `LaDDS_Init`）启动即报错。
+当前链路：**同一台 Ubuntu 22.04 上，桥节点在自己的进程里直接加载 Linux 版 LaDDS SDK 2.0.2**（默认 `local/ladds/lib/libLaDDS.so`），没有 Windows 中继，也没有本机 TCP。1.0.5 之前的旧版 SDK（没有 `LaDDS_Init`）加载即报错。
 
 用户联调配置：DDS 数据域 **1**、主题字符串 **`0211`**、**`0212`**、**`0254`**、**`0331`**、**`0332`**、**`0051`**、**`0052`**、**`0053`**、**`0054`**、**`0255`**、**`0411`** 和 **`0141`**（均保留前导零）、QoS **尽力传输 / best_effort**、IP 留空使用活动接口。报文为可按 UTF-8 解码的 JSON，现场样本含 `head` 与 `content`。桥接原样接收 0211/0212/0254/0331；发出的 `0051`、`0052`、`0053`、`0054`、`0255`、`0411`、`0141` 在 LaDDS 上带 `head`（`sendPlatform` 1001、`recvPlatform` 1001、`packageType` 0、递增 `packageSeq`、发出时刻 `time`）和 `content`。`0411` 由发布节点把 `nav_msgs/Odometry` 编成 JSON，由接收节点再解回 odom；`0141` 收到后剥外壳解到 `/ladds/targets`，并画成障碍栅格供 costmap 使用。
 
 感知、决策、航控的心跳从 `0051` 出去。`content.code` 分别为 `perception`、`decision`、`control`；`content.state` 为 0（未启动或未正常工作）或 1（已启动且正常工作）。发布节点订阅 `/otter/navigation/heartbeat`，约每秒每个模块一条，状态变化时立即再发。任务完成仍走 `0052`，报文是 `travelId` / `taskFinish`。
 
-## 为什么有 Windows 中继
+## LaDDS SDK
 
-Windows 上的 SDK 1.0.5 不需要授权就能创建通信句柄并收发。早先提供的麒麟 Linux SDK 在 Ubuntu 中直接加载报告 `undefined symbol: SSL_CTX_free`；在单独探针进程预加载现有 `libssl.so.3` 后能读取版本，但创建句柄仍报告授权失败。未修改或复制厂商授权。
+厂商给的 `LaDDS2.0.2-ubuntu22-x64` 里有 `include/`、`lib/` 两个目录，整个放到仓库 `local/ladds/`（`local/` 已被 `.gitignore` 忽略，SDK 不进 git）：
 
-因此当前默认 `backend=tcp`：Windows 使用有效 SDK，WSL 仅运行 ROS 适配。TCP 是本机部署连接，不是将 ROS 2 底层 RMW 换成 LaDDS。Linux 兼容 SDK/授权齐备后，可使用已保留的 `backend=native`。
+```text
+local/ladds/include/LaDDS.h
+local/ladds/lib/libLaDDS.so -> libLaDDS.so.2.0.2
+local/ladds/lib/libLaDDS.so.2 -> libLaDDS.so.2.0.2
+local/ladds/lib/libLaDDS.so.2.0.2
+```
+
+- 启动脚本按 `--library FILE` → 环境变量 `LADDS_LIBRARY_PATH` → `local/ladds/lib/libLaDDS.so` 的顺序找 SDK（`scripts/ladds_sdk.bash`），经 launch 参数 `library_path` 交给桥。直接 `ros2 launch` 时不传 `library_path` 就读 `LADDS_LIBRARY_PATH`，两者都没有时桥启动即报错。
+- 经微信、U 盘或在 Windows 上解压拷来的 SDK，`libLaDDS.so`、`libLaDDS.so.2`、`libLaDDS.so.2.0` 这几个符号链接会变成十几字节的文本文件，脚本会报“不是 Linux 动态库”。在 `lib/` 里重建：`ln -sf libLaDDS.so.2.0.2 libLaDDS.so`（另两个同理）。
+- 2.0.2 只依赖系统的 libc、libstdc++；实测在没有授权文件的目录里也能建域收发，不用切换工作目录（头文件仍保留“授权网卡”接口 `LaDDS_SetInterface`，若厂商另发授权文件再按其说明放）。SDK 内部静态链接了 Fast DDS 3.2.3，只导出 `LaDDS_*` 接口（另有 3 个 Fast DDS 枚举容器的弱符号），和 ROS 2 Humble 自带的 Fast DDS 2.6 在同一进程里共存。2026-11-18 在 WSL 里实测：同一进程两个句柄互发、同时跑 rclpy 回环，先加载哪一个都通；WSL 里的 2.0.2 与 Windows 上的 1.0.5 双向收发也通。
+- 2.0.2 的头文件写明 TTL、绑定 IP、授权网卡、忽略自发、监听地址和发现服务器可由环境变量 `LADDS_TTL`、`LADDS_BINDIP`、`LADDS_INTERFACE`、`LADDS_IGNORESELF`、`LADDS_LISTEN`、`LADDS_DISCOVERY` 设置，**且环境变量优先于桥参数**；不需要时终端里不要留着这些变量。
+- 多网卡时用桥参数 `bind_ip` 指定与联调网络同网段的本机 IP。
 
 ## 1. 构建一次
 
-在 WSL 的 Bash 中，项目根目录执行：
+在 Ubuntu 的 Bash 中，项目根目录执行：
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -173,65 +183,34 @@ colcon build --base-paths src/core/communication_module/usv_ladds_bridge \
   --packages-select usv_ladds_bridge --cmake-args -DBUILD_TESTING=ON
 ```
 
-构建只需要 ROS 2、ament_cmake_python、标准消息和 Python 标准库，不链接厂商 SDK。厂商 DLL/许可证保留在原目录，不放入仓库。
+构建不链接厂商 SDK，SDK 在运行时由桥加载。
 
-## 2. Windows 启动 LaDDS 中继
+## 2. 启动 ROS 桥
 
-在项目根目录的 PowerShell 中执行，终端保持运行：
-
-```powershell
-.\scripts\start_ladds_relay.ps1
-```
-
-脚本默认读取本机原有联调工具的 DLL，自动选择 Windows 的 WSL 虚拟网卡作为 TCP 监听地址。2026-09-15 实测地址是 `172.27.128.1:17880`，WSL 地址是 `172.27.138.43`；重启后地址可能改变。
-
-若需指定配置：
-
-```powershell
-.\scripts\start_ladds_relay.ps1 -ListenAddress '172.27.128.1' -DomainId 1 -Topic '0211' -Qos best_effort
-```
-
-`-LibraryPath`、`-PythonExe` 可指定本机 SDK 和 Python。SDK 需要的工作目录由脚本切换为 DLL 所在目录。
-
-中继只允许一个活动 TCP 客户端，绑定本机 WSL 网卡，不应暴露到公共网络；此初版没有远程认证或 TLS。DDS `--encryption` 与 TCP 加密无关。WSL 连接断开后，中继允许新的客户端连接；ROS 节点需要重新启动，不自动重连。
-
-## 3. WSL 启动 ROS 桥
-
-另开 WSL 终端，在项目根目录执行：
+在项目根目录执行：
 
 ```bash
 export ROS_DOMAIN_ID=196
 export ROS_LOCALHOST_ONLY=1
-bash scripts/start_ladds_bridge.bash
+bash scripts/start_ladds_bridge.bash                              # SDK 用默认位置
+bash scripts/start_ladds_bridge.bash /opt/ladds/lib/libLaDDS.so   # 或显式指定
 ```
 
-脚本默认用 WSL 默认网关作为 Windows 中继 IP，也可以显式指定：
+正常启动会显示 `LaDDS bridge started (rx; native SDK 2.0.2 from ...)`。
 
-```bash
-bash scripts/start_ladds_bridge.bash 172.27.128.1
-```
+`ROS_DOMAIN_ID=196` 是隔离测试域，**不要求与 LaDDS 域 1 相同**：ROS 域只管本机 ROS 节点之间，LaDDS 域由桥参数 `domain_id` 决定。需要与现有 ROS 节点同域时，可由你明确选择相同 ROS 域，但本桥仍仅使用 `/ladds/*` 测试话题。
 
-正常启动会显示 `LaDDS bridge started (rx; TCP relay ... version 1.0.5)`。若端口已被占用，先检查是否已有本桥运行，不要重复启动中继。
-
-`ROS_DOMAIN_ID=196` 是本轮隔离测试域，**不要求与 LaDDS 域 1 相同**。需要与现有 ROS 节点同域时，可由你明确选择相同 ROS 域，但本桥仍仅使用 `/ladds/*` 测试话题。
-
-本轮工具验证使用独立安装区 `/tmp/usv_ladds_20260915/install`，没有修改原仿真安装区。直接复用该安装区时，在运行脚本前添加：
-
-```bash
-export LADDS_INSTALL_BASE=/tmp/usv_ladds_20260915/install
-```
-
-该临时目录若被清理，重新按第 1 步构建即可。也可手动加载 overlay 后直接启动：
+也可手动加载安装区后直接启动：
 
 ```bash
 source /opt/ros/humble/setup.bash
-source /tmp/usv_ladds_20260915/install/setup.bash
-ros2 launch usv_ladds_bridge bridge.launch.py relay_host:=172.27.128.1
+source install/setup.bash
+ros2 launch usv_ladds_bridge bridge.launch.py library_path:=$PWD/local/ladds/lib/libLaDDS.so
 ```
 
-## 4. 观察收到的 JSON
+## 3. 观察收到的 JSON
 
-第三个 WSL 终端：
+另开一个终端：
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -272,7 +251,7 @@ ros2 topic echo /ladds/rx
 
 有效文本包会同时出现在 `/ladds/rx` 与 `/ladds/rx_bytes`，表示同一份数据的两种观察形式，不是 DDS 重复收包。非 UTF-8 只出现在字节和元信息话题，不做有损替换。
 
-## 5. ROS 发给联调工具
+## 4. ROS 发给联调工具
 
 工具订阅域 1、主题 `0211`、尽力传输。在具有上述 ROS 环境变量的终端执行：
 
@@ -285,24 +264,22 @@ ros2 topic pub --once /ladds/tx std_msgs/msg/String \
 
 在工具中检查 `bridge_test` 标记。这不是航行任务报文。桥不会自动发送或把 RX 转发回 TX；若收发使用同一 DDS 主题，自己发送的消息也可能被本地订阅者收到，不能仅用这种回环证明另一端已收到。
 
-ROS 发布成功只代表提交给 ROS；TCP 的 `sent` 响应代表 SDK 的 `LaDDS_SendEx` 返回成功，不代表业务对端执行成功。应用级 ACK、任务重试和去重不在本阶段范围内。正式验收应像本轮一样用独立 DDS 订阅端核对唯一标记。
+ROS 发布成功只代表提交给 ROS；桥发送成功只代表 SDK 的 `LaDDS_SendEx` 返回成功，不代表业务对端执行成功。应用级 ACK、任务重试和去重不在本阶段范围内。正式验收应像本轮一样用独立 DDS 订阅端核对唯一标记。
 
 ## 停止与排错
 
-- 分别在 ROS 桥、中继所在终端按 Ctrl+C。只停止本桥，不执行 `killall` 等全局进程清理。
-- `Connection refused`：Windows 中继未运行，或 IP/端口不匹配。
-- `relay disconnected`：检查中继终端错误，修复后重启 ROS 桥。
+- 在 ROS 桥所在终端按 Ctrl+C。只停止本桥，不执行 `killall` 等全局进程清理。
+- `不是 Linux 动态库` 或 `invalid ELF header`：SDK 的符号链接在拷贝中变成了文本文件，见上面“LaDDS SDK”一节。
 - 如果工具暂停发送，`ros2 topic echo` 保持等待属于正常现象；不要用历史包中不变的时间戳判断链路是否断开。
-- `LaDDS_Create 返回空句柄`：核对 DLL 是否为 1.0.5、位数和依赖库；`LaDDS_Init 数据域 N 失败`：核对绑定 IP 和网络（1.0.5 数据域最大 232）。
+- `LaDDS_Create 返回空句柄`：核对 SDK 是否为 Linux x86_64 版 2.0.2、依赖库是否齐（`ldd libLaDDS.so`）；`LaDDS_Init 数据域 N 失败`：核对绑定 IP 和网络（基于 Fast DDS，数据域最大 232）。
 - 收不到数据：先确认工具确实正在发送，域为 1、主题是字符串 `0211`、QoS 尽力传输。工具显示“添加订阅”本身不表示它在发布。
-- TCP 模式的 DDS 域、主题和 QoS 以 **Windows 中继参数**为准；ROS 同名参数仅对 native 后端生效。
+- DDS 域、主题和 QoS 以桥的参数（`route.yaml` / `bridge.yaml`）为准。
 - 队列默认最多 100 包，满时丢弃新包并计数，适用于本轮低频通信检查；不是可靠任务队列，也不提供状态新鲜度保证。
-- 中继逐包日志：中继把收到的每包（高频的 `0411`、`0141` 除外）记一行时间、主题、长度、是否入队（队列满被丢时标 `DROPPED`）和报文开头，桥连上、断开也各记一行；同时打在中继窗口里，并追加到 `%LOCALAPPDATA%\usv_ladds\relay_packets.log`（启动行末尾会打出路径，可用 `-PacketLog` 改位置）。报文"发了没反应"时先查这里：没有这包就是没到中继，有而桥上没有就是中继到桥这一段的问题。
+- 逐包查收：原来 Windows 中继的逐包日志随中继一起去掉了。接收节点对 0332、0331、0235、0221 每包打一行日志；其它报文（含 0211、0411、0141）要确认到没到，`ros2 topic echo /ladds/rx_info` 能看到每包的主题和长度。
 
 ## 代码和测试
 
 - `ladds_client.py`：ctypes 参数、句柄和回调生命周期，按长度复制原始字节。
-- `wire.py` / `relay.py` / `tcp_client.py`：本机 TCP 长度前缀报文、SDK 收发结果及连接管理。
 - `bridge_node.py` / `config.py`：ROS 消息适配与参数校验。
 
 从项目根目录执行单元测试：
@@ -311,4 +288,4 @@ ROS 发布成功只代表提交给 ROS；TCP 的 `sent` 响应代表 SDK 的 `La
 python3 -m pytest -q src/core/communication_module/usv_ladds_bridge/test
 ```
 
-单元测试使用 SDK 替身及真实本机 socket，不能替代厂商互通测试。真实抓包、ROS 接收以及独立 DDS 订阅端证据见项目 `docs/validation/ladds-communication-20260915/`。
+单元测试使用 SDK 替身，不能替代厂商互通测试。真实抓包、ROS 接收以及独立 DDS 订阅端证据见项目 `docs/validation/ladds-communication-20260915/`。

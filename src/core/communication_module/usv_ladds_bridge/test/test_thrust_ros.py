@@ -92,13 +92,6 @@ def test_commands_are_forwarded_and_silence_falls_back_to_zero(ros):
         driver.destroy_node()
 
 
-# 中继没有登记 0054 时启动即失败，而不是运行中每 0.1 s 报一次发送错误。
-def test_unregistered_thrust_topic_fails_at_startup(ros):
-    config = BridgeConfig.from_mapping({"send_topic": "0052", "thrust_send_topic": "0054"})
-    with pytest.raises(ValueError, match="ThrustSendTopic"):
-        LaDDSOutboundNode(config, FakeClient(("0052", "0051", "0053")), HeaderCache())
-
-
 def test_disabled_thrust_topic_sends_nothing(ros):
     client = FakeClient(("0052",))
     node = LaDDSOutboundNode(BridgeConfig.from_mapping({"send_topic": "0052"}), client, HeaderCache())

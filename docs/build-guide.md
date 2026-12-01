@@ -4,7 +4,7 @@
 
 本文说明这个工作区怎样编译：有哪些包、标准命令每个参数的作用、改了什么文件要重建哪个包、怎样清理重来、LaDDS 构建脚本的边界，以及构建失败时怎么查。文中的耗时和失败案例都来自本机仓库 `log/` 目录里的 colcon 日志。
 
-装 ROS、Gazebo 和依赖见[部署手册](deployment-guide.md)第 2 节。以下命令都在 WSL（或原生 Ubuntu）的 Bash 里、仓库根目录执行，本机路径是 `/mnt/e/usv_ros_motion_planning-ros2-humble`。
+装 ROS、Gazebo 和依赖见[部署手册](deployment-guide.md)第 2 节。以下命令都在 Ubuntu 的 Bash 里、仓库根目录执行（本分支面向原生 Ubuntu 22.04；在 Windows 开发机上就是 WSL，下文的耗时数据也来自那台机器的 `/mnt/e`）。
 
 ## 1. 最短版本
 

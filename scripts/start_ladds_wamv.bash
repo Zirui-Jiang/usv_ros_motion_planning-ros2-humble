@@ -6,11 +6,13 @@ export PATH="/usr/bin:/bin:$PATH"
 unset PYTHONHOME
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+source "$script_dir/ladds_sdk.bash"
 sim_script="$script_dir/start_ladds_route_sim.bash"
 bridge_script="$script_dir/start_ladds_route.bash"
 sim_options=(--robot wamv)
 bridge_options=(--robot wamv)
 launch_arguments=()
+library=""
 # --no-sim：不起 Gazebo，本船由对端 0411 给出；记下只对仿真有意义的选项，以便报错。
 no_sim=false
 # 默认随仿真放一条目标船（start_ladds_track_target.bash），并由桥以 0141 上报，前端可直接选它下发 0221；--no-track-target 不放。
@@ -26,8 +28,8 @@ Starts the WAM-V LaDDS joint test in one terminal:
   simulation:  $sim_script --robot wamv
                (Gazebo ocean world with the berth, perception, decision, control)
   bridge:      $bridge_script --robot wamv
-               (LaDDS bridge and 0211/0212 route adapter, TCP to the Windows relay)
-Start the Windows relay first: .\\scripts\\start_ladds_route_relay.ps1
+               (LaDDS bridge and 0211/0212 route adapter, loading the
+               Linux LaDDS SDK directly)
 Ctrl+C stops both; press it again to force the shutdown.
 
 Options:
@@ -37,8 +39,8 @@ Options:
                         Spawn the vessel there (HEADING: degrees clockwise from
                         true north, default 90). When the first task is an
                         unberth, give its berthCenterLat,berthCenterLon,berthHeading.
-  --relay-host HOST     Windows relay address (default: IPv4 default gateway)
-  --relay-port PORT     Windows relay port (default: 17880)
+  --library FILE        LaDDS SDK libLaDDS.so (default: \$LADDS_LIBRARY_PATH,
+                        else repository local/ladds/lib/libLaDDS.so)
   --install DIR         Workspace install (default: repository install/)
   --base-install DIR    Underlay loaded before the workspace install (simulation)
   --no-sim              No Gazebo: start $script_dir/start_ladds_nosim_nav.bash
@@ -71,9 +73,9 @@ while [[ $# -gt 0 ]]; do
         --no-sim) no_sim=true; shift ;;
         --track-target) track_target=true; shift ;;
         --no-track-target) track_target=false; shift ;;
-        --relay-host|--relay-port)
-            [[ $# -ge 2 ]] || fail "$1 requires a value"
-            bridge_options+=("$1" "$2"); shift 2 ;;
+        --library)
+            [[ $# -ge 2 ]] || fail "$1 requires FILE"
+            library="$2"; shift 2 ;;
         --install)
             [[ $# -ge 2 ]] || fail "$1 requires DIR"
             sim_options+=("$1" "$2"); bridge_options+=("$1" "$2"); shift 2 ;;
@@ -83,6 +85,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# 先确认 SDK 可用再起仿真，免得仿真起来了桥才报找不到 SDK。
+library="$(ladds_resolve_library "$(cd -- "$script_dir/.." && pwd -P)" "$library")" || exit 2
+bridge_options+=(--library "$library")
 half_name=simulation
 if [[ "$no_sim" == true ]]; then
     # 不跑仿真时没有 Gazebo 目标船，目标由对端的 0141 给出。
@@ -141,7 +146,7 @@ printf 'LaDDS WAM-V joint test: %s + bridge, ROS domain %s. Ctrl+C stops both.\n
 # ros2 launch and every node react to the forwarded Ctrl+C.
 setsid env --default-signal=INT,QUIT bash "$sim_script" "${sim_options[@]}" </dev/null &
 pids+=("$!"); names+=("$half_name")
-# 先让仿真（或不跑仿真时的三个业务模块）起来再连中继，桥一启动就要收 /wamv/odom_gt 和航控推力。
+# 先让仿真（或不跑仿真时的三个业务模块）起来再起桥，桥一启动就要收 /wamv/odom_gt 和航控推力。
 sleep 5
 setsid env --default-signal=INT,QUIT bash "$bridge_script" "${bridge_options[@]}" </dev/null &
 pids+=("$!"); names+=(bridge)

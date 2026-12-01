@@ -8,12 +8,12 @@ ROS 2 Humble + Gazebo Classic 11 的 Otter 无人艇导航仿真：感知定位 
 
 ## 运行环境
 
-- 仓库位于 Windows `E:` 盘，但构建、测试、启动全部在 **WSL `Ubuntu-22.04`** 的 Bash 中执行（仓库路径 `/mnt/e/usv_ros_motion_planning-ros2-humble`）。PowerShell / Git Bash 下没有 ROS。从 Windows 侧调用：
-  `wsl.exe -d Ubuntu-22.04 -- bash -lc "cd '/mnt/e/usv_ros_motion_planning-ros2-humble' && source /opt/ros/humble/setup.bash && ..."`
-- 本机基线安装区是 `/home/usv/.local/share/usv_ros_motion_planning/base/install`。LaDDS 航路脚本（`build_ladds_route.bash`、`start_ladds_route*.bash`）以它为 base（其他电脑没有它时，启动脚本改用仓库 `install/` 作 base，构建脚本不加载 base），构建和启动都用仓库自己的 `/mnt/e/usv_ros_motion_planning-ros2-humble/install`，不再使用 `/tmp` 独立 overlay。不要复用其他机器的 `build/`、`install/`。
-- 例外：LaDDS 中继 `scripts/start_ladds_relay.ps1` 在 Windows PowerShell 运行（Windows SDK → 本机 TCP → WSL）。
+- 本分支（`feature/ubuntu-native`）面向 **x86_64 的原生 Ubuntu 22.04**：构建、测试、仿真和 LaDDS 联调都在同一台 Ubuntu 上，没有 Windows 侧中继。仓库放在纯 ASCII 路径下（rosidl 在含中文的路径下生成接口会失败）。
+- LaDDS SDK 用 Linux 版 2.0.2（`LaDDS2.0.2-ubuntu22-x64`），把它的 `include/`、`lib/` 放到仓库 `local/ladds/`（`local/` 已被 `.gitignore` 忽略，SDK 不进 git）。桥在自己进程里用 ctypes 加载 `local/ladds/lib/libLaDDS.so`，也可用 `--library FILE` 或环境变量 `LADDS_LIBRARY_PATH` 指定；脚本统一由 `scripts/ladds_sdk.bash` 解析路径。2.0.2 与对端的 1.0.5 能互通（2026-11-18 实测）。经微信、U 盘或 Windows 解压拷来的 SDK，`libLaDDS.so` 等符号链接会变成十几字节的文本，要在 `lib/` 里重建链接。
+- 在 Windows 开发机上改本分支时，命令照旧在 **WSL `Ubuntu-22.04`** 里跑（工作树路径 `/mnt/e/usv_ros_motion_planning-ros2-humble-ubuntu`）。WSL2 的 NAT 网络出不了局域网，WSL 里的 LaDDS 只能和本机自测，联调要在 Ubuntu 机器上。
+- LaDDS 航路脚本（`build_ladds_route.bash`、`start_ladds_route*.bash`）若本机有基线安装区 `~/.local/share/usv_ros_motion_planning/base/install` 就以它为 base，没有时启动脚本改用仓库 `install/` 作 base、构建脚本不加载 base；构建和启动都用仓库自己的 `install/`。不要复用其他机器的 `build/`、`install/`。
 
-## 常用命令（WSL，仓库根目录）
+## 常用命令（Ubuntu 的 Bash，仓库根目录）
 
 ```bash
 # 构建；--base-paths src 必须保留，否则会收集 deliverables/ 里的旧导出包副本（scripts/build.sh 未加此参数）
@@ -79,7 +79,7 @@ python3 scripts/validation/ros_acceptance.py --workspace "$(pwd)" --distributed 
 - 工厂：`path_planner/utils/path_planner_factory.py`（`AStarPathPlanner` 一个类实现 astar/dijkstra/gbfs，`hybrid_astar` 走独立实现）、`controller/controller_factory.py`（船模 `otter` / `wamv`；船模能产生横向力且启用横向环时在所选算法外叠加 `lateral_thrust.py`）、`trajectory_planner_factory.py`。Hybrid A* 带 `preserves_kinematics`：走 `hybrid_path_reuse` 复用路线、不做直连简化，且必须精确连到目标。
 
 ### 其他子系统
-- `communication_module/usv_ladds_bridge`：LaDDS（主题 `0211` 下发航路、`0052` 回报完成）与 ROS 2 的桥接/适配器，调用决策的导航服务；用 `scripts/build_ladds_route.bash` 以基线安装区为 underlay、增量构建到仓库自己的 `install/`，启动见 `docs/ladds-multi-waypoint-quickstart.md`。
+- `communication_module/usv_ladds_bridge`：LaDDS（主题 `0211` 下发航路、`0052` 回报完成）与 ROS 2 的桥接/适配器，调用决策的导航服务；桥节点在进程内直接加载 Linux SDK（只有这一种后端，原来的 Windows 中继和 TCP 后端已删除）；用 `scripts/build_ladds_route.bash` 增量构建到仓库自己的 `install/`，启动见 `docs/ladds-multi-waypoint-quickstart.md`。
 - `mission_module/usv_mission`：保留的定点值守/圆形巡航/阵位保持，普通导航主入口不启动。
 - `src/plugins/dynamic_xml_config` 按 `src/user_config/user_config.yaml` 生成场景障碍（`scripts/main.sh` 会执行）；`user_config.yaml` 里只有 `world`、`robot1_type` 和出生位姿 `robot1_x_pos`/`robot1_y_pos`/`robot1_z_pos`/`robot1_yaw`（地图米、弧度，作 `robot_x` 等启动参数的默认值）在启动时生效，旧的算法字段**不**决定当前行为。
 - `src/sim_env/test/legacy_reference.py` 是拆分前单节点实现，仅作回归参照，不是生产入口。

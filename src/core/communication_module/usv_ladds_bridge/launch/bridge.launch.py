@@ -19,10 +19,7 @@ def generate_launch_description() -> LaunchDescription:
         / "bridge.yaml"
     )
     parameters_file = LaunchConfiguration("params_file")
-    backend = LaunchConfiguration("backend")
-    relay_host = LaunchConfiguration("relay_host")
-    relay_port = LaunchConfiguration("relay_port")
-    relay_timeout = LaunchConfiguration("relay_timeout")
+    library_path = LaunchConfiguration("library_path")
     obstacle_input_topic = LaunchConfiguration("obstacle_input_topic")
     obstacle_send_topic = LaunchConfiguration("obstacle_send_topic")
     use_sim_time = LaunchConfiguration("use_sim_time")
@@ -34,10 +31,8 @@ def generate_launch_description() -> LaunchDescription:
         parameters=[
             parameters_file,
             {
-                "backend": backend,
-                "relay_host": relay_host,
-                "relay_port": ParameterValue(relay_port, value_type=int),
-                "relay_timeout": ParameterValue(relay_timeout, value_type=float),
+                # 为空时桥读环境变量 LADDS_LIBRARY_PATH。
+                "library_path": ParameterValue(library_path, value_type=str),
                 "obstacle_input_topic": ParameterValue(
                     obstacle_input_topic, value_type=str
                 ),
@@ -64,24 +59,9 @@ def generate_launch_description() -> LaunchDescription:
                 description="Path to the LaDDS bridge ROS parameter YAML file.",
             ),
             DeclareLaunchArgument(
-                "backend",
-                default_value="tcp",
-                description="Transport backend: tcp or native.",
-            ),
-            DeclareLaunchArgument(
-                "relay_host",
-                default_value="127.0.0.1",
-                description="TCP relay host visible from the ROS 2 environment.",
-            ),
-            DeclareLaunchArgument(
-                "relay_port",
-                default_value="17880",
-                description="TCP relay port.",
-            ),
-            DeclareLaunchArgument(
-                "relay_timeout",
-                default_value="5.0",
-                description="TCP relay connection timeout in seconds.",
+                "library_path",
+                default_value="",
+                description="LaDDS SDK shared library (libLaDDS.so); empty reads LADDS_LIBRARY_PATH.",
             ),
             DeclareLaunchArgument(
                 "obstacle_input_topic",

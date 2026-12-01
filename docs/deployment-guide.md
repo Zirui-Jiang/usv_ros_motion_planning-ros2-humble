@@ -1,38 +1,33 @@
 # 部署手册：把项目搬到另一台电脑
 
-日期：2026-10-12。对应分支 `chore/reorg-naming-docs`，HEAD `d77440e`，工作区另有未提交改动。
+日期：2026-10-12，2026-11-18 按分支 `feature/ubuntu-native` 改写：目标电脑改为原生 Ubuntu 22.04，LaDDS 改由桥直接加载 Linux SDK，Windows 中继和 VcXsrv 相关内容已删除。
 
 本文说明怎样在另一台电脑上从零搭环境、搬代码、构建并跑通仿真。依据是源电脑（下称“本机”）当天实际查到的环境和仓库里的脚本。**整套步骤还没有在第二台电脑上从头到尾执行过**，没在本机验证过的地方会单独注明。
 
-文中的 `/mnt/d/usv_ros_motion_planning-ros2-humble` 只是示例路径，换成目标电脑上的实际位置。
+文中的 `~/usv_ros_motion_planning-ros2-humble` 只是示例路径，换成目标电脑上的实际位置。
 
 ## 1. 先确定两件事
 
 | 问题 | 选项 | 影响 |
 | --- | --- | --- |
-| 目标电脑的系统 | Windows 10/11 + WSL2（与本机相同，本文默认） | 按全文执行 |
-| | 原生 Ubuntu 22.04 | 跳过 2.1 和第 6 节的 VcXsrv；第 7 节的 Windows 中继用不了 |
+| 目标电脑的系统 | x86_64 的原生 Ubuntu 22.04（本文默认） | 按全文执行 |
+| | Windows + WSL2 | 只适合开发和本机自测：WSL2 的 NAT 网络出不了局域网，LaDDS 联调收发不到其他电脑；界面要另配 X 服务器，本分支已删掉这部分脚本 |
 | 要不要 LaDDS 联调 | 不要 | 做到第 6 节为止 |
-| | 要 | 另需厂商 SDK 和授权文件，见第 7 节 |
+| | 要 | 另需厂商 Linux 版 SDK 2.0.2，见第 7 节 |
 
 `docker/humble/Dockerfile` 仍在仓库里，但当前版本没有覆盖 Docker 构建的验证记录，本文不展开。
 
 ## 2. 准备目标电脑
 
-### 2.1 Windows：安装 WSL2 和 Ubuntu 22.04
+### 2.1 系统：Ubuntu 22.04 x86_64
 
-在管理员 PowerShell 里执行，按提示重启并设置 Linux 用户名和密码：
+装 Ubuntu 22.04 LTS 桌面版（x86_64）。LaDDS SDK 只有 x86_64 的 Linux 版，ARM（如 Jetson）不能用。Linux 用户名随意，脚本里用的是 `$HOME`。
 
-```powershell
-wsl --install -d Ubuntu-22.04
-wsl -l -v        # VERSION 一列应为 2
-```
-
-发行版名称保持 `Ubuntu-22.04`，`scripts/start_sim_gui.ps1` 默认用这个名字（不同时传 `-Distro`）。Linux 用户名随意，脚本里用的是 `$HOME`。
+联调和实船要求系统时间准：装 `chrony` 并对上船上或局域网的时间源。原来在 Windows + WSL 上出现过校时回拨导致决策中止任务（`CLOCK_RESET`），原生 Ubuntu 没有这一层。
 
 ### 2.2 Ubuntu：安装 ROS 2 Humble、Gazebo Classic 11 和依赖
 
-以下在 Ubuntu（WSL 或原生）的 Bash 里执行。先加 ROS 2 软件源：
+以下在 Ubuntu 的 Bash 里执行。先加 ROS 2 软件源：
 
 ```bash
 sudo apt update
@@ -91,39 +86,36 @@ echo 'source /opt/ros/humble/setup.bash' >> ~/.bashrc
 
 ### 3.1 放在哪里
 
-- **Windows + WSL**：放在 Windows 盘上，例如 `D:\usv_ros_motion_planning-ros2-humble`，WSL 里的路径是 `/mnt/d/usv_ros_motion_planning-ros2-humble`。本机一直这样用；Windows 侧的 `start_sim_gui.ps1` 和 LaDDS 中继也要从 Windows 读到仓库。用不到这两样时，放 WSL 自己的文件系统（如 `~/usv_ros_motion_planning-ros2-humble`）也可以。
-- **原生 Ubuntu**：放在主目录下即可。
-
-路径里不要带空格和中文（没有在这种路径下试过）。
+放在主目录下，例如 `~/usv_ros_motion_planning-ros2-humble`。路径里不要带空格和中文：Humble 的 rosidl 在含中文的路径下生成接口会失败。
 
 ### 3.2 方式 A：用 Git
 
 ```bash
-git clone -b chore/reorg-naming-docs \
+git clone -b feature/ubuntu-native \
   https://github.com/Zirui-Jiang/usv_ros_motion_planning-ros2-humble.git
 ```
 
-- **克隆只能拿到已提交并推送的内容。** 本机工作区截至当天还有未提交的改动（WAM-V 阻尼与推力插件、`ocean` 世界泊位、横向环航线等，`git status --short` 可见）。要带上它们，先在本机提交并推送，或者改用方式 B。
+- **克隆只能拿到已提交并推送的内容。** 本机还有未提交或未推送的改动时，先在本机提交并推送，或者改用方式 B。
 - 不要加 `--recursive`。`third_party/vrx_official_humble` 是一条没有 `.gitmodules` 的子模块记录，克隆后是空目录，构建不需要它；加了会报找不到子模块地址。
 
 ### 3.3 方式 B：打包当前工作区
 
-在本机 WSL 的仓库根目录执行，压缩包生成在上一级目录：
+在源电脑（Windows 开发机的 WSL）本分支工作树的根目录执行，压缩包生成在上一级目录：
 
 ```bash
-cd /mnt/e/usv_ros_motion_planning-ros2-humble
+cd /mnt/e/usv_ros_motion_planning-ros2-humble-ubuntu
 tar -czf ../usv-deploy-$(date +%Y%m%d).tar.gz \
   --exclude=./build --exclude=./install --exclude=./log \
   --exclude=./validation-results --exclude=./validation \
-  --exclude=./.claude --exclude=__pycache__ --exclude=.pytest_cache \
+  --exclude=./.claude --exclude=./local --exclude=__pycache__ --exclude=.pytest_cache \
   .
 ```
 
 在目标电脑解开：
 
 ```bash
-mkdir -p /mnt/d/usv_ros_motion_planning-ros2-humble
-tar -xzf usv-deploy-*.tar.gz -C /mnt/d/usv_ros_motion_planning-ros2-humble
+mkdir -p ~/usv_ros_motion_planning-ros2-humble
+tar -xzf usv-deploy-*.tar.gz -C ~/usv_ros_motion_planning-ros2-humble
 ```
 
 这样打出来的包含未提交改动，也含 `.git`。体积主要来自 `docs/`（约 700 MB，多为验证证据）、`.git`（约 600 MB）、`deliverables/`（约 320 MB）；真正构建和运行要用的 `src/` 加 `scripts/` 不到 80 MB。只想运行、不继续开发时，可以再加 `--exclude=./.git --exclude=./docs/validation --exclude=./deliverables`，但全量回归里是否有用例依赖这些目录没有核对过。
@@ -133,9 +125,9 @@ tar -xzf usv-deploy-*.tar.gz -C /mnt/d/usv_ros_motion_planning-ros2-humble
 | 内容 | 处理 |
 | --- | --- |
 | `build/`、`install/`、`log/` | **不要拷**。里面写死了本机的绝对路径，必须在目标电脑重新构建 |
-| `local/ladds/` | 不在 Git 里（已忽略）。要做 LaDDS 联调就整个目录拷过去；方式 B 会一起打包，不想带授权文件时加 `--exclude=./local` |
+| `local/ladds/` | 不在 Git 里（已忽略）。目标电脑上放 Linux 版 SDK（见 7.1）；源电脑上的 `local/` 里是 Windows 的 DLL 和联调工具，用方式 B 时加 `--exclude=./local`，不要带过去 |
 | 本机的基线安装区 `~/.local/share/usv_ros_motion_planning/base/install` | 不用拷，目标电脑的替代做法见 7.3 |
-| `CLAUDE.md` 里的路径 | 写的是本机的 `/mnt/e/...` 和基线安装区；目标电脑也用 AI 助手时，改成那边的实际路径 |
+| `CLAUDE.md` 里的路径 | 本分支已按原生 Ubuntu 写；只有“在 Windows 开发机上改本分支”一条提到 `/mnt/e/...` |
 
 脚本和 Python 文件由 `.gitattributes` 固定为 LF 换行。两种方式都会保持；如果中途用别的工具转过换行，见第 8 节。
 
@@ -144,7 +136,7 @@ tar -xzf usv-deploy-*.tar.gz -C /mnt/d/usv_ros_motion_planning-ros2-humble
 在目标电脑的仓库根目录执行：
 
 ```bash
-cd /mnt/d/usv_ros_motion_planning-ros2-humble
+cd ~/usv_ros_motion_planning-ros2-humble
 source /opt/ros/humble/setup.bash
 rosdep install --from-paths src --ignore-src --rosdistro humble -r -y   # 检查有没有漏装的依赖；rosdep 没初始化成功就跳过
 colcon build --base-paths src --executor sequential \
@@ -172,7 +164,7 @@ python3 -m pytest src/core/decision_module/path_planner/test/test_grid_planning.
 终端 1：
 
 ```bash
-cd /mnt/d/usv_ros_motion_planning-ros2-humble
+cd ~/usv_ros_motion_planning-ros2-humble
 source /opt/ros/humble/setup.bash && source install/setup.bash
 ros2 launch sim_env main.launch.py world:=ocean headless:=true
 ```
@@ -202,90 +194,65 @@ bash scripts/validation/run_distributed_source_tests.bash \
 
 ## 6. 图形界面
 
-**Windows 10**：窗口靠 Windows 上的 VcXsrv 显示。
+在 Ubuntu 桌面会话的终端里启动，不加 `headless:=true`，Gazebo 和 RViz 直接用当前会话的 `DISPLAY`：
 
-1. 安装 VcXsrv：`winget install marha.VcXsrv`，默认装到 `C:\Program Files\VcXsrv\`（装到别处时给脚本传 `-Vcxsrv`）。
-2. 在仓库根目录的 PowerShell 里启动 X 服务器，任务栏出现 **X** 图标：
+```bash
+source /opt/ros/humble/setup.bash && source install/setup.bash
+source /usr/share/gazebo/setup.sh
+ros2 launch sim_env main.launch.py world:=ocean
+```
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\start_sim_gui.ps1 -XServerOnly
-   ```
-
-3. 在 WSL 里启动，不加 `headless:=true`：
-
-   ```bash
-   source /opt/ros/humble/setup.bash && source install/setup.bash
-   source /usr/share/gazebo/setup.sh
-   ros2 launch sim_env main.launch.py world:=ocean
-   ```
-
-也可以去掉 `-XServerOnly`，一条命令同时开 X 服务器和仿真。
-
-启动后看一眼 launch 输出里 `rviz2`、`gzclient` 有没有 `process has died`。仿真节点在窗口进程退出后照常运行，只看导航状态发现不了。两种常见原因：
-
-- VcXsrv 没开，或者是用别的方式启动的、没带 `-ac`（关闭访问控制）。脚本发现 VcXsrv 已在运行就不会重启它，这时先从任务栏退出 VcXsrv，再跑一次脚本。
-- Windows 防火墙拦了 `vcxsrv.exe`。首次启动弹窗时要允许；WSL 的虚拟网卡通常被归为公用网络。这一条是通用经验，本机没有留下当时的操作记录。
-
-没有可用的显卡加速时，脚本有 `-SoftwareGl` 开关改用软件渲染，本机没有用过。
-
-**Windows 11**：系统自带 WSLg，不开 VcXsrv 时 launch 会直接用它。本机是 Windows 10，这条路径没有验证过。
-
-**原生 Ubuntu**：在桌面环境里直接启动即可，同样要先 `source /usr/share/gazebo/setup.sh`。
+启动后看一眼 launch 输出里 `rviz2`、`gzclient` 有没有 `process has died`。仿真节点在窗口进程退出后照常运行，只看导航状态发现不了。经 SSH 登录、没有桌面时用 `headless:=true`。
 
 ## 7. LaDDS 联调（可选）
 
-链路是：LaDDS 联调工具 ⇄ Windows 中继（加载厂商 `LaDDS.dll`）⇄ 本机 TCP 17880 ⇄ WSL 里的 ROS 桥。Linux 版 SDK 在 Ubuntu 里创建句柄时报授权失败，所以默认走 Windows 中继，原因见[通信桥说明](../src/core/communication_module/usv_ladds_bridge/README.md)。
+链路是：联调工具 / 上位机 ⇄ 局域网 LaDDS（DDS 域 1）⇄ Ubuntu 上的 ROS 桥。桥在自己的进程里用 ctypes 加载厂商的 `libLaDDS.so`，没有中继、没有本机 TCP。原理和排错见[通信桥说明](../src/core/communication_module/usv_ladds_bridge/README.md)。
 
-### 7.1 厂商 SDK 和授权
+### 7.1 厂商 SDK
 
-把本机的 `local\ladds\` 整个目录拷到目标仓库的同一位置（约 54 MB，含 `LaDDS.dll`、`ladds.lic`、依赖 DLL、`config\` 和联调工具 `IMQ.exe`）。中继按这个顺序找 DLL：`-LibraryPath` 参数 → 环境变量 `LADDS_LIBRARY_PATH` → `local\ladds\LaDDS.dll`。
+厂商给的 `LaDDS2.0.2-ubuntu22-x64` 里有 `include/`、`lib/`，放到仓库 `local/ladds/`：
 
-仓库里没有记录授权是否绑定机器。换电脑后中继报 `LaDDS_Create returned 0`，就是授权、平台、工作目录或绑定 IP 的问题，需要找厂商；不要改授权文件的内容。
+```bash
+mkdir -p local/ladds
+cp -r <SDK 目录>/include <SDK 目录>/lib local/ladds/
+file -L local/ladds/lib/libLaDDS.so    # 应为 ELF 64-bit LSB shared object, x86-64
+```
 
-### 7.2 Windows 侧的 Python
+- `file` 显示 `ASCII text` 时，是符号链接在拷贝中（微信、U 盘、Windows 解压）变成了文本，进 `local/ladds/lib` 执行 `ln -sf libLaDDS.so.2.0.2 libLaDDS.so`，`libLaDDS.so.2`、`libLaDDS.so.2.0` 同理。
+- 启动脚本按 `--library FILE` → 环境变量 `LADDS_LIBRARY_PATH` → `local/ladds/lib/libLaDDS.so` 的顺序找 SDK。
+- 2.0.2 只依赖系统的 libc、libstdc++，实测不需要授权文件。2026-11-18 在 WSL 里实测：与 ROS 2 Humble 同进程加载正常，与 Windows 上的 1.0.5 双向互通。
 
-中继用 Windows 上的 Python 运行，只用标准库，但必须是 **64 位**（本机用的是 3.12）。脚本按这个顺序找：`-PythonExe` 参数 → 一个本机特有的内置运行时（目标电脑上没有）→ `PATH` 里的 `python`。所以在目标电脑上装一个 64 位 Python 3 并加入 `PATH`，或者启动时传 `-PythonExe`。
+### 7.2 网络
+
+- 本机要和上位机、联调工具在同一网段，LaDDS 用 UDP 组播发现对端。Ubuntu 默认不开防火墙；开了 `ufw` 时要放行局域网 UDP，或先关掉试。
+- 本机有多块网卡（有线 + 无线、Docker 网桥等）时，在安装区的 `route.yaml`（源码 `src/core/communication_module/usv_ladds_bridge/config/route.yaml`，改完重新构建）的 `usv_ladds_rx` 下设 `bind_ip` 为联调网段的本机 IP。
+- 不要在终端里留 `LADDS_TTL`、`LADDS_BINDIP` 等 `LADDS_` 开头的变量：2.0.2 规定它们优先于桥的参数（`LADDS_LIBRARY_PATH` 除外，它只给本项目的脚本用）。
+- ROS 侧仍是 `ROS_LOCALHOST_ONLY=1`、ROS 域 42：ROS 话题只在本机，对外只走 LaDDS。
 
 ### 7.3 基线安装区
 
-LaDDS 启动和构建脚本会先找本机历史上留下的基线安装区 `~/.local/share/usv_ros_motion_planning/base/install`。目标电脑上没有它，这时脚本会自动处理（2026-10-14 起），**不用设置任何变量**：
+LaDDS 启动和构建脚本会先找历史上留下的基线安装区 `~/.local/share/usv_ros_motion_planning/base/install`。新电脑上没有它，脚本会自动处理，**不用设置任何变量**：
 
 - `start_ladds_route_sim.bash`、`start_ladds_single_leg_sim.bash`、`start_ladds_split_*.bash` 改用仓库自己的 `install/` 作为基线。第 4 节的全量构建已经包含全部 21 个包，同一个安装区加载两遍没有副作用。
 - `build_ladds_route.bash` 不加载基线，直接在 `/opt/ros` 上增量构建这 10 个包，所以第 4 节的全量构建必须先做。
 
-在 2026-10-14 之前的仓库副本里，这三个脚本还没有这个回退，运行时报 `ERROR: base install has no setup.bash: /root/.local/share/...`（路径随用户名不同）。这时拷入新版的这三个脚本，或者在 `~/.bashrc` 里加一行，把基线指到仓库自己的安装区：
-
-```bash
-export LADDS_BASE_INSTALL=/mnt/d/usv_ros_motion_planning-ros2-humble/install
-```
-
-本机核对过的只是脚本加载了哪些 `setup.bash`，没有在没有基线的电脑上把仿真完整跑一遍。之后的增量构建直接用第 4 节的 `colcon build --base-paths src --packages-select ...` 即可，不必用 `build_ladds_route.bash`。
-
 ### 7.4 启动顺序
 
-Windows PowerShell，仓库根目录，保持运行：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_ladds_route_relay.ps1
-```
-
-启动行末尾会打印 `TCP=<地址>:17880`。WSL 终端 1 启动仿真：
+终端 1 启动仿真：
 
 ```bash
-cd /mnt/d/usv_ros_motion_planning-ros2-humble
+cd ~/usv_ros_motion_planning-ros2-humble
 bash scripts/start_ladds_route_sim.bash --headless true
 ```
 
-WSL 终端 2 启动航路适配器和桥：
+终端 2 启动航路适配器和桥：
 
 ```bash
-cd /mnt/d/usv_ros_motion_planning-ros2-humble
-bash scripts/start_ladds_route.bash      # 连不上时加 --relay-host <中继打印的地址>
+cd ~/usv_ros_motion_planning-ros2-humble
+bash scripts/start_ladds_route.bash      # SDK 不在 local/ladds 时加 --library FILE
 ```
 
-两个脚本自己加载安装区，并默认使用 ROS 域 42、`ROS_LOCALHOST_ONLY=1`，终端里不用预先 `source` 任何安装区。之后用联调工具发 `0211`，报文格式、样例和 `0052`/`0053` 的含义见 [0211 多航点快速联调](ladds-multi-waypoint-quickstart.md)。
-
-文档里出现的 `172.27.x.x` 是本机某次启动时的地址，每台电脑、每次重启都会变，以中继打印的为准。中继靠名为 `vEthernet (WSL...)` 的网卡确定监听地址；目标电脑上找不到或有多块时，用 `-ListenAddress` 指定。中继首次监听时 Windows 防火墙可能弹窗，要允许；本机没有为它改过防火墙规则。
+WAM-V 用一键入口 `bash scripts/start_ladds_wamv.bash`，见 [WAM-V 联调手册](ladds-wamv-joint-test.md)。两个脚本自己加载安装区，并默认使用 ROS 域 42、`ROS_LOCALHOST_ONLY=1`，终端里不用预先 `source` 任何安装区。桥启动后日志有 `LaDDS bridge started (rx; native SDK 2.0.2 ...)`。之后用联调工具发 `0211`，报文格式、样例和 `0052`/`0053` 的含义见 [0211 多航点快速联调](ladds-multi-waypoint-quickstart.md)。
 
 ## 8. 常见问题
 
@@ -295,26 +262,26 @@ bash scripts/start_ladds_route.bash      # 连不上时加 --relay-host <中继�
 | 改了 YAML、world、URDF 没有变化 | launch 读安装区，重新构建对应的包。`src/user_config/user_config.yaml` 例外，它直接读源码 |
 | bash 报 `$'\r': command not found` 或 `pipefail: invalid option name` | 脚本被转成了 CRLF 换行。重新检出，或 `sed -i 's/\r$//' 文件名` |
 | `ERROR: base install has no setup.bash` | 脚本是 2026-10-14 之前的版本，或 `LADDS_BASE_INSTALL`、`--base-install` 指向了不存在的目录，见 7.3 |
-| 带界面启动看不到窗口，导航状态却正常 | VcXsrv 没开或没带 `-ac`，见第 6 节 |
+| 带界面启动看不到窗口，导航状态却正常 | 不在桌面会话里（如 SSH 登录、`DISPLAY` 为空），见第 6 节 |
 | `gzclient` 一启动就退出 | 没有 `source /usr/share/gazebo/setup.sh`，找不到着色器库 |
 | 装了 Conda，`ros2 launch` 或节点报 Python 模块找不到 | Conda 的 Python 排在了系统 Python 前面，先 `conda deactivate` |
 | 发了目标船不动 | 看 `navigation_status` 的 `state` 和 `reason`。任一模块重启后旧任务不会恢复，要重新发目标 |
-| 中继报“未找到 LaDDS.dll” | `local\ladds\` 没拷过来，见 7.1 |
-| 中继报“无法唯一确定 WSL 虚拟网卡” | 传 `-ListenAddress <Windows 侧 WSL 网卡的 IPv4>` |
-| 中继报 `LaDDS_Create returned 0` | 授权、平台或工作目录问题，见 7.1 |
+| 启动脚本报“LaDDS SDK 不可读” | `local/ladds/` 没放 SDK，或 `--library` 路径不对，见 7.1 |
+| 启动脚本报“不是 Linux 动态库” | SDK 的符号链接变成了文本文件，见 7.1 |
+| 桥起来了，联调工具收不到 `0051` | 不在同一网段、防火墙拦了 UDP，或多网卡没设 `bind_ip`，见 7.2 |
 | `*_ros.py` 测试被跳过 | 没加载 `install/setup.bash`；跳过不算 ROS 集成通过 |
 
 结束仿真一律在原终端按 `Ctrl+C`。不要用 `killall`、`pkill` 或 `scripts/killpro.sh` 批量结束进程，同一 ROS 域里也不要同时跑两套仿真。
 
 ## 9. 部署检查清单
 
-- [ ] `wsl -l -v` 显示 `Ubuntu-22.04`，版本 2（原生 Ubuntu 跳过）
+- [ ] `lsb_release -a` 为 Ubuntu 22.04，`uname -m` 为 `x86_64`
 - [ ] `ros2 --help` 和 `gazebo --version`（应为 11.x）都能执行
 - [ ] 代码已到位，且包含需要的未提交改动
 - [ ] `colcon build --base-paths src ...` 21 个包全部完成
 - [ ] 5.1 的算法测试通过
 - [ ] 5.2 无界面仿真发目标后出现 `GOAL_REACHED`
 - [ ] 需要界面时：RViz 和 Gazebo 窗口都出现，launch 输出里没有 `process has died`
-- [ ] 需要 LaDDS 时：`local\ladds\` 已拷入，中继能启动并打印 `TCP=...`，`start_ladds_route_sim.bash` 不报 `base install has no setup.bash`，联调工具能收到 `0051` 心跳
+- [ ] 需要 LaDDS 时：`file -L local/ladds/lib/libLaDDS.so` 是 x86-64 的 ELF，桥日志有 `native SDK 2.0.2`，`start_ladds_route_sim.bash` 不报 `base install has no setup.bash`，联调工具能收到 `0051` 心跳
 
 更详细的日常用法见[项目 README](../README.md)和[三模块普通导航](distributed-navigation/README.md)。

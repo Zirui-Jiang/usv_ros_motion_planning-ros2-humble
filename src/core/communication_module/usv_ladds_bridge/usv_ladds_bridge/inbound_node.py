@@ -39,7 +39,6 @@ class LaDDSInboundNode(Node):
         self,
         *,
         native_client_factory: Callable[..., Any] = LaDDSClient,
-        tcp_client_factory: Optional[Callable[..., Any]] = None,
         header_cache: Optional[HeaderCache] = None,
     ) -> None:
         super().__init__("usv_ladds_rx")
@@ -70,11 +69,7 @@ class LaDDSInboundNode(Node):
                 config.origin_longitude,
                 config.origin_altitude,
             )
-            self.client = _create_client(
-                config,
-                native_client_factory=native_client_factory,
-                tcp_client_factory=tcp_client_factory,
-            )
+            self.client = _create_client(config, native_client_factory=native_client_factory)
             self.client.start()
             self._setup_io(config)
             self._log_start(config)
@@ -189,21 +184,13 @@ class LaDDSInboundNode(Node):
     def _log_start(self, config: BridgeConfig) -> None:
         version = self.client.version if self.client is not None else "unknown"
         version = version or "unknown"
-        if config.backend == "tcp":
-            self.get_logger().info(
-                "LaDDS bridge started "
-                f"(rx; TCP relay {config.relay_host}:{config.relay_port}, "
-                f"version {version}); subscribe 0211/0331/0332/0212/0411/0141, "
-                f"full route {config.full_route_receive_topic or '-'}"
-            )
-        else:
-            self.get_logger().info(
-                f"LaDDS bridge started (rx; native SDK {version}, "
-                f"domain {config.domain_id}, receive {config.receive_topic}, "
-                f"berth {config.berth_receive_topic or '-'}, "
-                f"full route {config.full_route_receive_topic or '-'}, "
-                f"ownship {config.ownship_receive_topic}, QoS {config.qos})"
-            )
+        self.get_logger().info(
+            f"LaDDS bridge started (rx; native SDK {version} from {config.library_path}, "
+            f"domain {config.domain_id}, receive {config.receive_topic}, "
+            f"berth {config.berth_receive_topic or '-'}, "
+            f"full route {config.full_route_receive_topic or '-'}, "
+            f"ownship {config.ownship_receive_topic}, QoS {config.qos})"
+        )
 
     def _on_ownship_json(self, message: String) -> None:
         """接收节点订 0411 JSON 后解成决策/航控使用的 odom。"""
@@ -463,20 +450,7 @@ def _create_client(
     config: BridgeConfig,
     *,
     native_client_factory: Callable[..., Any],
-    tcp_client_factory: Optional[Callable[..., Any]],
 ) -> Any:
-    if config.backend == "tcp":
-        if tcp_client_factory is None:
-            from .tcp_client import TcpRelayClient
-
-            tcp_client_factory = TcpRelayClient
-        return tcp_client_factory(
-            host=config.relay_host,
-            port=config.relay_port,
-            timeout=config.relay_timeout,
-            max_payload_bytes=config.max_payload_bytes,
-            queue_depth=config.queue_depth,
-        )
     return native_client_factory(
         library_path=config.library_path,
         domain_id=config.domain_id,

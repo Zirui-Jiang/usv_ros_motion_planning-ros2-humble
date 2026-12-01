@@ -21,24 +21,11 @@ usv_ladds_tx   编码 0411 JSON
 接收节点也会对 LaDDS 主题 `0411` 做 DDS 订阅。同一句柄通常收不到自己刚发的包，
 因此仿真回灌走 ROS 话题 `/ladds/ownship`；外部发来的 0411 仍可从 DDS 解进 `/otter/odom`。
 
-0211 / 0331 / 0052 任务链不变。`0052` 与 `0411` 仍共用一个 LaDDS 句柄。ROS 侧桥和
-Windows 中继必须使用本分支对应版本。
+0211 / 0331 / 0052 任务链不变。`0052` 与 `0411` 仍共用一个 LaDDS 句柄（桥在进程内加载的 Linux SDK）。
 
 ## 启动参数
 
-Windows 中继注册 0411 发布端和 0411 订阅端：
-
-```powershell
-.\scripts\start_ladds_relay.ps1 `
-  -DomainId 1 `
-  -ReceiveTopic '0211' `
-  -StopReceiveTopic '0331' `
-  -BerthReceiveTopic '0212' `
-  -SendTopic '0052' `
-  -StatusSendTopic '0051' `
-  -OwnshipSendTopic '0411' `
-  -OwnshipReceiveTopic '0411'
-```
+`route.yaml` 里 `ownship_send_topic` 和 `ownship_receive_topic` 都是 `"0411"`，桥启动时向 SDK 同时登记 0411 的发布和订阅。
 
 仿真真值改到 `odom_gt`，避免和接收节点解出的 `/otter/odom` 抢发布者：
 
@@ -138,7 +125,7 @@ odom 头（stamp / frame_id / child_frame_id）回填，以便和 `fake_localiza
 
 先确认 `/otter/odom_gt` 持续有数据，再看 `/ladds/ownship` 和 `/otter/odom`。
 决策/航控应订 `/otter/odom` 且该话题的发布者是 `usv_ladds_rx`。
-外部工具仍订阅域 1、主题 `0411`。当前代码用替身 LaDDS、TCP 中继和纯转换测试验证了：
+外部工具仍订阅域 1、主题 `0411`。当前代码用替身 LaDDS 和纯转换测试验证了：
 
 - 同一客户端可注册 0411 发布与 0411 订阅；
 - 普通 `/ladds/tx` 仍发送到 `0052`；
@@ -148,7 +135,7 @@ odom 头（stamp / frame_id / child_frame_id）回填，以便和 `fake_localiza
 ## 不跑仿真：本船和障碍都由对端发来
 
 前端（或实船）负责本船运动并发 0411，障碍由前端发 0141；本系统只跑感知、决策、航控和 LaDDS 桥，不起 Gazebo。
-先在 Windows 上启动中继（`start_ladds_route_relay.ps1`，已登记 0411、0141 接收），再在 WSL 启动：
+`route.yaml` 已登记 0411、0141 的接收，直接启动：
 
 ```bash
 bash scripts/start_ladds_wamv.bash --no-sim          # WAM-V，一个终端起两半
@@ -174,5 +161,5 @@ bash scripts/start_ladds_route.bash --robot wamv --use-sim-time false
 - 本系统不推演船的运动：航控经 0054 发桨角和转速，对端要据此更新船位再回 0411。0411 一直不变时，航控会把推力加到满。
 
 2026-10-23 在 WSL 用替身 LaDDS 客户端做过冒烟：船静止于原点、正东 30 米放一个 0141 目标（半径 5 米）、目标点在正东 80 米。
-TF、代价地图（目标处代价 254）、绕开目标的全局路径（离目标中心最近 8.2 米）和 0054 推力命令都正常；未接真实中继和前端。
+TF、代价地图（目标处代价 254）、绕开目标的全局路径（离目标中心最近 8.2 米）和 0054 推力命令都正常；未接真实 LaDDS 和前端。
 Ctrl+C 退出时 `costmap_support_node` 段错误、`perception_mapping_node` 报 `RCLError`，保留激光层时同样出现，不影响运行。

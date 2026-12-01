@@ -124,41 +124,22 @@ class LaDDSOutboundNode(Node):
         )
 
     # 0255 回执主题启用时：订阅航路适配节点给出的裸 JSON，发送前补 head。
-    # 中继没登记该主题时只告警，不影响 0411/0054 等其它主题；收到 0254 时 0255 会发送失败。
+    # 发送主题由 LaDDS 客户端按同一份配置登记，不再单独核对。
     def _setup_segment(self, config: BridgeConfig) -> None:
-        registered = getattr(self._client, "send_topics", None)
-        if registered is not None and config.segment_send_topic not in registered:
-            self.get_logger().error(
-                f"segment reply topic {config.segment_send_topic} is not registered by the relay "
-                f"(registered: {', '.join(registered) or '-'}); restart the relay with "
-                f"-SegmentSendTopic '{config.segment_send_topic}' or 0254 queries get no reply"
-            )
         self._envelope_topics = self._envelope_topics | {config.segment_send_topic}
         self.create_subscription(
             String, "/ladds/segment_tx", self._on_segment_tx, config.queue_depth
         )
 
-    # 推力主题启用时：核对中继已登记该主题，只保留最新一条航控命令，并启动 0.1 s 看门狗。
+    # 推力主题启用时：只保留最新一条航控命令，并启动 0.1 s 看门狗。
     def _setup_thrust(self, config: BridgeConfig) -> None:
         # Imported here so a bridge without a thrust topic still runs against
         # an interface install built before ThrusterCommand existed.
         from usv_navigation_interfaces.msg import ThrusterCommand
 
-        registered = getattr(self._client, "send_topics", None)
-        if self._client is not None and registered is None:
-            self.get_logger().warning(
-                "relay did not report its registered send topics; restart the Windows "
-                f"relay from this version so thrust topic {config.thrust_send_topic} is registered"
-            )
-        elif registered is not None and config.thrust_send_topic not in registered:
-            raise ValueError(
-                f"thrust topic {config.thrust_send_topic} is not registered by the relay "
-                f"(registered: {', '.join(registered) or '-'}); start the relay with "
-                f"-ThrustSendTopic '{config.thrust_send_topic}' or set thrust_send_topic to ''"
-            )
         self._envelope_topics = self._envelope_topics | {config.thrust_send_topic}
         self._thrust = ThrustForwarder(config.thrust_timeout_sec)
-        # Keep only the newest command: after a stalled relay acknowledgement,
+        # Keep only the newest command: after a stalled send,
         # a backlog of old thrust must never be released late.
         latest_only = QoSProfile(
             history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.RELIABLE
@@ -225,17 +206,9 @@ class LaDDSOutboundNode(Node):
             self.get_logger().error(text)
 
     # 通用发送通道：其他节点发 JSON {"topic": LaDDS 主题, "content": 业务对象}，这里补 head 后发到该主题。
-    # /ladds/topic_tx 按序发；/ladds/latest_tx 只留最新一条（OSJET）：中继卡住时积压的旧指令不能在恢复后再发出去。
+    # /ladds/topic_tx 按序发；/ladds/latest_tx 只留最新一条（OSJET）：发送卡住时积压的旧指令不能在恢复后再发出去。
     def _setup_topic_channel(self, config: BridgeConfig) -> None:
         self._envelope_topics = self._envelope_topics | self._extra_topics
-        registered = getattr(self._client, "send_topics", None)
-        missing = sorted(self._extra_topics - set(registered)) if registered is not None else []
-        if missing:
-            self.get_logger().error(
-                f"Windows 中继没有登记发送主题 {', '.join(missing)}"
-                f"（已登记：{', '.join(registered) or '-'}），这些报文发不出去；"
-                f"请用 -ExtraSendTopics '{config.extra_send_topics}' 重启中继"
-            )
         self.create_subscription(String, "/ladds/topic_tx", self._on_topic_tx, config.queue_depth)
         latest_only = QoSProfile(
             history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.RELIABLE

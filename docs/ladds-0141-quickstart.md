@@ -8,7 +8,7 @@
 - **发**：暂不由本系统负责。`usv_ladds_radar` 仍把仿真激光聚类成 0141 目标，但 `route.yaml` 把它的输出改到
   `/ladds/lidar_targets`，发布节点不再转发到 LaDDS `0141`；0141 回灌 `/ladds/obstacle` 也已关闭。恢复上行见第 6 节。
 
-0141 与 0211、0411 共用同一个 LaDDS 连接（Windows 中继或 native SDK）。
+0141 与 0211、0411 共用同一个 LaDDS 连接（桥在进程内加载的 Linux SDK）。
 
 ## 数据边界
 
@@ -28,32 +28,16 @@
 
 ## 1. 构建
 
-launch 读取安装区里的 YAML，改了 `route.yaml` 或 costmap 配置后都要重新构建。在 WSL 的仓库根目录执行：
+launch 读取安装区里的 YAML，改了 `route.yaml` 或 costmap 配置后都要重新构建。在仓库根目录执行：
 
 ```bash
 source /opt/ros/humble/setup.bash
 colcon build --base-paths src --packages-select usv_ladds_bridge usv_perception --cmake-args -DBUILD_TESTING=ON
 ```
 
-## 2. 启动 Windows 中继（仅 tcp 后端）
+## 2. 主题登记
 
-`start_ladds_relay.ps1` 与 `start_ladds_route_relay.ps1` 默认都登记了 0141 的接收。手动指定时：
-
-```powershell
-.\scripts\start_ladds_relay.ps1 `
-  -DomainId 1 `
-  -ReceiveTopic '0211' `
-  -StopReceiveTopic '0331' `
-  -BerthReceiveTopic '0212' `
-  -SendTopic '0052' `
-  -StatusSendTopic '0051' `
-  -OwnshipSendTopic '0411' `
-  -OwnshipReceiveTopic '0411' `
-  -ObstacleSendTopic '0141' `
-  -ObstacleReceiveTopic '0141'
-```
-
-启动行里应有 `obstacle-rx=0141`。域 1 是 LaDDS 域，不能用它替代 ROS_DOMAIN_ID。
+`route.yaml` 已登记 0141 的接收（`obstacle_receive_topic: "0141"`）和发送（`obstacle_send_topic: "0141"`），桥启动时一并向 SDK 登记。域 1 是 LaDDS 域，不能用它替代 ROS_DOMAIN_ID。
 
 ## 3. 启动仿真和通信桥
 
@@ -85,7 +69,7 @@ ros2 launch sim_env main.launch.py world:=ocean localization_odom_topic:=odom_gt
 
 ```bash
 ros2 launch usv_ladds_bridge route.launch.py \
-  backend:=tcp relay_host:=<Windows-WSL网卡地址> use_sim_time:=true
+  library_path:=$PWD/local/ladds/lib/libLaDDS.so use_sim_time:=true
 ```
 
 启动后应看到：
@@ -185,9 +169,8 @@ output_topic=/ladds/lidar_targets（route.yaml；bridge.yaml 为 /ladds/obstacle
 
 ## 常见问题
 
-- 地图上没有障碍：先 `ros2 topic echo /ladds/rx_info` 看有没有 `"topic":"0141"` 的包进来；tcp 后端确认中继启动行有 `obstacle-rx=0141`，工具主题保留前导零。
+- 地图上没有障碍：先 `ros2 topic echo /ladds/rx_info` 看有没有 `"topic":"0141"` 的包进来；确认 `route.yaml` 的 `obstacle_receive_topic` 是 `"0141"`，工具主题保留前导零。
 - 接收节点警告 `drop invalid 0141 JSON`：`count` 必须等于 `targets` 个数；带外壳时 `head`、`content` 都必须是对象。
 - 警告 `0141 targets not drawn`：目标经纬度缺失或无效，或离船超过 `obstacle_grid_max_size` 的一半。
 - costmap 里没有这一层：感知启动时要带 `ladds_obstacles:=true`，日志应有 `0141 obstacle layer`。
 - 障碍整体偏移：`usv_ladds_rx` 的原点要与对端换算经纬度时所用的 0411 一致。
-- 中继能启动但上行发送失败：确认 ROS 桥和 Windows 中继来自同一次构建；旧中继没有 0141 注册，会拒绝或把请求发到默认主题。

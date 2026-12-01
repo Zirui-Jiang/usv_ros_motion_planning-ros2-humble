@@ -5,11 +5,13 @@ export PATH="/usr/bin:/bin:$PATH"
 unset PYTHONHOME
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+source "$script_dir/ladds_sdk.bash"
 sim_script="$script_dir/start_ladds_split_sim.bash"
 nav_script="$script_dir/start_ladds_split_nav.bash"
 sim_options=()
 nav_options=()
 launch_arguments=()
+library=""
 
 usage() {
     cat <<EOF
@@ -26,12 +28,8 @@ Simulation options:
   --world NAME|FILE     Installed sim_env world or .world file (default: ocean)
   --headless BOOL       true or false (default: true)
 LaDDS options:
-  --backend native|tcp  native: Linux SDK .so; tcp: Windows relay
-                        start_ladds_route_relay.ps1, started beforehand
-                        (default: \$LADDS_BACKEND, else native)
-  --library FILE        native only: Linux SDK .so (default: \$LADDS_LIBRARY_PATH)
-  --relay-host HOST     tcp only: relay address (default: IPv4 default gateway)
-  --relay-port PORT     tcp only: relay port (default: 17880)
+  --library FILE        LaDDS SDK libLaDDS.so (default: \$LADDS_LIBRARY_PATH,
+                        else repository local/ladds/lib/libLaDDS.so)
 Both halves:
   --install DIR         Workspace install (default: repository install/)
   --base-install DIR    Underlay loaded before the workspace install
@@ -51,9 +49,9 @@ while [[ $# -gt 0 ]]; do
         --world|--headless)
             [[ $# -ge 2 ]] || fail "$1 requires a value"
             sim_options+=("$1" "$2"); shift 2 ;;
-        --backend|--library|--relay-host|--relay-port)
-            [[ $# -ge 2 ]] || fail "$1 requires a value"
-            nav_options+=("$1" "$2"); shift 2 ;;
+        --library)
+            [[ $# -ge 2 ]] || fail "$1 requires FILE"
+            library="$2"; shift 2 ;;
         --install|--base-install)
             [[ $# -ge 2 ]] || fail "$1 requires DIR"
             sim_options+=("$1" "$2"); nav_options+=("$1" "$2"); shift 2 ;;
@@ -63,6 +61,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# 先确认 SDK 可用再起仿真，免得仿真起来了算法端才报找不到 SDK。
+library="$(ladds_resolve_library "$(cd -- "$script_dir/.." && pwd -P)" "$library")" || exit 2
+nav_options+=(--library "$library")
 if (( ${#launch_arguments[@]} )); then
     sim_options+=(-- "${launch_arguments[@]}")
     nav_options+=(-- "${launch_arguments[@]}")

@@ -104,7 +104,7 @@ def test_emergency_stop_needs_no_content():
                      "-p", f"obstacle_output_topic:={prefix}/targets", "-p", f"obstacle_json_topic:={prefix}/obstacle"])
     try:
         client = FakeClient()
-        node = LaDDSInboundNode(tcp_client_factory=lambda **_settings: client)
+        node = LaDDSInboundNode(native_client_factory=lambda **_settings: client)
         helper = rclpy.create_node("stop_helper")
         received = []
         holds = []

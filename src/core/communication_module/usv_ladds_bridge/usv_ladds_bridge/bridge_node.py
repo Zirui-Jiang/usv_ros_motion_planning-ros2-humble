@@ -17,7 +17,6 @@ def main(
     args: Optional[list[str]] = None,
     *,
     native_client_factory: Callable[..., Any] = LaDDSClient,
-    tcp_client_factory: Optional[Callable[..., Any]] = None,
 ) -> None:
     """Initialize ROS, spin inbound and outbound nodes, then release transport."""
     initialized = False
@@ -27,10 +26,7 @@ def main(
     try:
         rclpy.init(args=args)
         initialized = True
-        inbound = LaDDSInboundNode(
-            native_client_factory=native_client_factory,
-            tcp_client_factory=tcp_client_factory,
-        )
+        inbound = LaDDSInboundNode(native_client_factory=native_client_factory)
         outbound = LaDDSOutboundNode(
             inbound.bridge_config, inbound.client, inbound.header_cache
         )

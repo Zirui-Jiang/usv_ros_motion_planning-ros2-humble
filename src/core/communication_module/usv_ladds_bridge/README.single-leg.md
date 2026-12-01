@@ -32,23 +32,23 @@
 **地图原点不是船的初始位置。** 默认船位为地图`(23,-10)`，规划起点取实时里程计。转换复用`common.geodesy.GeoReference`的WGS84→ECEF→ENU实现。目标在当前地图范围内，路径由A*和当前障碍地图确定。
 
 ```text
-工具 --LaDDS 0211--> Windows relay --TCP--> /ladds/rx
+工具 --LaDDS 0211--> 桥（进程内 libLaDDS.so）--> /ladds/rx
   → usv_ladds_route：解析、换算、生成本次执行ID；必要时先确认取消旧执行
   → /otter/navigation/navigate_to：原子提交目标和速度
   → 原有A*、LOS、PID导航 → /otter/navigation_status确认GOAL_REACHED
-  → /ladds/tx --TCP--> relay --LaDDS 0052--> 工具
+  → /ladds/tx --> 桥 --LaDDS 0052--> 工具
 ```
 
 任务适配器和通信桥是两个节点。原通信透传和RViz `/otter/goal`保持可用。新`NavigateTo`服务提交`request_id`、`PoseStamped goal`、`desired_speed_mps`，响应接受结果、规划进程及任务编号。任务航速仅覆盖本次规划模型的巡航速度，经轨迹点`velocity`传给现有控制器，不修改共享启动配置。
 
 独立仿真profile把`velocity_max=1.0`提高到`2.1 m/s`，生成上述原点的world副本；原默认航速、控制参数、障碍和初始船位保留。上限用于请求校验和模型，不是实际船速的物理硬限。
 
-## 构建（本机WSL、ROS 2 Humble）
+## 构建（Ubuntu 22.04、ROS 2 Humble）
 
 基线安装区包含Gazebo、感知和控制模块。其他机器应先构建完整项目，并通过`--base-install`指定自己的基线。
 
 ```bash
-cd '/mnt/e/usv_ros_motion_planning-ros2-humble'
+cd ~/usv_ros_motion_planning-ros2-humble
 source /opt/ros/humble/setup.bash
 export PATH="/usr/bin:/bin:$PATH"
 unset PYTHONHOME
@@ -73,23 +73,14 @@ source /tmp/usv_ladds_single_leg_20260915/install/setup.bash
 
 `/tmp`安装区可能被系统清理，可重新构建；长期使用可选固定安装路径，并设置`LADDS_INSTALL_BASE`和仿真脚本`--install`。
 
-## 启动三个终端
+## 启动两个终端
 
-每类终端只启动一份：同端口的Windows中继、同ROS域的仿真、ROS通信桥各一份。重新启动前，在已有终端按Ctrl+C结束旧实例；先结束ROS桥，再结束中继和仿真。
+每类终端只启动一份：同ROS域的仿真、ROS通信桥各一份。重新启动前，在已有终端按Ctrl+C结束旧实例；先结束ROS桥，再结束仿真。
 
-### 1. Windows PowerShell：原生LaDDS中继
-
-```powershell
-cd 'E:\usv_ros_motion_planning-ros2-humble'
-.\scripts\start_ladds_relay.ps1 -DomainId 1 -ReceiveTopic '0211' -SendTopic '0052' -StatusSendTopic '0051'
-```
-
-默认端口17880，仅绑定WSL虚拟网卡。若有旧中继占用，在旧终端按Ctrl+C。**TCP模式的DDS主题由Windows中继决定**，只改ROS YAML不能改变已运行中继。
-
-### 2. WSL：4节单段仿真
+### 1. 4节单段仿真
 
 ```bash
-cd '/mnt/e/usv_ros_motion_planning-ros2-humble'
+cd ~/usv_ros_motion_planning-ros2-humble    # 仓库根目录，按实际位置
 export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1
 export GAZEBO_MASTER_URI=http://127.0.0.1:11347
 bash scripts/start_ladds_single_leg_sim.bash --headless false
@@ -97,24 +88,23 @@ bash scripts/start_ladds_single_leg_sim.bash --headless false
 
 `--headless false`显示Gazebo和RViz；自动测试用`true`。避免同时运行另一套向同一艇输出推进器命令的导航或值守节点。
 
-### 3. WSL：任务适配与通信桥
+### 2. 任务适配与通信桥
 
 ```bash
-cd '/mnt/e/usv_ros_motion_planning-ros2-humble'
+cd ~/usv_ros_motion_planning-ros2-humble
 export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1
 bash scripts/start_ladds_route.bash
 ```
 
-当前 launch 是 `route.launch.py`，节点名为 `usv_ladds_route`。旧脚本 `start_ladds_single_leg.bash` 会转发到这里；若第一个参数是中继 IP，会转成 `--relay-host`。脚本自动获取WSL默认网关，也可用 `--relay-host` 指定Windows中继IP。`LADDS_RELAY_PORT`可改端口，`LADDS_INSTALL_BASE`或`LADDS_ROUTE_INSTALL`可改安装区。原生Linux后端仍需可用Linux SDK和授权，本轮实际验证使用Windows SDK加TCP。
+当前 launch 是 `route.launch.py`，节点名为 `usv_ladds_route`。旧脚本 `start_ladds_single_leg.bash` 会原样转发到这里。桥直接加载 Linux 版 LaDDS SDK 2.0.2，默认 `local/ladds/lib/libLaDDS.so`，也可用 `--library FILE` 或 `LADDS_LIBRARY_PATH` 指定；`LADDS_INSTALL_BASE`或`LADDS_ROUTE_INSTALL`可改安装区。下文 2026-09-15 的实测走的是当时的 Windows SDK 加 TCP 中继，本分支已去掉中继。
 
-这三个WSL启动脚本在自己的进程内优先使用系统Python，与Humble的Python 3.10扩展匹配；可以从Conda base或vrx_rl终端运行。脚本不会修改父终端的Conda设置。
+这两个启动脚本在自己的进程内优先使用系统Python，与Humble的Python 3.10扩展匹配；可以从Conda base或vrx_rl终端运行。脚本不会修改父终端的Conda设置。
 
 ### ROS域与常见启动错误
 
-- `0211`是LaDDS主题名，`1`是工具和Windows中继的LaDDS域；`42`是ROS侧仿真、适配器和观察命令共同使用的域。TCP桥在两侧转发应用数据，两个域不要求相等。
+- `0211`是LaDDS主题名，`1`是工具和桥的LaDDS域；`42`是ROS侧仿真、适配器和观察命令共同使用的域。桥在两侧转发应用数据，两个域不要求相等。
 - 之前的`211`只是测试隔离值，没有协议含义。现默认改为`42`，属于[ROS官方建议的0–101范围](https://github.com/ros2/ros2_documentation/blob/humble/source/Concepts/Intermediate/About-Domain-ID.rst)。脚本尊重已有环境变量，旧终端必须显式`export ROS_DOMAIN_ID=42`才能切换。下文历史实测仍记录当时使用的211。
-- `timed out waiting for relay hello`表示TCP连接后未收到中继握手。本机曾因助手留下的旧后台桥占用单客户端中继而触发，旧实例已关闭。更新后，第二个桥会明确收到`relay busy: another ROS bridge is already connected`；应结束旧桥，不需要改主题或增加超时。
-- Windows中继现在独占监听端口。重复启动会直接报端口绑定错误；应在旧中继终端按Ctrl+C，再启动一份。
+- 同一 LaDDS 域里不要同时跑两个桥：两份桥会各自收下同一条 0211 并各自提交导航。重新启动前先在旧桥终端按Ctrl+C。
 - `rclpy._rclpy_pybind11`且路径包含`python3.13`表示使用了不匹配的Conda解释器。上述脚本已选择系统Python；手动运行其他ROS命令时，应使用匹配Humble的环境。
 - 通信桥退出会一起结束本次launch的任务适配器。此行为不取消已被导航接受的航行任务，导航取消仍使用下文服务。
 - 若之前重复启动过仿真，状态可能为`MODULE_RESTART`。关闭旧仿真后重新启动一套，再启动桥并发送新任务。

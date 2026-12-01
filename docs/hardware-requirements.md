@@ -163,7 +163,7 @@
   swap=8GB
   ```
 
-  这是推荐档的数值，留 4 个线程给 Windows，跑 LaDDS 中继和联调工具。1.1 的配置改成 `memory=24GB`、`processors=10`；够用档改成 `memory=24GB`、`processors=20`。改完要 `wsl --shutdown` 才生效。
+  这是推荐档的数值，留 4 个线程给 Windows，跑联调工具。1.1 的配置改成 `memory=24GB`、`processors=10`；够用档改成 `memory=24GB`、`processors=20`。改完要 `wsl --shutdown` 才生效。
 - 图形界面：Windows 11 自带 WSLg，也可以照旧用 VcXsrv（第 6 节）。WSLg 这条路在本项目还没验证过。
 
 ### 3.2 双系统（可选）
@@ -195,19 +195,19 @@ ROS 2 Humble 绑定 Ubuntu 22.04，不能靠升级系统解决。
 | 项目 | 推荐 | 理由 |
 | --- | --- | --- |
 | 形态 | 无风扇工业计算机，宽温（−20 至 60 °C），抗振 | 艇上环境；防护等级按安装位置定 |
-| 架构 | x86-64 | 所有测试都在 x86-64 上做；LaDDS SDK 现在用的是 Windows 版 DLL；ARM（如 Jetson）没试过 |
+| 架构 | x86-64 | 所有测试都在 x86-64 上做；LaDDS SDK 有 x86-64 的 Linux 版 2.0.2（2026-11-18 拿到），没有 ARM 版，Jetson 这类不能接 LaDDS |
 | 处理器 | 8 个以上大核、单核加速 5 GHz 左右，如 Intel Core i9 13/14 代 H 系列、Core Ultra 9 H 系列，或 AMD Ryzen 9 8000 系列嵌入式 | 避碰规划是 Python 单线程，单核越快最坏耗时越短；本机上提速版单场景最坏约 0.8 秒，离 1 秒的目标余量不大 |
 | 内存 | 32 GB | |
 | 存储 | 1 TB 工业级 NVMe（宽温） | 系统和运行日志 |
 | 网口 | 至少 3 个 Intel 千兆网口 | 上位平台（LaDDS / CCS）、目标数据来源（0141 由别人转发）、推进器或航控，各走一路 |
 | 供电 | 9–36 V 直流宽压输入，带点火 / 延时关机控制 | 接船上电源 |
-| 操作系统 | 优先原生 Ubuntu 22.04，用 chrony 对 GNSS 或船上时间源校时 | CCS 现场出现过 WSL 校时回拨导致任务被中止（`CLOCK_RESET`）；原生 Linux 没有这层。是否可行取决于下面第一个待确认项 |
+| 操作系统 | 优先原生 Ubuntu 22.04，用 chrony 对 GNSS 或船上时间源校时 | CCS 现场出现过 WSL 校时回拨导致任务被中止（`CLOCK_RESET`）；原生 Linux 没有这层。Linux 版 LaDDS SDK 已能用（见下） |
 
 选型时要求厂商给出 Ubuntu 22.04 的驱动支持说明，22.04 内核较老（3.2 节）。
 
 **采购前要先确认：**
 
-- LaDDS SDK 1.0.5 的 Linux 版能不能在 Ubuntu 22.04 上正常初始化。以前的 Linux 版在 Ubuntu 里创建句柄就报授权失败，所以才走 Windows 中继。如果仍然只有 Windows 版能用，艇端就得装 Windows 11 IoT 企业版 + WSL2，并处理好校时。
+- ~~LaDDS SDK 的 Linux 版能不能在 Ubuntu 22.04 上正常初始化~~：2026-11-18 已确认。厂商给了 Linux 版 2.0.2（x86-64），在 Ubuntu 22.04（WSL）里不要授权文件就能建域收发，和 ROS 2 同进程加载正常，和 Windows 上的 1.0.5 互通；分支 `feature/ubuntu-native` 已改为桥直接加载它、去掉 Windows 中继。原生 Ubuntu 机器上、跨机的联调还没做。
 - 船上要接哪些设备、什么接口（串口、CAN、网口）。CAN 的雷达由别人转成 0141 发过来，本系统不直接接；GNSS、罗经、推进器的接口还没定，定了再补网口和串口数量。
 
 ## 5. 现场联调笔记本（可选）

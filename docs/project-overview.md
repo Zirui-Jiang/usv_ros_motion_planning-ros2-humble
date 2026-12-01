@@ -12,7 +12,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 操作系统 | Ubuntu 22.04，Windows 下通过 WSL2 运行 |
+| 操作系统 | x86_64 的 Ubuntu 22.04；分支 `feature/ubuntu-native` 起面向原生 Ubuntu，之前在 Windows 下通过 WSL2 运行 |
 | 中间件与仿真器 | ROS 2 Humble、Gazebo Classic 11 |
 | 导航算法 | Python / NumPy，与 ROS 解耦，可单独测试 |
 | 仿真支撑 | C++：Gazebo 水动力、推进器、传感器插件，仿真定位，Nav2 代价地图 |
@@ -236,14 +236,14 @@ WAM-V 的侧推效果在无界面仿真的转弯场景里测过：转弯 15 秒�
 
 ### 链路方式
 
-默认链路是 Windows 上的 LaDDS SDK → 本机 TCP 中继 → WSL 里的 ROS 桥。这样绕开了一个问题：厂商的麒麟 Linux SDK 在 Ubuntu 里创建通信句柄时报授权失败。另外保留了直接加载 Linux SDK 的 `native` 后端，双容器部署用的是它。原理和排错见 [LaDDS 通信桥](../src/core/communication_module/usv_ladds_bridge/README.md)，刹停与值守的协议语义见[停船与终点值守](../src/core/communication_module/usv_ladds_bridge/README.stop-guard.md)。
+分支 `feature/ubuntu-native` 起，桥在 Ubuntu 上直接加载厂商的 Linux 版 SDK 2.0.2（x86-64，不要授权文件），Windows 中继和 TCP 后端已删除。之前的默认链路是 Windows 上的 LaDDS SDK → 本机 TCP 中继 → WSL 里的 ROS 桥，因为当时的麒麟 Linux SDK 在 Ubuntu 里创建通信句柄时报授权失败。原理和排错见 [LaDDS 通信桥](../src/core/communication_module/usv_ladds_bridge/README.md)，刹停与值守的协议语义见[停船与终点值守](../src/core/communication_module/usv_ladds_bridge/README.stop-guard.md)。
 
 ### 已联通与未联通
 
 - **已通，经真实 LaDDS。** 2026-09-15 本机中继链路[双向通信通过](validation/ladds-communication-20260915/README.md)；[单段航渡](validation/ladds-single-leg-20260915/README.md)跑通了“LaDDS 下发 → Gazebo 导航 → 0052 回报”的完整闭环。
 - **已通，但报文是从 ROS 侧注入的。** 2026-09-15 的[多航点 Gazebo 验证](validation/ladds-multi-waypoint-20260915/README.md)没有经联调工具和厂商 LaDDS 再发一遍，记录里写明不能代替工具端验收。
 - **有代码和单元测试，没有联调记录。** 0212、0051、0053、0054、0141 是 09-23 至 10-08 陆续加入的，仓库里没有对应的联调验证记录。
-- **未通。** 双容器跨机联调：截至 2026-09-28，容器里发出的 LaDDS 消息，局域网另一台电脑上的联调工具收不到。备选做法是宿主机跑 Windows 中继、容器改用 TCP 后端。
+- **未通。** 双容器跨机联调：截至 2026-09-28，容器里发出的 LaDDS 消息，局域网另一台电脑上的联调工具收不到。当时的备选做法是宿主机跑 Windows 中继、容器改用 TCP 后端；`feature/ubuntu-native` 已去掉这两样，跨机联调改在原生 Ubuntu 上做，还没实测。
 
 航路配置里的经纬度原点 2026-11-10 改为 38.8344490782 / 118.0736879939（让出生点落在联调起点 38.830842 / 118.079308；之前是临时值 39.9450901 / 116.3342309，原计划改回的 30.5453 / 114.392931 不再执行）。
 
@@ -292,7 +292,7 @@ WAM-V 的侧推效果在无界面仿真的转弯场景里测过：转弯 15 秒�
 | 规划 | Hybrid A* 只能前进，最小转弯半径不是实艇测量值 |
 | 靠离泊与区域 | 0212 的矢量平移靠离泊只在 WAM-V 无界面仿真里验证过，Otter 仍只能当单点航路；靠好后推力归零、不锁船。航路报文里的禁航区画进障碍栅格；值守半径用于 80 的绕圆、随漂值守，Gazebo 还没验证 |
 | WAM-V | 刹停、值守参数和 LQR 权重沿用 Otter；LaDDS 脚本没有适配 |
-| LaDDS | Linux SDK 授权问题没有解决，本机依赖 Windows 中继；跨机联调未通 |
+| LaDDS | 已换成 Linux SDK 2.0.2、去掉 Windows 中继（`feature/ubuntu-native`）；原生 Ubuntu 上的跨机联调还没做 |
 | 文档 | 部分说明落后于配置：README 写默认 PID，规划包说明写默认 Hybrid A*，实际默认是 PI＋ADRC 和 A* |
 
 ### 在途工作

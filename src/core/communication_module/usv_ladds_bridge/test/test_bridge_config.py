@@ -19,11 +19,20 @@ from usv_ladds_bridge.config import (
 
 def test_library_path_falls_back_to_environment():
     config = BridgeConfig.from_mapping(
-        {"backend": "native", "library_path": ""},
+        {"library_path": ""},
         environ={"LADDS_LIBRARY_PATH": "/opt/ladds/lib/libladds.so"},
     )
 
     assert config.library_path == "/opt/ladds/lib/libladds.so"
+
+
+def test_library_path_parameter_wins_over_environment():
+    config = BridgeConfig.from_mapping(
+        {"library_path": " /srv/ladds/libLaDDS.so "},
+        environ={"LADDS_LIBRARY_PATH": "/opt/ladds/lib/libladds.so"},
+    )
+
+    assert config.library_path == "/srv/ladds/libLaDDS.so"
 
 
 # 0235 任务终止（1111 版）有自己的接收主题和分派；不能和其他接收主题重名，也不能出现在发送主题里。
@@ -160,17 +169,7 @@ def test_protocol_topics_must_not_collide():
 
 def test_missing_library_path_has_actionable_error():
     with pytest.raises(ValueError, match="library_path.*LADDS_LIBRARY_PATH"):
-        BridgeConfig.from_mapping(
-            {"backend": "native", "library_path": ""}, environ={}
-        )
-
-
-def test_tcp_backend_does_not_require_native_library():
-    config = BridgeConfig.from_mapping(
-        {"backend": "tcp", "library_path": ""}, environ={}
-    )
-
-    assert config.library_path == ""
+        BridgeConfig.from_mapping({"library_path": ""}, environ={})
 
 
 @pytest.mark.parametrize(
@@ -185,10 +184,6 @@ def test_tcp_backend_does_not_require_native_library():
         ({"ownship_send_topic": ""}, "ownship_send_topic"),
         ({"receive_topic": ""}, "receive_topic"),
         ({"ownship_receive_topic": "0211"}, "ownship_receive_topic"),
-        ({"backend": "udp"}, "backend"),
-        ({"relay_port": 0}, "relay_port"),
-        ({"relay_port": 65536}, "relay_port"),
-        ({"relay_timeout": 0.0}, "relay_timeout"),
         ({"ownship_json_topic": "/ladds/0411"}, "must not start with a number"),
         ({"status_send_topic": ""}, "status_send_topic"),
         ({"status_send_topic": "0411"}, "status_send_topic"),
@@ -216,14 +211,10 @@ def test_invalid_transport_limits_are_rejected(override, message):
 def test_default_transport_parameters_match_bridge_contract():
     config = BridgeConfig.from_mapping(
         {},
-        environ={},
+        environ={"LADDS_LIBRARY_PATH": "/opt/ladds/lib/libLaDDS.so"},
     )
 
-    assert config.backend == "tcp"
-    assert config.library_path == ""
-    assert config.relay_host == "127.0.0.1"
-    assert config.relay_port == 17880
-    assert config.relay_timeout == 5.0
+    assert config.library_path == "/opt/ladds/lib/libLaDDS.so"
     assert config.domain_id == 1
     assert config.bind_ip == ""
     assert config.ttl == 1
@@ -392,7 +383,9 @@ def test_route_profile_receives_0141_into_obstacle_grid():
         "obstacle_timeout_sec",
     ):
         assert type(params[key]) is float, f"route.yaml {key}={params[key]!r}"
-    config = BridgeConfig.from_mapping(params, environ={})
+    # route.yaml 不写 SDK 路径，由启动脚本经 library_path 传入。
+    assert "library_path" not in params
+    config = BridgeConfig.from_mapping(params, environ={"LADDS_LIBRARY_PATH": "/opt/ladds/lib/libLaDDS.so"})
     assert config.obstacle_grid_frame == route["usv_ladds_route"]["ros__parameters"]["map_frame"]
     # The grid must use the same origin that decodes 0411 into odometry.
     assert (config.origin_latitude, config.origin_longitude) == (

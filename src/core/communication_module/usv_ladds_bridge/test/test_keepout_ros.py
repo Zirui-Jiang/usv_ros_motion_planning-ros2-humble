@@ -57,7 +57,7 @@ def test_keepouts_enter_the_obstacle_grid():
                      "-p", f"obstacle_output_topic:={prefix}/targets", "-p", f"obstacle_json_topic:={prefix}/obstacle",
                      "-p", f"ownship_json_topic:={prefix}/ownship", "-p", f"ownship_output_topic:={prefix}/odom"])
     try:
-        node = LaDDSInboundNode(tcp_client_factory=lambda **_settings: FakeClient())
+        node = LaDDSInboundNode(native_client_factory=lambda **_settings: FakeClient())
         helper = rclpy.create_node("keepout_helper")
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         grids = []

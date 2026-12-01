@@ -1,12 +1,8 @@
 usv_ladds_rx:
   ros__parameters:
-    # Windows 原生 LaDDS 由 TCP relay 转发给 WSL 中的 ROS 2 节点。
-    backend: "tcp"
-    # 留空时读取 LADDS_LIBRARY_PATH；不指向仓库内的厂商 SDK。
+    # 桥在本进程里直接加载 LaDDS SDK（libLaDDS.so）。
+    # 留空时读取 LADDS_LIBRARY_PATH；start_ladds_*.bash 默认用仓库 local/ladds/lib/libLaDDS.so。
     library_path: ""
-    relay_host: "127.0.0.1"
-    relay_port: 17880
-    relay_timeout: 5.0
     domain_id: 1
     bind_ip: ""
     ttl: 1

@@ -392,7 +392,7 @@ class LaDDSClient:
             # The callback boundary therefore absorbs malformed native input.
             self._record_drop()
 
-    # 收包观察者（中继逐包日志用）：在 SDK 回调线程里调用；观察者出错一律忽略，不影响收包和丢包计数。
+    # 收包观察者（逐包诊断日志用）：在 SDK 回调线程里调用；观察者出错一律忽略，不影响收包和丢包计数。
     def _observe(self, packet: ReceivedPacket, queued: bool) -> None:
         observer = self._packet_observer
         if observer is None:

@@ -15,16 +15,15 @@ def generate_launch_description():
     parameters = LaunchConfiguration('params_file')
     return LaunchDescription([
         DeclareLaunchArgument('params_file', default_value=str(share / 'config' / 'route.yaml')),
-        DeclareLaunchArgument('backend', default_value='tcp'),
-        DeclareLaunchArgument('relay_host', default_value='127.0.0.1'),
-        DeclareLaunchArgument('relay_port', default_value='17880'),
+        # LaDDS SDK（libLaDDS.so）路径；为空时桥读环境变量 LADDS_LIBRARY_PATH。
+        DeclareLaunchArgument('library_path', default_value=''),
         DeclareLaunchArgument('obstacle_input_topic', default_value='/ladds/obstacle_in'),
         DeclareLaunchArgument('obstacle_send_topic', default_value='0141'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(str(share / 'launch' / 'bridge.launch.py')),
             launch_arguments={name: LaunchConfiguration(name) for name in
-                              ('params_file', 'backend', 'relay_host', 'relay_port',
+                              ('params_file', 'library_path',
                                'obstacle_input_topic', 'obstacle_send_topic',
                                'use_sim_time')}.items()),
         # CCS 平台的四条报文（OSJET 由航控桨角、转速换算；COLTYP、OSBHV、OSCA 要决策有避碰才有）。

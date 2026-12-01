@@ -96,9 +96,8 @@ ros2 service call /otter/cancel_navigation std_srvs/srv/Trigger '{}'
 
 与别的任务的关系和 0211 一样：0221、0211、0212、0331 进同一条执行队列，后到的替换正在执行的；0235 终止、0332 刹停都管用。
 
-接线（都已写进配置，**Windows 中继要重开**才会登记新主题）：
+接线（都已写进配置，桥启动时登记新主题）：
 
-- `start_ladds_route_relay.ps1`：接收加 `0221`（`-TrackReceiveTopic`），发送加 `0238`。
 - `route.yaml`：`usv_ladds_rx.track_receive_topic: "0221"`，`extra_send_topics` 加 `0238`；
   `usv_ladds_route.track_target_prefix: "b"`；新增一节 `usv_ladds_targets`。
 - `route.launch.py` 现在多起一个节点 `usv_ladds_targets`，把 `/ladds/targets`（0141）换成决策用的目标列表，
@@ -111,7 +110,7 @@ ros2 service call /otter/cancel_navigation std_srvs/srv/Trigger '{}'
 没有目标列表时不发。联调步骤：
 
 ```bash
-bash scripts/start_ladds_wamv.bash                 # 终端 1：WAM-V 仿真 + 桥（Windows 中继先重开）
+bash scripts/start_ladds_wamv.bash                 # 终端 1：WAM-V 仿真 + 桥
 bash scripts/start_ladds_track_target.bash         # 终端 2：放一条 Otter 外形的目标船 b7，前端应在 0141 里看到批号 7
 # 前端下发 0221：batch 7、maintainDistance、relativeDirect、trackTime
 ```
@@ -162,5 +161,5 @@ bash scripts/start_ladds_track_target.bash         # 终端 2：放一条 Otter 
 | Otter，`track_follow.yaml`，阵位在目标正后方 30 米。目标停 30 秒 → 1.5 米/秒直行 200 米 → 左转 45° 走 141 米 → 停 | 目标静止时 30 秒内开到阵位附近；直行段船到阵位的误差小于 0.3 米；目标 45° 急转时阵位瞬间甩出约 22 米，约 40 秒后误差回到 0.3 米以内；目标停下后船停在阵位前 3.3 米处转入 `HOLDING`。全程离目标最近 25.0 米 |
 | WAM-V，0221 整条链路（航路适配节点 + `usv_ladds_targets`，目标只来自 0141，不经 LaDDS 传输层）：距离 40 米、方位 135°、`trackTime` 200。目标停 20 秒 → 2.5 米/秒直行 → 左转 40° | 受理后发 0001（1）、0236、0234，之后每秒 0234、0238；直行段误差约 0.01 米；200 秒到点后发结束的 0234、0236 和空的 0238，没有 0052；全程离目标最近 40.0 米 |
 
-没有验证的：经真实 LaDDS（Windows 中继、前端）收发 0221/0238；前端 0141 的航速航向是否可用；目标比本船快、阵位落在障碍里、
+没有验证的：经真实 LaDDS（前端）收发 0221/0238；前端 0141 的航速航向是否可用；目标比本船快、阵位落在障碍里、
 跟踪中同时避让别的船；WAM-V 高速（5 节以上）目标。驱动脚本和原始记录在 `E:\usv_colav_proto\target_tracking\`。

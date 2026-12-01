@@ -146,21 +146,12 @@
 同一 overlay 的 `usv_navigation_interfaces`、`usv_decision`、`usv_control` 和
 `usv_ladds_bridge`，不能混用旧生成接口。控制与决策的依赖包也需按主项目构建说明更新。
 
-Windows 中继需要额外订阅 0332，并注册本船上行主题 0411：
+ROS 使用包内 `config/route.yaml`（已经配置 `stop_receive_topic: "0332"`、`berth_receive_topic: "0212"` 和本船上行 `ownship_send_topic: "0411"`），桥启动时按这份 YAML 在同一 SDK 句柄登记全部订阅和发布主题。改主题就改 YAML 再重新构建。
 
-```powershell
-.\scripts\start_ladds_relay.ps1 -DomainId 1 -ReceiveTopic '0211' -StopReceiveTopic '0332' -BerthReceiveTopic '0212' -SendTopic '0052' -StatusSendTopic '0051' -OwnshipSendTopic '0411'
-```
-
-ROS 使用包内 `config/route.yaml`（已经配置 `stop_receive_topic: "0332"`）。
-TCP 模式只改 ROS YAML 不会改变 Windows 已经启动的 DDS 订阅；需要两侧都启用。
-Linux native 后端则直接按此 YAML 在同一 SDK 句柄注册两个订阅和两个发布主题。
-
-桥按 SDK/TCP 元数据中的原始 topic 分流：0211 文本只发布到 `/ladds/rx`，0212 文本
+桥按 SDK 回调里的原始 topic 分流：0211 文本只发布到 `/ladds/rx`，0212 文本
 只发布到 `/ladds/berth_rx`，0332 文本只发布到 `/ladds/stop_rx`。原始字节和 topic
 元数据仍可分别在 `/ladds/rx_bytes`、`/ladds/rx_info` 观察；不复制停船或靠离泊报文
-到普通航路入口。TCP 模式只改 ROS YAML 不会让 Windows 中继订上 0212，联调时必须
-同时传入 `-BerthReceiveTopic '0212'`。
+到普通航路入口。
 
 ```bash
 # source 本轮重新构建的 overlay，并沿用仿真的 ROS_DOMAIN_ID / ROS_LOCALHOST_ONLY
@@ -202,7 +193,7 @@ DDS best_effort 和软件通信链路不构成独立硬件急停保证，操作�
 
 ## 本地回归
 
-在 WSL / Ubuntu 22.04 中从仓库根目录运行完整隔离构建和测试：
+在 Ubuntu 22.04 中从仓库根目录运行完整隔离构建和测试：
 
 ```bash
 bash scripts/validation/run_stop_guard_checks.bash all
@@ -221,6 +212,6 @@ PYTHONPATH=src/core/shared/common python3 -B -m pytest -q -p no:cacheprovider \
   src/core/communication_module/usv_ladds_bridge/test
 ```
 
-纯测试使用 SDK 替身和 loopback TCP，不接真实 DDS；节点竞态测试依赖已安装的 ROS
+纯测试使用 SDK 替身，不接真实 DDS；节点竞态测试依赖已安装的 ROS
 及本轮新接口，缺少 `rclpy` 时该文件会跳过。只有纯测试通过不能替代 ROS 联调、
 闭环仿真及实艇测试。

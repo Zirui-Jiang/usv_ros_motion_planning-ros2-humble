@@ -24,7 +24,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [0211 多航点快速联调](ladds-multi-waypoint-quickstart.md) | 构建、Windows 中继、仿真与适配器启动、报文、0052/0053 语义 |
+| [0211 多航点快速联调](ladds-multi-waypoint-quickstart.md) | 构建、LaDDS SDK、仿真与适配器启动、报文、0052/0053 语义 |
 | [0411 本船导航](ladds-0411-quickstart.md) | 仿真真值 → 0411 → 内部 odom 的链路 |
 | [0141 目标运动联调](ladds-0141-quickstart.md) | 接收 0141 障碍、障碍栅格、双容器提示 |
 | [LaDDS 通信桥](../src/core/communication_module/usv_ladds_bridge/README.md) | 桥的原理、0254→0255 回航时的当前航段、0054 推力、0051 心跳、话题表、排错 |

@@ -8,7 +8,7 @@
 
 ## 1. 构建到仓库工作区
 
-在 WSL 的仓库根目录执行：
+在 Ubuntu 的仓库根目录执行。新机器先做一次全量构建（见仓库 README），之后只重编航路相关的包：
 
 ```bash
 bash scripts/build_ladds_route.bash
@@ -20,52 +20,50 @@ bash scripts/build_ladds_route.bash
 bash scripts/build_ladds_route.bash --packages usv_ladds_bridge
 ```
 
-默认构建以下 10 个包：`common`、`controller`、`path_planner`、`path_processor`、`trajectory_planner`、`usv_navigation_interfaces`、`usv_navigation`、`usv_decision`、`usv_control`、`usv_ladds_bridge`。构建前先加载基线 `/home/usv/.local/share/usv_ros_motion_planning/base/install`，产物直接进仓库自己的目录：
-
-```text
-/mnt/e/usv_ros_motion_planning-ros2-humble/build
-/mnt/e/usv_ros_motion_planning-ros2-humble/log
-/mnt/e/usv_ros_motion_planning-ros2-humble/install
-```
+默认构建以下 10 个包：`common`、`controller`、`path_planner`、`path_processor`、`trajectory_planner`、`usv_navigation_interfaces`、`usv_navigation`、`usv_decision`、`usv_control`、`usv_ladds_bridge`。本机有基线安装区 `~/.local/share/usv_ros_motion_planning/base/install` 时先加载它，没有就直接在仓库自己的 `install/` 上增量构建；产物在仓库的 `build/`、`log/`、`install/`。
 
 输出目录已存在时执行标准的 colcon 增量构建，不删除旧结果。可通过 `--base-install` 选择其它基线；旧的 `--source`、`--output-root` 已移除，不再使用 `/tmp` 独立 overlay。
 
-## 2. 启动 Windows LaDDS 中继
+## 2. 放好 LaDDS SDK
 
-在 Windows PowerShell 中运行现有中继：
+本分支不再有 Windows 中继：桥在 Ubuntu 上直接加载 Linux 版 LaDDS SDK 2.0.2。把厂商给的 `LaDDS2.0.2-ubuntu22-x64` 里的 `include/`、`lib/` 放到仓库 `local/ladds/`，确认：
 
-```powershell
-.\scripts\start_ladds_route_relay.ps1
+```bash
+file -L local/ladds/lib/libLaDDS.so    # 应为 ELF 64-bit LSB shared object, x86-64
 ```
 
-该入口把航路联调话题固定写好（DDS 域 `1`，接收 `0211`/`0331`/`0332`/`0235`/`0212`/`0254`/`0411`/`0141`，发送 `0001`/`0052`/`0051`/`0053`/`0054`/`0234`/`0236`/`0237`/`0255`/`0411`/`0141`/`0612`/`0012` 和 CCS 的 `COLTYP`/`OSBHV`/`OSCA`/`OSJET`；`0254`/`0255` 是回航时的完整航路查询与当前航段回执，见[桥 README](../src/core/communication_module/usv_ladds_bridge/README.md#0254-完整航路--0255-当前航段)），再调用原 `start_ladds_relay.ps1`；`-ListenAddress`、`-Port`、`-LibraryPath` 等非话题参数可照常追加。需要改话题时直接使用原脚本并逐项传参。
+若显示 `ASCII text`，是符号链接在拷贝中变成了文本，进 `local/ladds/lib` 执行 `ln -sf libLaDDS.so.2.0.2 libLaDDS.so`。SDK 放在别处时，启动脚本加 `--library FILE`，或设环境变量 `LADDS_LIBRARY_PATH`。
 
-`-ProgressSendTopic` 默认即 `0053`，`-ThrustSendTopic` 默认即 `0054`（航控推力）；中继只在启动时注册发布主题，更新本脚本后须重启中继，0053、0054 才能发出。启动行末尾的 `send topics` 应包含 `0054`；未登记时 ROS 端桥启动即报错退出。记录脚本显示的 WSL 虚拟网卡 IPv4。LaDDS 使用 DDS 域 `1`；ROS 仿真、适配器和观察终端使用 ROS 域 `42`。两者是不同中间件的独立域号，无需相等。
+话题都写在安装区的 `route.yaml` 里（DDS 域 `1`，接收 `0211`/`0331`/`0332`/`0235`/`0221`/`0212`/`0254`/`0411`/`0141`，发送 `0001`/`0052`/`0051`/`0053`/`0054`/`0234`/`0236`/`0237`/`0238`/`0255`/`0411`/`0141`/`0612`/`0012` 和 CCS 的 `COLTYP`/`OSBHV`/`OSCA`/`OSJET`；`0254`/`0255` 是回航时的完整航路查询与当前航段回执，见[桥 README](../src/core/communication_module/usv_ladds_bridge/README.md#0254-完整航路--0255-当前航段)），桥启动时一次登记。改话题就改 `route.yaml` 再重新构建。LaDDS 使用 DDS 域 `1`；ROS 仿真、适配器和观察终端使用 ROS 域 `42`。两者是不同中间件的独立域号，无需相等。
+
+本机与上位机、前端不在同一网段，或本机有多块网卡时，在 `route.yaml` 的 `usv_ladds_rx` 下设 `bind_ip` 为与联调网络同网段的本机 IP。
 
 ## 3. 启动仿真和航路适配器
 
-如果旧的仿真和适配器仍在运行，先分别回到原来的两个 WSL 终端按 `Ctrl+C`，等待它们正常退出，再启动下面的新入口。这样可避免 ROS 域 `42` 中出现同名节点，也可避免新消息接口与旧 overlay 混用。不要用新的终端批量结束进程。
+如果旧的仿真和适配器仍在运行，先分别回到原来的两个终端按 `Ctrl+C`，等待它们正常退出，再启动下面的新入口。这样可避免 ROS 域 `42` 中出现同名节点，也可避免新消息接口与旧 overlay 混用。不要用新的终端批量结束进程。
 
 仿真终端：
 
 ```bash
-cd '/mnt/e/usv_ros_motion_planning-ros2-humble'
+cd ~/usv_ros_motion_planning-ros2-humble    # 仓库根目录，按实际位置
 export ROS_DOMAIN_ID=42
 export ROS_LOCALHOST_ONLY=1
 export GAZEBO_MASTER_URI=http://127.0.0.1:11347
 bash scripts/start_ladds_route_sim.bash --headless false
 ```
 
-该 wrapper 复用现有普通导航主 launch 和单航段仿真 profile，默认加载 `/home/usv/.local/share/usv_ros_motion_planning/base/install` 后再加载仓库自己的 `install/`，并以 `localization_odom_topic:=odom_gt` 启动：仿真真值发到 `/otter/odom_gt`，由 `usv_ladds_tx` 编成 0411、`usv_ladds_radar` 结合激光雷达编成 0141，`usv_ladds_rx` 再解出 `/otter/odom` 供决策和航控使用，因此导航需要适配器同时运行。它保留 `ocean` 的地图、障碍和艇初始位姿 `(23,-10)`，只在运行时副本中使用 WGS84/ENU 原点 `(30.5453,114.392931)`。
+该 wrapper 复用现有普通导航主 launch 和单航段仿真 profile，本机有基线安装区 `~/.local/share/usv_ros_motion_planning/base/install` 时先加载它，再加载仓库自己的 `install/`，并以 `localization_odom_topic:=odom_gt` 启动：仿真真值发到 `/otter/odom_gt`，由 `usv_ladds_tx` 编成 0411、`usv_ladds_radar` 结合激光雷达编成 0141，`usv_ladds_rx` 再解出 `/otter/odom` 供决策和航控使用，因此导航需要适配器同时运行。它保留 `ocean` 的地图、障碍和艇初始位姿 `(23,-10)`，只在运行时副本中使用 WGS84/ENU 原点 `(30.5453,114.392931)`。
 
-适配器终端使用同一个 ROS 域，并把地址替换为 Windows 中继实际显示值：
+适配器终端使用同一个 ROS 域：
 
 ```bash
-cd '/mnt/e/usv_ros_motion_planning-ros2-humble'
+cd ~/usv_ros_motion_planning-ros2-humble
 export ROS_DOMAIN_ID=42
 export ROS_LOCALHOST_ONLY=1
-bash scripts/start_ladds_route.bash --relay-host 172.27.128.1
+bash scripts/start_ladds_route.bash    # SDK 不在 local/ladds 时加 --library FILE
 ```
+
+启动后先打印 `LaDDS SDK: .../libLaDDS.so.2.0.2`，桥日志有 `LaDDS bridge started (rx; native SDK 2.0.2 ...)`。
 
 安装区内 launch 文件为 `route.launch.py`。`ros2 node list` 里是 `usv_ladds_rx`、`usv_ladds_tx`、`usv_ladds_route`、`usv_ladds_radar`。`usv_ladds_route` 会把完整 `points` 数组提交到 `NavigateRoute`，并非只取首点。`usv_ladds_radar` 随桥启动，把激光雷达扫描编成 0141。旧入口 `start_ladds_single_leg.bash` / `single_leg.launch.py` 仍转发到本脚本。
 
@@ -73,8 +71,7 @@ bash scripts/start_ladds_route.bash --relay-host 172.27.128.1
 
 ```bash
 source /opt/ros/humble/setup.bash
-source /home/usv/.local/share/usv_ros_motion_planning/base/install/setup.bash
-source /mnt/e/usv_ros_motion_planning-ros2-humble/install/setup.bash
+source install/setup.bash    # 仓库根目录下；有基线安装区时先 source 它
 export ROS_DOMAIN_ID=42
 export ROS_LOCALHOST_ONLY=1
 ros2 topic echo /ladds/task_status
@@ -88,7 +85,7 @@ ros2 topic echo /ladds/task_status
 
 ```bash
 bash scripts/start_ladds_route_sim.bash --headless false --robot wamv
-bash scripts/start_ladds_route.bash --relay-host 172.27.128.1 --robot wamv
+bash scripts/start_ladds_route.bash --robot wamv
 ```
 
 - 仿真端改用安装区 `robots/wamv/` 下的船模和控制器配置（Otter 用的是本 profile 的 `ladds_single_leg_dynamics.yaml`），话题和坐标系都在 `/wamv` 下。

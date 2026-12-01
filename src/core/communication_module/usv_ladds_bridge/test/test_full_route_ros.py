@@ -283,10 +283,3 @@ def test_outbound_node_wraps_segment_reply_for_0255(ros):
         executor.shutdown()
         node.destroy_node()
         driver.destroy_node()
-
-
-# 中继没登记 0255 只告警，发布节点照常启动，不影响 0411/0054 等其它主题。
-def test_unregistered_segment_topic_does_not_stop_the_outbound_node(ros):
-    config = BridgeConfig.from_mapping({"send_topic": "0052", "segment_send_topic": "0255"})
-    node = LaDDSOutboundNode(config, _FakeClient(("0052", "0051", "0053")), HeaderCache())
-    node.destroy_node()

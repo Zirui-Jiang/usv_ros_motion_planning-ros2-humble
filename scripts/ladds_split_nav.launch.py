@@ -2,7 +2,7 @@
 """Perception, decision, control and the LaDDS route adapter without simulation.
 
 Start it through scripts/start_ladds_split_nav.bash, which supplies the LaDDS
-profile YAML paths and the relay address. Launch arguments share one context,
+profile YAML paths and the LaDDS SDK path. Launch arguments share one context,
 so every included entry reads the same command-line values.
 
 With odom_tf:=true (scripts/start_ladds_nosim_nav.bash) there is no simulation

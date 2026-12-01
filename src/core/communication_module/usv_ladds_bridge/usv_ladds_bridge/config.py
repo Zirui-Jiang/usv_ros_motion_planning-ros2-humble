@@ -12,11 +12,8 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 class BridgeConfig:
     """Validated, immutable settings used to construct a LaDDS client."""
 
-    backend: str = "tcp"
+    # LaDDS SDK 动态库（libLaDDS.so）；为空时取环境变量 LADDS_LIBRARY_PATH。
     library_path: str = ""
-    relay_host: str = "127.0.0.1"
-    relay_port: int = 17880
-    relay_timeout: float = 5.0
     domain_id: int = 1
     bind_ip: str = ""
     ttl: int = 1
@@ -63,7 +60,7 @@ class BridgeConfig:
     # 0254 完整航路查询与 0255 当前航段回执；为空时不订阅、不发送，航路联调 route.yaml 配为 "0254"/"0255"。
     full_route_receive_topic: str = ""
     segment_send_topic: str = ""
-    # 走通用发送通道（/ladds/topic_tx、/ladds/latest_tx）的发送主题，逗号分隔；Windows 中继要用 -ExtraSendTopics 登记同样的主题。
+    # 走通用发送通道（/ladds/topic_tx、/ladds/latest_tx）的发送主题，逗号分隔；启动时与其它发送主题一起向 SDK 登记。
     extra_send_topics: str = ""
     # 0141 接收侧障碍栅格；话题为空时只转发 /ladds/targets，不生成栅格。
     obstacle_grid_topic: str = ""
@@ -87,22 +84,17 @@ class BridgeConfig:
     ) -> "BridgeConfig":
         """Build settings from ROS-like values, resolving the SDK path from the environment."""
         environment = os.environ if environ is None else environ
-        backend = str(values.get("backend", "tcp")).strip().lower()
         library_path = str(values.get("library_path", "")).strip()
-        if backend == "native" and not library_path:
+        if not library_path:
             library_path = environment.get("LADDS_LIBRARY_PATH", "").strip()
-        if backend == "native" and not library_path:
+        if not library_path:
             raise ValueError(
                 "LaDDS SDK library is not configured: set the 'library_path' "
                 "parameter or the LADDS_LIBRARY_PATH environment variable"
             )
 
         config = cls(
-            backend=backend,
             library_path=library_path,
-            relay_host=str(values.get("relay_host", "127.0.0.1")),
-            relay_port=int(values.get("relay_port", 17880)),
-            relay_timeout=float(values.get("relay_timeout", 5.0)),
             domain_id=int(values.get("domain_id", 1)),
             bind_ip=str(values.get("bind_ip", "")),
             ttl=int(values.get("ttl", 1)),
@@ -166,14 +158,6 @@ class BridgeConfig:
         return config
 
     def _validate(self) -> None:
-        if self.backend not in {"native", "tcp"}:
-            raise ValueError("backend must be 'native' or 'tcp'")
-        if not self.relay_host.strip():
-            raise ValueError("relay_host must not be empty")
-        if not 1 <= self.relay_port <= 65535:
-            raise ValueError("relay_port must be between 1 and 65535")
-        if self.relay_timeout <= 0.0:
-            raise ValueError("relay_timeout must be greater than zero")
         if self.domain_id < 0:
             raise ValueError("domain_id must be non-negative")
         if not 0 <= self.ttl <= 255:

@@ -130,7 +130,6 @@ def _simulation_nodes(context, settings):
     from launch.substitutions import Command
     from launch_ros.actions import Node
     from launch_ros.parameter_descriptions import ParameterValue
-    from sim_env.windows_display import launch_environment_actions
     namespace, pose = settings.namespace, settings.pose
     # headless 优先关闭两个 GUI；各业务节点仍照常运行。
     headless = _boolean(context, "headless")
@@ -177,8 +176,7 @@ def _simulation_nodes(context, settings):
             package="rviz2", executable="rviz2", name="rviz2",
             arguments=["-d", _rviz_config(settings.share, namespace)],
             parameters=[{"use_sim_time": settings.use_sim_time}], output="screen"))
-    # 有 GUI 时若 Windows VcXsrv 可达，子进程改走本机 X，而不是 WSLg。
-    return [*launch_environment_actions(gui or rviz), *nodes]
+    return nodes
 
 
 # 随包安装的 RViz 配置按 otter 命名空间写固定坐标系、TF 前缀和话题，视角挂在船体坐标系 otter/base_link 上跟着船走

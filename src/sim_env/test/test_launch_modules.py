@@ -171,7 +171,6 @@ def test_main_keeps_legacy_command_and_composes_four_independent_entries(monkeyp
 ])
 def test_simulation_support_owns_gui_policy_without_business_nodes(monkeypatch, headless, gui, rviz, want_gui, want_rviz):
     from launch.actions import IncludeLaunchDescription
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     context, actions = _launch_graph(monkeypatch, "simulation_support.launch.py", {
         "headless": headless, "gui": gui, "rviz": rviz, "world": "example_course"})
     nodes = _nodes(context, actions)
@@ -195,29 +194,11 @@ def test_simulation_support_owns_gui_policy_without_business_nodes(monkeypatch, 
     ("otter", {}),
 ])
 def test_joint_state_publisher_reads_thruster_joint_states_for_wamv(monkeypatch, robot, extra):
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     context, actions = _launch_graph(monkeypatch, "simulation_support.launch.py", {
         "headless": "true", "robot_type": robot, "world": "example_course"})
     publisher = _parameters(context, _nodes(context, actions)[("joint_state_publisher", "joint_state_publisher")])
     assert {key: list(value) if key == "source_list" else value for key, value in publisher.items()} == {
         "use_sim_time": True, **extra}
-
-
-# 探测到 Windows X 时 GUI 子进程改 DISPLAY；无界面启动不改。
-def test_simulation_support_points_gui_at_windows_x_when_reachable(monkeypatch):
-    from launch.actions import SetEnvironmentVariable
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "172.27.32.1:0.0")
-    context, gui_actions = _launch_graph(monkeypatch, "simulation_support.launch.py", {
-        "headless": "false", "gui": "true", "rviz": "true", "world": "example_course"})
-    assigned = {
-        _value(context, action.name): _value(context, action.value)
-        for action in gui_actions if isinstance(action, SetEnvironmentVariable)
-    }
-    assert assigned["DISPLAY"] == "172.27.32.1:0.0"
-    assert assigned["QT_X11_NO_MITSHM"] == "1"
-    _, headless_actions = _launch_graph(monkeypatch, "simulation_support.launch.py", {
-        "headless": "true", "gui": "true", "rviz": "true", "world": "example_course"})
-    assert not any(isinstance(action, SetEnvironmentVariable) for action in headless_actions)
 
 
 # 自定义 YAML 和启动覆盖在决策、航控入口得到一致有效参数。
@@ -319,7 +300,6 @@ def _record_xacro_commands(monkeypatch):
 # 船型切换仿真船模、默认的船模/控制器/代价地图 YAML，并把命名空间默认值改成同名的 wamv；决策与航控仍得到同一份参数。
 # 验证：主入口给了已知地图时，感知启动地图节点、chart 层排最前，决策与航控参数快照一致且都带上地图话题；默认不订阅。
 def test_chart_map_reaches_perception_and_decision(monkeypatch):
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     chart = PACKAGE / "config/charts/sydney_regatta.yaml"
     context, actions = _launch_graph(monkeypatch, "main.launch.py", {
         "headless": "true", "world": "sydney_regatta", "chart_map": str(chart)})
@@ -337,7 +317,6 @@ def test_chart_map_reaches_perception_and_decision(monkeypatch):
 
 
 def test_robot_type_selects_wamv_model_namespace_and_default_configuration(monkeypatch):
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     commands = _record_xacro_commands(monkeypatch)
     context, actions = _launch_graph(monkeypatch, "main.launch.py", {"headless": "true", "robot_type": "wamv"})
     nodes = _nodes(context, actions)
@@ -371,7 +350,6 @@ def test_robot_type_selects_wamv_model_namespace_and_default_configuration(monke
 @pytest.mark.parametrize("propulsion, lateral_force, layout", [
     ("Differential", 0.0, "H"), ("Azimuth", 200.0, "H"), ("Omni", 250.0, "T")])
 def test_wamv_thruster_layout_follows_vessel_propulsion_type(monkeypatch, tmp_path, propulsion, lateral_force, layout):
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     config = PACKAGES["usv_navigation"] / "config" / "robots" / "wamv"
     dynamics = yaml.safe_load((config / "dynamics_wamv.yaml").read_text(encoding="utf-8"))
     dynamics["dynamics"].update(type=propulsion, max_lateral_force=lateral_force)
@@ -389,7 +367,6 @@ def test_wamv_thruster_layout_follows_vessel_propulsion_type(monkeypatch, tmp_pa
 
 # 显式给出的命名空间优先于船型默认值：WAM-V 也可以放在别的命名空间下。
 def test_explicit_namespace_overrides_robot_type_default(monkeypatch):
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     context, actions = _launch_graph(monkeypatch, "main.launch.py", {
         "headless": "true", "robot_type": "wamv", "robot_namespace": "boat_two"})
     nodes = _nodes(context, actions)
@@ -402,7 +379,6 @@ def test_explicit_namespace_overrides_robot_type_default(monkeypatch):
 # 非 otter 命名空间启动 RViz 时使用替换过前缀的配置副本；otter 仍直接用随包安装的文件。
 def test_rviz_configuration_follows_namespace(monkeypatch, tmp_path):
     import tempfile
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
 
     def rviz_config(overrides):
@@ -429,7 +405,6 @@ def test_rviz_configuration_follows_namespace(monkeypatch, tmp_path):
 
 # 默认船型仍是 Otter：xacro 命令行、差动船模和关闭的横向环都与原行为一致。
 def test_default_robot_type_keeps_otter_model_and_configuration(monkeypatch):
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     commands = _record_xacro_commands(monkeypatch)
     context, actions = _launch_graph(monkeypatch, "main.launch.py", {"headless": "true"})
     nodes = _nodes(context, actions)
@@ -464,7 +439,6 @@ def _user_config(monkeypatch, tmp_path, robot_type, world="ocean"):
 
 # user_config.yaml 的 robot1_type 决定默认船型：主入口和三个独立业务入口都随之切到 WAM-V 及其命名空间，world 取自同一文件。
 def test_user_config_selects_default_vessel_for_every_entry(monkeypatch, tmp_path):
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     path = _user_config(monkeypatch, tmp_path, "wamv", world="example_course")
     commands = _record_xacro_commands(monkeypatch)
     context, actions = _launch_graph(monkeypatch, "main.launch.py", {"headless": "true"})
@@ -497,7 +471,6 @@ def test_launch_argument_overrides_user_config_vessel(monkeypatch, tmp_path):
 
 # user_config.yaml 的 robot1_x_pos 等决定默认出生位姿，没写的项用默认出生点；命令行的 robot_x:= 等仍优先。
 def test_user_config_sets_default_spawn_pose(monkeypatch, tmp_path):
-    monkeypatch.setattr("sim_env.windows_display.windows_x_display", lambda: "")
     path = tmp_path / "user_config.yaml"
     path.write_text(yaml.safe_dump({"robots_config": [
         {"robot1_type": "wamv", "robot1_x_pos": "305.865", "robot1_y_pos": "-420.47", "robot1_yaw": "1.5"}]}))
