@@ -181,3 +181,26 @@ def test_dwa_local_planner_through_the_worker():
     maneuver = result.avoidance.memory.maneuver
     assert maneuver is not None and (maneuver.offset_deg > 0 or maneuver.speed_factor < 1)
     assert result.avoidance.diagnostics['review']['passed']
+
+
+# 航路模式回航线：船偏在航段（-50,0）→（180,0）北侧 20 米、附近只有一条驶离的目标。给了航段起点，避碰按原航段算横距，
+# 平滑回航线；不给时航线从船位连起，横距为零，船斜着直奔航点（现场日志 4"避让后与航线平行"的原因）。
+def test_route_mode_avoidance_returns_to_the_original_leg():
+    away = Target('a', -150.0, 150.0, -2.0, 0.0, 4.27, 1.0, 'test')
+    cfg = parameters(**{'usv_simulation.trajectory_planner.los.trajectory_time': 60.})
+    waypoints = ((180.0, 0.0, 0.0, 2.0),)
+
+    def plan(**changes):
+        result = plan_navigation(request(targets=[away], goal=waypoints[0][:3], waypoints=waypoints,
+                                         waypoint_radius=3.0, parameters=dict(cfg),
+                                         state=VesselState(0., 20., 0., 2., stamp=1.), **changes))
+        assert result.status == AlgorithmStatus.SUCCESS, result.message
+        rows = result.trajectory.points
+        return result, float(np.interp(60.0, rows[:, 2], rows[:, 3]))
+
+    joined, y_joined = plan(leg_start=(-50.0, 0.0))
+    direct, y_direct = plan()
+    assert joined.avoidance.diagnostics['decision'] == 'return'
+    assert abs(y_joined) < 3.0
+    assert direct.avoidance.diagnostics['decision'] == 'clear'
+    assert y_direct > 10.0

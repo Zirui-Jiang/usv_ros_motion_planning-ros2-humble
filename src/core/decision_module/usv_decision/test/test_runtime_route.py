@@ -183,3 +183,43 @@ def test_unavailable_preview_anchor_keeps_safe_current_prefix(next_point):
     failed = plan_navigation(retry)
     assert failed.status in (AlgorithmStatus.NO_PATH, AlgorithmStatus.INVALID_INPUT)
     assert failed.trajectory.empty()
+
+
+# 参考轨迹经过 x 处的 y（轨迹沿 x 单调前进）。
+def y_at(result, x):
+    rows = result.trajectory.points
+    assert rows[-1, 2] > x
+    return float(np.interp(x, rows[:, 2], rows[:, 3]))
+
+
+# 回航线：船在航段（5,10）→（95,10）左侧 15 米。给了航段起点，输出路线从垂足起、参考切回航段；
+# 不给或最大切入角为 0 仍从船位直连航点。
+def test_leg_start_rejoins_the_original_leg():
+    points = ((95., 10., 0., 2.),)
+    state = VesselState(20., 25., stamp=1.)
+    joined = request(points, state=state, leg_start=(5., 10.))
+    joined.parameters[T + 'los.trajectory_time'] = 40.
+    result = plan_navigation(joined)
+    assert result.status == AlgorithmStatus.SUCCESS, result.message
+    np.testing.assert_allclose(result.route[0], (20., 10., 0.))
+    assert abs(y_at(result, 60.)-10.) < 1.
+    for changes in (dict(), dict(leg_start=(5., 10.))):
+        direct = request(points, state=state, **changes)
+        direct.parameters[T + 'los.trajectory_time'] = 40.
+        if changes:
+            direct.parameters[T + 'los.route_intercept_angle_deg'] = 0.
+        result = plan_navigation(direct)
+        assert result.status == AlgorithmStatus.SUCCESS, result.message
+        np.testing.assert_allclose(result.route[0, :2], (20., 25.))
+        assert y_at(result, 60.) > 15.
+
+
+# 船和航段之间有障碍挡住切回去的路：不回航线，照常从船位搜索、直连航点。
+def test_blocked_rejoin_falls_back_to_the_direct_connection():
+    grid = np.zeros((80, 100), np.uint8)
+    grid[15:20, 34:39] = 254
+    req = request(((95., 10., 0., 2.),), state=VesselState(20., 25., stamp=1.), leg_start=(5., 10.),
+                  grid=GridSnapshot(grid, 1., stamp=1.))
+    result = plan_navigation(req)
+    assert result.status == AlgorithmStatus.SUCCESS, result.message
+    np.testing.assert_allclose(result.route[0, :2], (20., 25.))

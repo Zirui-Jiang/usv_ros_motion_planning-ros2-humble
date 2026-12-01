@@ -110,6 +110,8 @@ def test_new_phase_searches_once_then_regular_updates_reuse_its_new_cache(phase)
     move(phase, (9.5, 1., np.pi/3), 101.)
     assert len(worker.requests) == 1
     assert worker.requests[0].route.shape == (0, 3)
+    # 新阶段的航段起点是刚经过的 A；Hybrid A* 不回航线，仍从船位搜索。
+    assert worker.requests[0].leg_start == (10., 0.)
     first = plan_navigation(worker.requests[0])
     assert first.status == AlgorithmStatus.SUCCESS, first.message
     assert first.searched and first.expanded > 0

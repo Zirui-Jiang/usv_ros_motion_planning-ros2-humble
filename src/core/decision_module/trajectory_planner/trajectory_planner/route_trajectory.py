@@ -49,25 +49,55 @@ def corner_speed(angle, radius, yaw_rate_max, preview):
     return .45*radius/(angle/yaw_rate_max + preview)
 
 
+# 沿航段 start → end 回航线的视线追踪点：船位在航段上的投影往前 max(预瞄距离, 横距 / tan(最大切入角)) 处，不越过 end。
+# 船偏离航段时朝它走，以不超过最大切入角的角度切回航段；离 end 不到这段距离时就是 end 本身（直奔航点）。
+def line_carrot(start, end, position, lookahead, intercept):
+    """Line-of-sight aim point on the segment ``start -> end``.
+
+    The point lies ``max(lookahead, |cross track| / tan(intercept))`` beyond
+    the projection of ``position``, clamped to the segment, so the approach to
+    the line never exceeds ``intercept`` radians.
+    """
+    start, end = np.asarray(start, dtype=float)[:2], np.asarray(end, dtype=float)[:2]
+    delta = end-start
+    length = float(np.linalg.norm(delta))
+    if length <= 1e-9:
+        return end
+    unit = delta/length
+    offset = np.asarray(position, dtype=float)[:2]-start
+    along = float(offset @ unit)
+    cross = abs(float(unit[0]*offset[1]-unit[1]*offset[0]))
+    ahead = along+max(lookahead, cross/math.tan(intercept))
+    return end if ahead >= length else start+max(ahead, 0.)*unit
+
+
 class RouteTrajectoryPlanner:
     def __init__(self, model, config=None, waypoint_radius=1.5, preview_time=2.6):
         self.model = model
         self.config = LosTrajectoryPlanner(model, config).config
         self.radius = float(waypoint_radius)
         self.preview = float(preview_time)
+        # 回航线的最大切入角（弧度）；0 为不回航线。
+        self.intercept = math.radians(float(self.config.get('route_intercept_angle_deg', 0.)))
         if not math.isfinite(self.radius) or self.radius <= 0:
             raise ValueError('waypoint radius must be finite and positive')
         if not math.isfinite(self.preview) or self.preview < 0:
             raise ValueError('preview time must be finite and nonnegative')
+        if not 0. <= self.intercept < .5*math.pi:
+            raise ValueError('route intercept angle must be within [0, 90) degrees')
         if model.acceleration_min >= 0:
             raise ValueError('continuous route requires a negative deceleration limit')
 
-    def plan(self, legs, speeds, state, *, goal=None, deadline=math.inf):
+    def plan(self, legs, speeds, state, *, goal=None, deadline=math.inf, line_start=None):
         """Roll out a validated route prefix, stopping at its known endpoint.
 
         A prefix endpoint is a safety stop if later geometry is not yet known.
         ``goal`` is supplied only in the actual final-leg phase, independently
         of whether this finite prediction can see the end of the whole route.
+        ``line_start`` (a point on the current leg's original line, not the
+        vessel position) makes every segment line-of-sight guided: the rollout
+        rejoins the line from the previous node to the next one instead of
+        heading straight for the next node.
         """
         begun = time.perf_counter()
         def result(status, trajectory=None, message=''):
@@ -101,6 +131,11 @@ class RouteTrajectoryPlanner:
         if len(nodes) == 1:
             nodes = np.vstack((nodes, nodes[-1]))
             limits = [float(speeds[-1])]
+        # 回航线：各段的航线起点，第一段是原航段上的 line_start 而不是船位，之后各段是上一个节点。
+        lines = None
+        if line_start is not None and self.intercept > 0.:
+            lines = nodes.copy()
+            lines[0] = np.asarray(line_start, dtype=float)[:2]
         delta = np.diff(nodes, axis=0)
         lengths = np.linalg.norm(delta, axis=1)
         headings = np.arctan2(delta[:, 1], delta[:, 0])
@@ -143,7 +178,9 @@ class RouteTrajectoryPlanner:
                         acceleration_holds.append((elapsed+self.preview, limits[index]))
                     index += 1
                 distance = float(np.linalg.norm(nodes[index+1]-xy))
-                desired_yaw = math.atan2(nodes[index+1, 1]-xy[1], nodes[index+1, 0]-xy[0])
+                aim = nodes[index+1] if lines is None else line_carrot(
+                    lines[index], nodes[index+1], xy, cfg['lookahead_distance'], self.intercept)
+                desired_yaw = math.atan2(aim[1]-xy[1], aim[0]-xy[0])
                 error = wrap_angle(desired_yaw-yaw)
                 rate = float(np.clip(cfg['kp_yaw']*error, -cfg['yaw_rate_max'], cfg['yaw_rate_max']))
                 desired_speed = limits[index]

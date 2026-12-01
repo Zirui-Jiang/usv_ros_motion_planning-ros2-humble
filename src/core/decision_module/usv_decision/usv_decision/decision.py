@@ -539,8 +539,13 @@ class DecisionNode(NavigationInputs):
                 pose.orientation.w = math.cos(values[2] / 2.)
                 target = self._pose(pose, request.header.frame_id, request.header.stamp)
                 points.append((*target, values[3]))
+            # 第一段航线从此刻的船位起（没有新鲜船位时由航点进度取第一次里程计位置）。
+            origin = None
+            if self.state is not None and fresh(self.state.stamp, self.now_seconds(),
+                                                self.config['navigation.state_timeout']):
+                origin = (self.state.x, self.state.y)
             progress = RouteProgress(points, request.waypoint_radius,
-                                     max_speed=self.model.velocity_max, frame_id=self.frame)
+                                     max_speed=self.model.velocity_max, frame_id=self.frame, origin=origin)
             guard = bool(request.guard_on_arrival)
             heading_enabled = bool(request.guard_heading_enabled)
             if heading_enabled and not guard:
@@ -703,8 +708,10 @@ class DecisionNode(NavigationInputs):
             return
         more = orbit_points(guard.center, guard.radius, guard.angle, guard.clockwise, guard.lap_points, 1, guard.speed)
         guard.angle = math.atan2(more[-1][1] - guard.center[1], more[-1][0] - guard.center[0])
+        # 接上航点不改当前航段：新进度的第一段仍从原来那段的起点起。
         self.route_progress = RouteProgress(progress.remaining + tuple(more), progress.radius,
-                                            max_speed=self.model.velocity_max, frame_id=self.frame)
+                                            max_speed=self.model.velocity_max, frame_id=self.frame,
+                                            origin=progress.leg_start)
 
     # 循环寻迹：排着的必经点不多于一遍时接上下一遍，最后一遍之前航路一直不进终段，船过每遍的最后一个点时不停。
     # 必经点总数不超过 RouteProgress 的 255 个，所以一遍的点多于 127 个时要等剩得更少才接。
@@ -718,7 +725,8 @@ class DecisionNode(NavigationInputs):
         loop.dropped += progress.index
         loop.appended += 1
         self.route_progress = RouteProgress(progress.remaining + loop.points, progress.radius,
-                                            max_speed=self.model.velocity_max, frame_id=self.frame)
+                                            max_speed=self.model.velocity_max, frame_id=self.frame,
+                                            origin=progress.leg_start)
 
     # 目标跟踪入口：全部校验通过后才改任务。目标必须在当前目标列表里；阵位离目标不能近于两船外接圆半径之和再加余量。
     def _track_target(self, request, response):
@@ -1247,7 +1255,8 @@ class DecisionNode(NavigationInputs):
                                                waypoints,
                                                self.route_progress.radius if self.route_progress else 1.5,
                                                guide_grid=self.guide_grid,
-                                               avoidance=self._avoidance_input(now)))
+                                               avoidance=self._avoidance_input(now),
+                                               leg_start=self.route_progress.leg_start if self.route_progress else None))
         except Exception as error:
             self.trajectory = None
             self.mode, self.reason = 'PLANNING_ERROR', str(error)

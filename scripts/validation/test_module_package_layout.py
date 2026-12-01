@@ -9,11 +9,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 BUSINESS = ('usv_perception', 'usv_decision', 'usv_control')
 MODULE_PACKAGES = {
-    'perception_module': ('usv_perception', 'perception'),
+    'perception_module': ('usv_perception', 'perception', 'usv_gnss'),
     'decision_module': ('usv_decision', 'path_planner', 'path_processor', 'collision_avoidance', 'trajectory_planner'),
-    'control_module': ('usv_control', 'controller'),
+    'control_module': ('usv_control', 'controller', 'usv_thruster_pwm'),
     'shared': ('usv_navigation', 'usv_navigation_interfaces', 'common'),
-    'mission_module': ('usv_mission', 'usv_mission_interfaces'),
+    'mission_module': ('usv_mission', 'usv_mission_interfaces', 'usv_battery'),
 }
 
 

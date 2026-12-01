@@ -64,6 +64,8 @@ DEFAULTS = {
     "navigation.track_time_constant": 8.0,
     "navigation.track_min_speed": 0.5,
     "navigation.track_max_speed": 0.0,
+    # 实船航速上限，米/秒：任务给的航速（单目标、航路各点、值守回位、跟踪、时间航渡）超过它时一律压到它，0 表示不限。
+    "navigation.speed_cap": 0.0,
     # 引导点在船前方的距离：不小于 track_lead_min 米，也不小于 track_lead_time 秒的航程。
     "navigation.track_lead_time": 6.0,
     "navigation.track_lead_min": 15.0,
@@ -79,6 +81,9 @@ DEFAULTS = {
     "navigation.track_finish_hold_time": 30.0,
     C + "control_frequency": 10.0, C + "controller_name": "pid",
     C + "pid_controller.goal_distance_tolerance": 1.5,
+    # 0332 主动刹停的“已停船”判定：航速、转艏角速度（弧度/秒）都不超过这两个值并持续 1 秒。
+    C + "active_braking.speed_tolerance": .05,
+    C + "active_braking.yaw_rate_tolerance": .02,
     C + "pid_controller.goal_speed_tolerance": 0.25,
     C + "pid_controller.lookahead_time": 2.6,
     C + "pid_controller.k_p_speed": 2.0, C + "pid_controller.k_i_speed": 0.5,
@@ -174,6 +179,8 @@ DEFAULTS = {
     T + "los.switch_dist": 5.0, T + "los.goal_tolerance": 1.0,
     T + "los.lookahead_distance": 1.0, T + "los.yaw_rate_max": 0.3,
     T + "los.kp_yaw": 1.0,
+    # 航路模式回航线的最大切入角，度；0 为不回航线（每拍从船位直连下一个航点）。
+    T + "los.route_intercept_angle_deg": 25.0,
 }
 DEFAULTS.update({"dynamics." + k: v for k, v in asdict(USVModel()).items()})
 # 矢量平移控制器（靠离泊）：键和默认值取自控制器自身，内环默认沿用交付代码，船型专用值写在船模的控制 YAML 里。
@@ -294,6 +301,9 @@ def validate_parameters(values):
     # 跟踪航速上限为 0 表示用船模的最高航速。
     positive.discard("navigation.track_max_speed")
     nonnegative.add("navigation.track_max_speed")
+    # 航速上限为 0 表示不限。
+    positive.discard("navigation.speed_cap")
+    nonnegative.add("navigation.speed_cap")
     positive.discard("navigation.track_finish_hold_time")
     nonnegative.add("navigation.track_finish_hold_time")
     positive |= {T + "los." + k for k in ("trajectory_time_interval", "trajectory_time", "switch_dist", "goal_tolerance", "lookahead_distance", "yaw_rate_max")}
@@ -303,6 +313,8 @@ def validate_parameters(values):
         raise ValueError("Gains must be nonnegative; frequencies, times and geometric limits must be positive")
     if values[T + "los.trajectory_time"] < values[T + "los.trajectory_time_interval"]:
         raise ValueError("Trajectory horizon must cover at least one output interval")
+    if not 0. <= values[T + "los.route_intercept_angle_deg"] < 90.:
+        raise ValueError("Route intercept angle must be within [0, 90) degrees")
     for suffix, length, strictly_positive in (("Q_matrix_diag", 6, False), ("R_matrix_diag", 2, True)):
         matrix = values[C + "lqr_controller." + suffix]
         if len(matrix) != length or any(v < 0 or (strictly_positive and v == 0) for v in matrix):

@@ -103,3 +103,15 @@ def test_route_loop_position():
     assert loop.position(3, False) == (2, 2)
     assert loop.position(4, True) == (2, 3)
     assert not loop.more and RouteLoop(loop.points, 0, appended=9).more
+
+
+# 当前航段的起点：第一段是接受任务时的船位（没给时取第一次里程计位置），之后是上一个经过的航点。
+def test_leg_start_is_the_origin_then_the_previous_point():
+    progress = RouteProgress(((5., 0., 0., 1.), (10., 0., 0., 1.)), max_speed=4., origin=(-3., 1.))
+    assert progress.leg_start == (-3., 1.)
+    assert progress.update(state(4., stamp=2.))
+    assert progress.leg_start == (5., 0.)
+    later = route((5., 0.), (10., 0.))
+    assert later.leg_start is None
+    assert not later.update(state(-2., 2., stamp=1.))
+    assert later.leg_start == (-2., 2.)

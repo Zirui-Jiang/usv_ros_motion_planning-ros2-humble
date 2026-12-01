@@ -53,3 +53,27 @@ def test_node_passed_outside_arrival_disk_is_still_sought():
     rows = rollout([(0., 3., 0.), (3., 0., 0.), (300., 0., 0.)], VesselState(y=3., u=9., stamp=1.))
     assert largest_heading_error(rows, 0.) > math.radians(150)
     assert rows[-1, 2] < 30.
+
+
+# 视线追踪点：投影往前 max(预瞄距离, 横距/tan(切入角))，不越过航段终点。
+def test_line_carrot_limits_the_intercept_angle_and_stops_at_the_node():
+    from trajectory_planner.route_trajectory import line_carrot
+    intercept = math.radians(25.)
+    np.testing.assert_allclose(line_carrot((0., 0.), (100., 0.), (10., 20.), 5., intercept),
+                               (10.+20./math.tan(intercept), 0.))
+    np.testing.assert_allclose(line_carrot((0., 0.), (100., 0.), (10., .5), 5., intercept), (15., 0.))
+    np.testing.assert_allclose(line_carrot((0., 0.), (100., 0.), (90., 20.), 5., intercept), (100., 0.))
+
+
+# 回航线：船在航段左侧 30 米、艏向与航段平行。给了航段起点就以不超过 25 度切回航段再沿它走；不给仍直奔航点。
+def test_line_start_rejoins_the_leg_instead_of_heading_for_the_node():
+    model = USVModel(velocity_max=10.29, acceleration_min=-1., acceleration_max=1.)
+    planner = RouteTrajectoryPlanner(model, {'trajectory_time': 30., 'lookahead_distance': 5.,
+                                             'route_intercept_angle_deg': 25.})
+    state = VesselState(y=30., u=9., stamp=1.)
+    legs, speeds = [np.array([[0., 30., 0.], [600., 0., 0.]])], [9.]
+    joined = planner.plan(legs, speeds, state, line_start=(0., 0.)).trajectory.points
+    direct = planner.plan(legs, speeds, state).trajectory.points
+    assert abs(joined[-1, 3]) < 1.
+    assert min(joined[:, 4]) > -math.radians(27.)
+    assert direct[-1, 3] > 10.

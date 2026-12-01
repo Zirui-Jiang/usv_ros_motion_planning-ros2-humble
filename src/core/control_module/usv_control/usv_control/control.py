@@ -50,7 +50,8 @@ class ControlNode(NavigationInputs):
         self.controller = create_controller(self.controller_name, self.model,
                             section(self.config, C + self.controller_name + '_controller.'),
                             section(self.config, C + 'lateral_controller.'))
-        self.brake_controller = ActiveBrakingController(self.model)
+        self.brake_controller = ActiveBrakingController(
+            self.model, section(self.config, C + 'active_braking.'))
         self.station_controller = StationKeepingController(
             self.model, section(self.config, C + 'station_adrc_controller.'))
         # 矢量平移（靠离泊）控制器；没有横向力的船模也能构造，收到 TRANSLATE 参考时再拒绝。

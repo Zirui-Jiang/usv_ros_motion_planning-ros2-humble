@@ -25,8 +25,10 @@ class RouteLoop:
 
 
 class RouteProgress:
-    def __init__(self, points, radius=1.5, max_speed=3., frame_id='otter/map'):
+    def __init__(self, points, radius=1.5, max_speed=3., frame_id='otter/map', origin=None):
         self.points = tuple(tuple(float(value) for value in point) for point in points)
+        # 第一段航线的起点：接受任务时的船位；没给时取第一次有效的里程计位置。
+        self.origin = None if origin is None else (float(origin[0]), float(origin[1]))
         self.radius, self.max_speed = float(radius), float(max_speed)
         if not 1 <= len(self.points) <= 255:
             raise ValueError('A route requires 1..255 waypoints')
@@ -51,6 +53,11 @@ class RouteProgress:
     @property
     def passed_count(self):
         return self.index
+
+    # 当前航段的起点 (x, y)：上一个已经过的航点，第一段为 origin（还没有时为 None）。
+    @property
+    def leg_start(self):
+        return self.points[self.index-1][:2] if self.index else self.origin
 
     def finish(self):
         if not self.terminal:
@@ -82,6 +89,8 @@ class RouteProgress:
         if previous is not None and state.stamp <= previous.stamp:
             return False
         self._previous = state
+        if self.origin is None:
+            self.origin = (float(state.x), float(state.y))
         interpolate = False
         if previous is not None:
             dt = state.stamp - previous.stamp

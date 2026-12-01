@@ -1,6 +1,7 @@
 # 与 ROS 解耦的规划工作进程：复用可通行旧路线或重搜栅格，生成 LOS 参考并验证完整船体。
 """ROS-independent planning worker and navigation freshness rules."""
 from dataclasses import dataclass, replace
+import math
 import time
 import numpy as np
 
@@ -10,7 +11,7 @@ from path_planner.path_planner_core import PathPlannerCore, path_is_clear_with_i
 from path_processor import ShortcutPathProcessor
 from trajectory_planner.trajectory import Trajectory
 from trajectory_planner.trajectory_planner_factory import create_trajectory_planner
-from trajectory_planner.route_trajectory import RouteTrajectoryPlanner
+from trajectory_planner.route_trajectory import RouteTrajectoryPlanner, line_carrot
 from usv_navigation.configuration import C, T, section
 from usv_navigation.state_rules import fresh, readiness
 from .avoidance import plan_with_avoidance
@@ -39,6 +40,22 @@ class PlanningRequest:
     guide_grid: GridSnapshot | None = None
     # 动态目标避碰输入（avoidance.AvoidanceInput：目标快照与避碰记忆）；为空时不做避碰，行为与原来相同。
     avoidance: object | None = None
+
+    # 航路模式当前航段的起点 (x, y)：上一个航点，第一段为接受任务时的船位。给出时沿原航段走、偏了斜切回去；
+    # 为空时从船位直连下一个航点（原做法）。
+    leg_start: tuple | None = None
+
+    # 所有规划请求都经过这里：任务给的航速超过 navigation.speed_cap 时压到上限（0 不限）。
+    def __post_init__(self):
+        """Clamp explicit mission speeds to navigation.speed_cap (m/s); 0 or absent disables it."""
+        cap = float(self.parameters.get('navigation.speed_cap', 0.) or 0.)
+        if cap <= 0.:
+            return
+        if self.desired_speed_mps is not None and self.desired_speed_mps > cap:
+            object.__setattr__(self, 'desired_speed_mps', cap)
+        if self.waypoints and any(float(point[3]) > cap for point in self.waypoints):
+            object.__setattr__(self, 'waypoints', tuple(
+                tuple(point[:3]) + (min(float(point[3]), cap),) for point in self.waypoints))
 
 
 # 返回同一版本的规划状态、路线、轨迹、耗时及是否实际进行了全局搜索。
@@ -220,6 +237,27 @@ def plan_navigation(request):
         return result(AlgorithmStatus.INVALID_INPUT, message=str(error))
 
 
+# 航路模式回航线：船位在当前航段（leg_start → 第一个剩余航点 anchor）上的垂足（一行 x, y, 航段方向）与视线追踪点。
+# 没给航段起点、最大切入角为 0、航段过短，或船已越过航点处的垂线（到达盘外越过，要回头找它）时为 None，从船位直连航点。
+def _leg_rejoin(request, anchor, cfg):
+    intercept = math.radians(cfg[T + 'los.route_intercept_angle_deg'])
+    if request.leg_start is None or intercept <= 0.:
+        return None
+    first, end = np.asarray(request.leg_start, dtype=float)[:2], np.asarray(anchor, dtype=float)[:2]
+    delta = end-first
+    length = float(np.linalg.norm(delta))
+    if length <= 1e-6:
+        return None
+    unit = delta/length
+    along = float((np.asarray(request.state.pose, dtype=float)[:2]-first) @ unit)
+    if along >= length:
+        return None
+    yaw = math.atan2(delta[1], delta[0])
+    foot = np.array([*(first+max(along, 0.)*unit), yaw])
+    aim = line_carrot(foot, end, request.state.pose, cfg[T + 'los.lookahead_distance'], intercept)
+    return foot, np.array([*aim, yaw])
+
+
 def plan_route_navigation(request):
     """Validate exact anchor connections, then predict a bounded safe prefix."""
     begun = time.perf_counter()
@@ -261,6 +299,9 @@ def plan_route_navigation(request):
         guidance = RouteTrajectoryPlanner(model, section(cfg, T+'los.'), request.waypoint_radius,
                                           cfg[controller+'lookahead_time'])
         start = np.asarray(request.state.pose)
+        # 第一段沿原航段（上一航点 → 当前航点）走时的 (垂足, 视线追踪点)；从船位直连航点时为 None。
+        # Hybrid A* 要精确保持运动学路径，不回航线。
+        rejoin = None if cfg['planner_name'] == 'hybrid_astar' else _leg_rejoin(request, points[0], cfg)
         prefix_message = ''
         threshold = 254.*cfg['obstacle_factor']
         margin = cfg['navigation.planning_window_margin']
@@ -282,6 +323,37 @@ def plan_route_navigation(request):
             target = anchor[:3]
             use_guide = (beyond and guide_grid is not None and covers(guide_grid, start)
                          and covers(guide_grid, anchor))
+
+            def valid(candidate):
+                if beyond:
+                    split = split_at_window(candidate, request.grid, margin=margin)
+                    if split is None:
+                        return False
+                    candidate, rest = split
+                    # 窗口外的部分在粗格上复核，直连剪枝不能把引导线拉成穿过陆地的直线。
+                    if use_guide and len(rest) and not guide_is_clear(guide_grid, rest, threshold, deadline):
+                        return False
+                return path_is_clear_with_inflation_escape(
+                    request.grid, candidate, threshold,
+                    planner.planner.unknown_is_obstacle, outline_map=planner.planner.outline_map,
+                    allow_corner_cutting=planner.planner.allow_corner_cutting, deadline=deadline)
+            if not legs and rejoin is not None:
+                foot, aim = rejoin
+                # 沿原航段：船位经视线追踪点切回航段、再沿航段到航点（远航点窗口内看细格、窗口外看粗格），通畅就不搜索；
+                # 挡住了照常从船位搜索、直连航点。
+                joined = (np.vstack((start, aim, anchor[:3])) if np.linalg.norm(aim[:2]-anchor[:2]) > 1e-6
+                          else np.vstack((start, anchor[:3])))
+                if valid(joined):
+                    legs.append(np.vstack((start, anchor[:3])))
+                    speeds.append(float(anchor[3]))
+                    route = np.vstack(legs)
+                    route[0] = foot
+                    start = anchor[:3]
+                    if beyond:
+                        prefix_message = 'safe prefix; route continues beyond the planning window'
+                        break
+                    continue
+                rejoin = None
             if beyond:
                 guide = np.array([start[:2], anchor[:2]], dtype=float)
                 if use_guide:
@@ -343,19 +415,6 @@ def plan_route_navigation(request):
                         leg = np.vstack((leg, tail))
             else:
                 leg = cached_leg
-            def valid(candidate):
-                if beyond:
-                    split = split_at_window(candidate, request.grid, margin=margin)
-                    if split is None:
-                        return False
-                    candidate, rest = split
-                    # 窗口外的部分在粗格上复核，直连剪枝不能把引导线拉成穿过陆地的直线。
-                    if use_guide and len(rest) and not guide_is_clear(guide_grid, rest, threshold, deadline):
-                        return False
-                return path_is_clear_with_inflation_escape(
-                    request.grid, candidate, threshold,
-                    planner.planner.unknown_is_obstacle, outline_map=planner.planner.outline_map,
-                    allow_corner_cutting=planner.planner.allow_corner_cutting, deadline=deadline)
             if not preserves_kinematics:
                 # Keep requested endpoints rather than cell centers. Simplify only
                 # inside this leg; crossing a mandatory anchor is never an option.
@@ -374,6 +433,9 @@ def plan_route_navigation(request):
             legs.append(leg)
             speeds.append(float(anchor[3]))
             route = np.vstack(legs)
+            if rejoin is not None:
+                # 输出的路线（显示、避碰的弗勒内坐标）从原航段上的垂足起，不从船位起。
+                route[0] = rejoin[0]
             start = anchor[:3]
             if beyond:
                 prefix_message = 'safe prefix; route continues beyond the planning window'
@@ -382,7 +444,7 @@ def plan_route_navigation(request):
                 break
         generated = guidance.plan(legs, speeds, request.state,
                                   goal=tuple(points[-1, :2]) if len(points) == 1 else None,
-                                  deadline=deadline)
+                                  deadline=deadline, line_start=None if rejoin is None else rejoin[0][:2])
         if generated.status != AlgorithmStatus.SUCCESS:
             return result(generated.status, message=generated.message)
         if not footprint_path_is_clear(request.grid, generated.trajectory.points[:, [2, 3, 4]],
