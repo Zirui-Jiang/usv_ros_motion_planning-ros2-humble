@@ -24,8 +24,8 @@ from .envelope import SEND_PLATFORM
 from .leg_state import LegBook
 from .route_locate import locate_vessel, make_segment_report, parse_full_route
 from .keepout import keepout_containing, segment_hits_keepouts
-from .route_task import (END_DRIFT, END_GUARD_TYPES, GUARD_CIRCLE, GUARD_DRIFT, parse_position_hold, parse_route,
-                         parse_task_terminate)
+from .route_task import (END_DRIFT, END_GUARD_TYPES, GUARD_CIRCLE, GUARD_DRIFT, MODIFY_ROUTE, modify_resume_index,
+                         parse_position_hold, parse_route, parse_task_terminate)
 from .single_leg import KNOT_TO_METRES_PER_SECOND, make_completion, make_progress
 from .stop_task import StopExecution
 from .track_task import parse_track
@@ -197,17 +197,19 @@ class RouteNode(Node):
         if record is not None:
             points = record.leg.points
             count = len(points)
-            index, passed = 0, 0
+            # 航路修改跳过的点算已走过；决策的序号从提交的第一个点数起。
+            first = record.first_index
+            index, passed = first, first
             radius = self.waypoint_radius
             status = self._correlated_status(record)
             if status is not None:
                 candidate_index = status.get('waypoint_index')
                 candidate_passed = status.get('passed_waypoints')
                 candidate_radius = status.get('waypoint_radius')
-                if type(candidate_index) is int and 0 <= candidate_index <= count:
-                    index = candidate_index
-                if type(candidate_passed) is int and 0 <= candidate_passed <= count:
-                    passed = candidate_passed
+                if type(candidate_index) is int and 0 <= candidate_index <= count - first:
+                    index = first + candidate_index
+                if type(candidate_passed) is int and 0 <= candidate_passed <= count - first:
+                    passed = first + candidate_passed
                 if (type(candidate_radius) in (int, float)
                         and math.isfinite(candidate_radius) and candidate_radius > 0):
                     radius = float(candidate_radius)
@@ -257,6 +259,7 @@ class RouteNode(Node):
                 f"{text}{'被决策拒绝' if state == 'REJECTED' else '中途结束'}：{reason or record.reason or '没有给出原因'}")
 
     # 最新导航状态属于这次执行时才返回它，航点进度只能取自同一会话、请求和任务。
+    # 航路修改只提交了没走过的点，决策的航点数是它们的个数。
     def _correlated_status(self, record):
         status = self.navigation_status
         modules = status.get('modules') if isinstance(status, dict) else None
@@ -265,7 +268,7 @@ class RouteNode(Node):
             and modules.get('decision') == record.planner_session
             and status.get('request_id') == record.request_id
             and (record.task_id < 0 or status.get('task_id') == record.task_id)
-            and status.get('waypoint_count') == len(record.leg.points)
+            and status.get('waypoint_count') == len(record.leg.points) - record.first_index
         )
         return status if correlated else None
 
@@ -286,8 +289,11 @@ class RouteNode(Node):
         lap = status.get('loop_index')
         if type(lap) is int and lap != record.loop_index:
             record.loop_index, record.progress_index = lap, -1
-        if (type(index) is not int
-                or not record.progress_index < index <= len(record.leg.points)):
+        if type(index) is not int:
+            return
+        # 航路修改：taskIndex 接着原航线数，跳过的点算已抵达。
+        index += record.first_index
+        if not record.progress_index < index <= len(record.leg.points):
             return
         record.progress_index = index
         # 裸 JSON，发到 LaDDS 0053 前由 usv_ladds_tx 套 head/content。
@@ -538,11 +544,11 @@ class RouteNode(Node):
         self._send_execution(record, finished=True)
         self._publish_hold_target({})
 
-    # 决策确认的下一个航点（从 0 起）；还没有属于这次执行的状态时为 0。
+    # 决策确认的下一个航点（本航线的序号，从 0 起）；还没有属于这次执行的状态时为提交的第一个点。
     def _target_index(self, record):
         status = self._correlated_status(record)
         index = status.get('waypoint_index') if status is not None else None
-        return index if type(index) is int and index >= 0 else 0
+        return record.first_index + (index if type(index) is int and index >= 0 else 0)
 
     # 船位新鲜时返回 (x, y)，否则 None。
     def _fresh_position(self):
@@ -562,13 +568,15 @@ class RouteNode(Node):
         position = self._fresh_position()
         alarm = False
         if position is not None and task_type == PATH_TRACKING and not avoiding and not finished:
-            # 循环寻迹第二遍起，第一段是从最后一个航点回第一个航点。
+            # 循环寻迹第二遍起，第一段是从最后一个航点回第一个航点。航路修改后的第一段与决策一样，
+            # 从受理时的船位连到第一个没走过的点，不从已走过的点连。
+            first = record.first_index
             start = record.start_position if record.loop_index <= 1 else (points[-1].x, points[-1].y)
-            error = track_error(points, index, *position, start=start)
+            error = track_error(points[first:], index - first, *position, start=start)
             alarm = error is not None and error > self.track_error_alarm_distance
             # 当前航段穿过禁航区时，绕开它而偏离原航线是有意的，不报。
             if alarm:
-                previous = (points[index - 1].x, points[index - 1].y) if index > 0 else start
+                previous = (points[index - 1].x, points[index - 1].y) if index > first else start
                 target = (points[index].x, points[index].y) if index < len(points) else None
                 if previous is not None and target is not None and segment_hits_keepouts(
                         previous, target, getattr(record.leg, 'keepouts', ()), self.keepout_margin):
@@ -591,7 +599,7 @@ class RouteNode(Node):
             record.start_position = self.vessel_pose[:2]
         if getattr(record.leg, 'protocol', '0211') == '0211':
             self.progress_tx.publish(String(data=json.dumps(
-                make_progress(record.leg, max(record.progress_index, 0)), ensure_ascii=False)))
+                make_progress(record.leg, max(record.progress_index, record.first_index, 0)), ensure_ascii=False)))
         self._send_execution(record)
         if self._task_type(record) == TARGET_TRACKING:
             self._send_track_path(record)
@@ -604,7 +612,9 @@ class RouteNode(Node):
                 speed = self._timed_speed(record)
                 if speed is None:
                     return
-            remaining = route_remaining(points, index, *position, start=record.start_position, speed=speed)
+            # 航路修改后受理时的船位在航线中间，完成度只按航点之间的总航程算。
+            start = record.start_position if record.first_index == 0 else None
+            remaining = route_remaining(points, index, *position, start=start, speed=speed)
             platform = getattr(record.leg, 'platform', None)
             self._publish_topic('0237', make_route_execution(
                 remaining, datetime.now(), self.local_path,
@@ -825,6 +835,7 @@ class RouteNode(Node):
         self.terminate_pending = False
         self._end_hold()
         protocol = getattr(leg, 'protocol', '0211')
+        modifies = self._route_being_modified(leg)
         # Each legal packet is a new execution. Even identical content is an
         # explicit restart, while service retries retain their request_id.
         if self.waiting_record is not None:
@@ -833,6 +844,7 @@ class RouteNode(Node):
             previous.reason = f'Replaced by a newer {protocol} before navigation started'
             self._notice(previous.state, previous.reason, previous)
         self.waiting_record = self.book.prepare(leg)
+        self.waiting_record.modifies = modifies
         self._keepouts_settled(self.waiting_record)
         for warning in leg.warnings:
             self._warning(warning)
@@ -841,6 +853,35 @@ class RouteNode(Node):
             self.cancel_required = True
             self.cancel_record = self.book.active
         self._advance()
+
+    # 航路修改（0211 taskType 0）改的是哪次执行：排队中的修改沿用它要改的那次；排队中的是还没开始的新任务时，
+    # 它一个点也没走过；否则是正在执行的 0211 航线。没有可改的航线（空闲、在执行 0212/0331/0221）时返回 None，
+    # 新航线从第一个点走。
+    def _route_being_modified(self, leg):
+        if getattr(leg, 'protocol', '0211') != '0211' or getattr(leg, 'task_type', 16) != MODIFY_ROUTE:
+            return None
+        if self.waiting_record is not None:
+            return self.waiting_record.modifies
+        active = self.book.active
+        if active is None or getattr(active.leg, 'protocol', '0211') != '0211':
+            self._warning('航路修改：没有正在执行的 0211 航线，新航线从第一个点走')
+            return None
+        return active
+
+    # 航路修改提交前（原任务已取消、进度不再变）算出从新航线的哪个点接着走：原任务已走过的点数取它最后报的 0053 进度。
+    # 只算一次：决策 BUSY 退回重排时沿用。
+    def _resume_modified_route(self, record):
+        base, record.modifies = record.modifies, None
+        if base is None:
+            return
+        passed = max(base.progress_index, base.first_index, 0)
+        record.first_index, warning = modify_resume_index(base.leg.points, record.leg.points, passed)
+        self.get_logger().info(
+            f'航路修改：原航线已走过 {passed} 个航点，从新航线（共 {len(record.leg.points)} 个点）'
+            f'的第 {record.first_index + 1} 个点接着走')
+        if warning:
+            self._warning(warning)
+            self._notice('UNAPPLIED_CONSTRAINT', warning, record)
 
     def _receive_stop(self, message):
         """0332 preempts even an unacknowledged route; no fresh pose/status gate."""
@@ -990,6 +1031,7 @@ class RouteNode(Node):
         if not self._keepouts_settled(waiting):
             self._notice('WAITING_KEEPOUT', 'Waiting for the keep-out areas to reach the costmap', waiting)
             return
+        self._resume_modified_route(waiting)
         self.stop_record = None
         self.waiting_record = None
         self.book.activate(waiting, planner_session=session)
@@ -1133,7 +1175,8 @@ class RouteNode(Node):
         # 循环寻迹：报文的 0 是一直循环。
         loops = getattr(record.leg, 'loop_count', 1)
         request.loop_forever, request.loop_count = loops == 0, max(loops, 1)
-        for point in record.leg.points:
+        # 航路修改只提交没走过的点，决策从当前船位连到其中第一个。
+        for point in record.leg.points[record.first_index:]:
             waypoint = RouteWaypointMessage()
             waypoint.pose.x = point.x
             waypoint.pose.y = point.y

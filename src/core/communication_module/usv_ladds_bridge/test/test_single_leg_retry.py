@@ -1505,3 +1505,96 @@ def test_track_placeholder_point_is_not_checked_against_keepouts():
     node._receive_track(_track_message(areasCount=1, areas=[dict(funcId=4, polygonCount=4, polygon=polygon)]))
     assert node.waiting_record is not None or node.book.active is not None
     assert all(notice[0] != 'INVALID_TASK' for notice in node.notices)
+
+
+# ---- 0211 航路修改（taskType 0，前端 2026-11-23 清单）：下发的仍是全局航线，只有还没到的点变了 ----
+
+def _route_points(*east):
+    """四个由南往北的点；east 给出各点的经度增量（0.002 度约 190 米），改了的点往东挪。"""
+    east = east + (0.0,) * (4 - len(east))
+    return [{'type': 1, 'longitude': 114.3938 + offset, 'latitude': 30.546127 + 0.0001 * index, 'speed': 4}
+            for index, offset in enumerate(east)]
+
+
+def _route_status(record, index, count, task_id, state='NAVIGATING'):
+    return _status(request_id=record.request_id, state=state, task_id=task_id,
+                   waypoint_count=count, waypoint_index=index, passed_waypoints=index)
+
+
+# 原航线走过两个点后收到修改：只把没走过的两个点交给决策；0053、0234、0237 的航点序号接着原航线数，
+# 0236 带全部航点；修改后的第一段从受理时的船位连到第一个没走过的点，船偏离已走过的点不算航迹误差。
+def test_route_modify_continues_from_the_first_unvisited_point():
+    node = _Harness()
+    node._receive(_message(travel_id=70, points=_route_points()))
+    base = node.book.active
+    _accept(node)
+    for index in (0, 1, 2):
+        node._navigation(_route_status(base, index, 4, 7))
+    node._receive(_message(travel_id=70, task_type=0, points=_route_points(0.0, 0.0, 0.002, 0.002)))
+    node.cancel_client.futures[0].resolve(success=True, message='zero thrust active')
+    modify = node.book.active
+    assert modify is not base and modify.first_index == 2
+    request = node.client.requests[-1]
+    expected = [(point.x, point.y) for point in modify.leg.points[2:]]
+    assert [(point.pose.x, point.pose.y) for point in request.waypoints] == pytest.approx(expected)
+    assert expected[0][0] > 150.0
+    node.vessel_pose, node.vessel_pose_at = (0.0, 300.0, 0.0), time.monotonic()
+    _accept(node, task_id=8)
+    assert _sent(node, '0001')[-1] == {'state': 1}
+    feedback = _sent(node, '0236')[-1]
+    assert feedback['taskType'] == 0 and feedback['pathTrackCount'] == 4
+    assert (_sent(node, '0234')[-1]['taskType'], _sent(node, '0234')[-1]['taskPointIndex']) == (0, 2)
+    progress = len(node.progress_tx.messages)
+    node._navigation(_route_status(modify, 0, 2, 8))
+    node._report_second()
+    assert node.progress_tx.messages[progress:] == [{'travelId': 70, 'taskIndex': 2}] * 2
+    execution = _sent(node, '0234')[-1]
+    assert (execution['taskPointIndex'], execution['trackErrorAlarm']) == (2, 0)
+    assert _sent(node, '0237')[-1]['currentLeg'] == 2
+    node._navigation(_route_status(modify, 1, 2, 8))
+    node._navigation(_route_status(modify, 2, 2, 8, state='GOAL_REACHED'))
+    assert node.progress_tx.messages[-2:] == [{'travelId': 70, 'taskIndex': 3}, {'travelId': 70, 'taskIndex': 4}]
+    assert node.tx.messages == [{'travelId': 70, 'taskFinish': 1}]
+    assert _sent(node, '0234')[-1]['taskState'] == 2
+
+
+# 修改再修改：已走过的点数接着上一次修改数；已走过的点被改了就从那个点重新走，并告警。
+def test_route_modify_of_a_modified_route_and_of_a_visited_point():
+    node = _Harness()
+    node._receive(_message(travel_id=71, points=_route_points()))
+    base = node.book.active
+    _accept(node)
+    node._navigation(_route_status(base, 2, 4, 7))
+    node._receive(_message(travel_id=71, task_type=0, points=_route_points(0.0, 0.0, 0.002, 0.002)))
+    node.cancel_client.futures[-1].resolve(success=True, message='zero thrust active')
+    first = node.book.active
+    _accept(node, task_id=8)
+    node._navigation(_route_status(first, 1, 2, 8))
+    node._receive(_message(travel_id=71, task_type=0, points=_route_points(0.0, 0.0, 0.002, 0.004)))
+    node.cancel_client.futures[-1].resolve(success=True, message='zero thrust active')
+    second = node.book.active
+    assert second.first_index == 3 and len(node.client.requests[-1].waypoints) == 1
+    _accept(node, task_id=9)
+    node._navigation(_route_status(second, 0, 1, 9))
+    node._receive(_message(travel_id=71, task_type=0, points=_route_points(0.0, 0.001, 0.002, 0.004)))
+    node.cancel_client.futures[-1].resolve(success=True, message='zero thrust active')
+    third = node.book.active
+    assert third.first_index == 1 and len(node.client.requests[-1].waypoints) == 3
+    assert any(state == 'UNAPPLIED_CONSTRAINT' and '第 2 个航点' in reason for state, reason, _ in node.notices)
+
+
+# 没有可改的航线（空闲，或在执行的不是 0211）时从第一个点走；值守中的航线点都走过了，只开往最后一个点。
+def test_route_modify_without_a_route_to_modify_and_after_every_point_was_visited():
+    node = _Harness()
+    node._receive(_message(travel_id=72, task_type=0, points=_route_points()))
+    assert node.book.active.first_index == 0 and len(node.client.requests[-1].waypoints) == 4
+
+    node = _Harness()
+    node._receive(_message(travel_id=73, task_type=80, points=_route_points()))
+    guard = node.book.active
+    _accept(node)
+    node._navigation(_route_status(guard, 4, 4, 7, state='GUARDING'))
+    assert guard.progress_index == 4
+    node._receive(_message(travel_id=73, task_type=0, points=_route_points()))
+    node.cancel_client.futures[-1].resolve(success=True, message='zero thrust active')
+    assert node.book.active.first_index == 3 and len(node.client.requests[-1].waypoints) == 1

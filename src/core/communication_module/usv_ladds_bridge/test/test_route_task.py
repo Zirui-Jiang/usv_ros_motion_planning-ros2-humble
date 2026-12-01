@@ -2,11 +2,12 @@ import json
 from copy import deepcopy
 from dataclasses import FrozenInstanceError
 import math
+from types import SimpleNamespace
 
 import pytest
 
 from common.geodesy import GeoReference
-from usv_ladds_bridge.route_task import parse_route, parse_task_terminate
+from usv_ladds_bridge.route_task import modify_resume_index, parse_route, parse_task_terminate
 from usv_ladds_bridge.single_leg import parse_single_leg
 
 
@@ -416,3 +417,23 @@ def test_loop_count_limits():
     assert parse_route(json.dumps(dict(_content(POINTS * 85))), ORIGIN).loop_count == 1
     endless = parse_route(json.dumps(dict(_content(), loopCount=0, endType=1)), ORIGIN)
     assert endless.loop_count == 0 and any('不会执行' in warning for warning in endless.warnings)
+
+
+# 航路修改（0）：新航线开头与已走过的点一致的部分跳过，从第一个没走过的点接着走；
+# 已走过的点被改了就从那个点走；新航线的点都已走过时只开往最后一个点。
+def test_modify_resume_index():
+    def points(*coordinates):
+        return [SimpleNamespace(x=x, y=y) for x, y in coordinates]
+
+    old = points((0, 0), (0, 100), (0, 200), (0, 300))
+    changed_tail = points((0, 0), (0, 100), (50, 200), (50, 300), (50, 400))
+    assert modify_resume_index(old, changed_tail, 2) == (2, '')
+    assert modify_resume_index(old, changed_tail, 0) == (0, '')
+    # 1 米以内算没改（经纬度换算的舍入）。
+    assert modify_resume_index(old, points((0.5, 0), (0, 100.5), (9, 9)), 2) == (2, '')
+    index, warning = modify_resume_index(old, points((0, 0), (20, 100), (0, 200)), 2)
+    assert index == 1 and '第 2 个航点' in warning
+    index, warning = modify_resume_index(old, points((0, 0), (0, 100)), 2)
+    assert index == 1 and '都已走过' in warning
+    # 进度超出原航线时按原航线的点数算。
+    assert modify_resume_index(old, changed_tail, 9)[0] == 2

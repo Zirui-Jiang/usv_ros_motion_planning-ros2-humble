@@ -28,6 +28,11 @@ class LegRecord:
     start_position: object = None
     # 受理时刻（1970 年起的秒数）：时间航渡各点到达耗时的起点，0236 的 trajectoryTrackTime。
     started_wall: float = 0.
+    # 航路修改（0211 taskType 0）：modifies 是被修改的那次执行，排队时记下、提交前据它算出 first_index 后清掉。
+    # first_index 是跳过的、原航线已走过的航点数：提交给决策的是 points[first_index:]，
+    # 决策回的航点序号加上它才是本航线的序号（0053、0234、0237 都按本航线的序号报）。
+    modifies: object = None
+    first_index: int = 0
 
 
 class LegBook:

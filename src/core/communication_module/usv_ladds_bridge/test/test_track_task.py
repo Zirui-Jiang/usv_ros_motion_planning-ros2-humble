@@ -129,11 +129,11 @@ def test_track_feedback():
     assert (finished["taskState"], finished["taskType"]) == (2, 32)
 
 
-# 0238：局部路径换成经纬度，最多 20 个点，首尾保留；耗时取整到毫秒，无效时为 0；没有路径时 count 为 0。
+# 0238：局部路径换成经纬度，最多 5 个点，首尾保留；耗时取整到毫秒，无效时为 0；没有路径时 count 为 0。
 def test_track_path():
     path = [(float(x), 2.0 * x) for x in range(50)]
     content = make_track_path(path, 12.6, ORIGIN, 1001)
-    assert content["platform"] == 1001 and content["count"] == 20 == len(content["points"])
+    assert content["platform"] == 1001 and content["count"] == 5 == len(content["points"])
     assert content["elapsedTime"] == 13
     first = ORIGIN.to_local(content["points"][0]["latitude"], content["points"][0]["longitude"])
     last = ORIGIN.to_local(content["points"][-1]["latitude"], content["points"][-1]["longitude"])

@@ -8,6 +8,7 @@
     [string]$PositionHoldReceiveTopic = '',
     [string]$TerminateReceiveTopic = '',
     [string]$TrackReceiveTopic = '',
+    [string]$MarkerReceiveTopic = '',
     [string]$BerthReceiveTopic = '',
     [string]$FullRouteReceiveTopic = '',
     [string]$SegmentSendTopic = '',
@@ -89,6 +90,8 @@ try {
         # 0235 任务终止/继续（1111 版）：默认不登记，航路联调入口传入。
         if ($TerminateReceiveTopic) { $laddsArgs += @('--terminate-receive-topic', $TerminateReceiveTopic) }
         if ($TrackReceiveTopic) { $laddsArgs += @('--track-receive-topic', $TrackReceiveTopic) }
+        # 0153 物标接收（1130 版）：默认不登记，航路联调入口传入；查询的回复 0154 走 ExtraSendTopics。
+        if ($MarkerReceiveTopic) { $laddsArgs += @('--marker-receive-topic', $MarkerReceiveTopic) }
         if ($ExtraSendTopics) { $laddsArgs += @('--extra-send-topics', $ExtraSendTopics) }
         if ($BerthReceiveTopic) { $laddsArgs += @('--berth-receive-topic', $BerthReceiveTopic) }
         # 0254 完整航路 / 0255 当前航段回执：默认不登记，航路联调入口传入。

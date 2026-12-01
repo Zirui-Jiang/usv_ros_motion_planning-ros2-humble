@@ -352,6 +352,27 @@ def test_start_registers_full_route_query_and_segment_reply_topics():
         LaDDSClient("libLaDDS.so", receive_topic="0211", full_route_receive_topic="0211")
 
 
+# 1130 版：订 0153 物标；查询的回复 0154 是普通发送主题。
+def test_start_registers_marker_topic():
+    library = FakeLibrary()
+    client = LaDDSClient(
+        "libLaDDS.so",
+        send_topic="0052",
+        receive_topic="0211",
+        marker_receive_topic="0153",
+        extra_send_topics=("0154",),
+        library_loader=lambda _path: library,
+    )
+    client.start()
+    try:
+        assert ("sub", 2**40 + 7, b"0153", 2) in library.calls
+        assert ("pub", 2**40 + 7, b"0154", 2) in library.calls
+        library.emit(b'{"content":{"cmdType":2}}', topic=b"0153")
+        assert client.receive().topic == "0153"
+    finally:
+        client.close()
+
+
 def test_start_registers_ownship_and_obstacle_subscribe_topics():
     library = FakeLibrary()
     client = LaDDSClient(

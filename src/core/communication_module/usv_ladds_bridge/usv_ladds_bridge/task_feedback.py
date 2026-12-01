@@ -29,7 +29,7 @@ EXECUTION_BERTH = 65
 TASK_RUNNING = 1
 TASK_FINISHED = 2
 # 0237 里局部路径最多带这么多个点。
-LOCAL_PATH_POINTS = 20
+LOCAL_PATH_POINTS = 5
 # 0236、0237 的路径点类型：区间起点、点线、区间终点。
 POINT_START, POINT_LINE, POINT_END = 0, 1, 6
 # 0612 驾驶模式：1 有人、0 无人；当前控制权信息：1 驾驶台、2 紧急遥控器、3 集成显控台、4 便携式控制设备、
