@@ -65,6 +65,7 @@
 | [ADR 0001 艇端三模块与地图所有权](adr/0001-onboard-navigation-modules.md) | 已采纳 |
 | [ADR 0002 碰撞检查的部署位置](adr/0002-collision-check-placement.md) | 已采纳 |
 | [ADR 0003 统一控制指令流](adr/0003-ordered-control-directives.md) | 历史提案，未采纳 |
+| [远距离规划：滚动窗口与引导线](long-range-planning.md) | 第一阶段已实现（`baaf9fa`）；第二阶段（已知地图与粗格引导线）为方案 |
 | [规划层与航控接口](planning-control-interface.md) | 2026-09-12 接口设计稿，部分内容未落地 |
 | [新控制器设计开发说明](controller-design-brief.md) | 2026-09-14 给控制器开发者的任务书 |
 | [拆分需求澄清记录](distributed-navigation/requirements-clarification.md) | 三模块拆分的需求问答 |
