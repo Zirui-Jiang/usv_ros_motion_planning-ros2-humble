@@ -1,0 +1,39 @@
+# 实船 PCA9685 电调输出默认参数（ROS 参数文件格式）；数值取自 Jetson 桌面 9.py 的键盘遥控脚本。
+# 浮点参数必须写成带小数点的形式，否则 ROS 会按整数类型拒收。
+/**:
+  ros__parameters:
+    # true 时只计算并发布脉宽，不打开 I2C、不驱动电机；台架确认接线和桨已拆前保持 true。
+    dry_run: true
+    i2c_bus: 7
+    # 0x41；ROS 参数文件不认十六进制，写十进制。
+    i2c_address: 65
+    pwm_frequency: 50.0
+    # PCA9685 内部振荡器标称 25 MHz，个体偏差可达几个百分点；用示波器量到的脉宽偏了再改。
+    oscillator_hz: 25000000.0
+    # 11-26 实测：控制器要右转船却左转，9.py 按 A（其"左电机"通道 2 加速）船左转 → 通道 2 是右桨。
+    # 左桨 = 通道 0，右桨 = 通道 2（9.py 里的 left_ch/right_ch 是按键约定，与此相反）。
+    left_channel: 0
+    right_channel: 2
+    # 电机正反接反时置 true，把该路命令取反。
+    left_inverted: false
+    right_inverted: false
+    # 11-20 实船实测：电调在 1550–1675 us 之间不转（中位区），取区间中点附近 1610 作停转；1500 在中位区外，电调不解锁。
+    # 电调支持倒车时再打开 allow_reverse 并设 reverse_min_us。
+    neutral_us: 1610.0
+    # 11-26 用户要求螺旋桨上限 1750 us；12-01 用户改为 1800 us：前进命令 0→1 映射到 1680→1800。
+    forward_max_us: 1800.0
+    # 11-26 用户要求打开倒车但最低 1500 us、尽量不反转：负命令从 1610 - 70 = 1540 us 起（刚出 1550 的不转区），
+    # 满倒车只到 1500 us（行程 40 us，前进是 70 us），反推很弱。
+    reverse_min_us: 1500.0
+    allow_reverse: true
+    # 电调起转死区（us）：非零命令从 neutral_us + deadband_us 起步。1610 + 70 = 1680，刚出 1675 的中位区。
+    deadband_us: 70.0
+    # 每拍（1/output_rate 秒）脉宽最多变化多少 us，仿 9.py 一次只加减一档；目标为中位（停、刹车、超时）时直接回中位不受限。0 不限。
+    max_step_us: 50.0
+    # 任一路超过此秒数没收到命令，两路都回中位。
+    command_timeout: 0.5
+    # 上电后先保持中位的秒数，供电调完成解锁。
+    arm_time: 3.0
+    output_rate: 20.0
+    # 11-26 用户要求紧急停船（0332）不反转：刹停期间两路只给中位，船靠阻力滑行停下。
+    coast_on_brake: true

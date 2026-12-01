@@ -1,0 +1,14 @@
+# 实船电量监控参数：Jetson 由 3 串三元锂（标称 10.8 V、充满 12.6 V）直接供电；推进器另有电池，这里看不到。
+/**:
+  ros__parameters:
+    cells: 3
+    average_seconds: 10.0      # 电压取 10 秒平均再查电量
+    log_interval: 30.0         # 每 30 秒在日志里打一行电量；0 关闭
+    warn_percent: 30.0         # 低于此值每分钟告警一次
+    return_percent: 20.0       # 低于此值自动返回起航点
+    return_enabled: true
+    return_speed: 0.5          # m/s；决策的 navigation.speed_cap 仍会再压一次
+    arrive_radius: 5.0         # m；触发时已在起航点这么近就不再返航
+    home_file: ""              # 起航点保存文件；部署时指到可写目录，算法在水上重启后能找回
+    home_keep_hours: 6.0       # 保存的起航点超过这么久视为上一次出航的，不用
+    map_frame: otter/map

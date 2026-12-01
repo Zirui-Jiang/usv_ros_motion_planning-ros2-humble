@@ -1,0 +1,27 @@
+# 实船双天线 GNSS 定位节点默认参数（ROS 参数文件格式）。
+# 浮点参数必须写成带小数点的形式，否则 ROS 会按整数类型拒收。
+/**:
+  ros__parameters:
+    # 容器内的串口设备；部署时把宿主 /dev/serial/by-id/usb-Prolific_...-port0 映射到这里。
+    port: /dev/ttyUSB0
+    baudrate: 115200
+    # 地图原点（WGS84 度）。不写时以开机后第一个有效定位为原点，每次重启原点都会变。
+    # 需要固定地图坐标、或与 LaDDS 桥联用时，填成桥配置里同一个 origin_latitude / origin_longitude。
+    # origin_latitude: 30.5453
+    # origin_longitude: 114.392931
+    # 主天线（定位天线）在船体系中的位置，米：x 向前、y 向左，以船体原点（base_link）为零点。
+    antenna_x: 0.0
+    antenna_y: 0.0
+    # 船艏向 = GPTRA 艏向 + 此值（度）。GPTRA 艏向是主天线指向从天线的方向；两天线前后安装、从天线在前时为 0，
+    # 左右安装、从天线在右舷时为 -90，在左舷时为 90。
+    heading_offset_deg: 0.0
+    # 接受的 GPTRA 解状态：4 = 固定解。浮点解（5）艏向可能偏差很大，确认可用再加进来。
+    heading_qualities: [4]
+    # 定位或艏向超过此秒数没有更新就停发 odom，决策与航控随即按状态丢失停船。
+    max_age: 1.5
+    # odom/TF 发布频率；接收机 1 Hz 输出时，两次测量之间按匀速、匀角速度外推。
+    publish_rate: 10.0
+    # 发布 map→odom（静态单位变换）与 odom→base_link；有其他定位节点发 TF 时置 false。
+    publish_tf: true
+    # 串口打不开或读出错后，每隔多少秒重试。
+    reconnect_period: 2.0

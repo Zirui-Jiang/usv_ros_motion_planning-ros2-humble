@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<!-- usv_gnss 包清单：实船定位适配节点，把双天线 GNSS 串口的 NMEA（RMC + GPTRA）转成 odom 与 TF。 -->
+<package format="3">
+  <name>usv_gnss</name>
+  <version>0.1.0</version>
+  <description>Odometry and TF from a dual-antenna GNSS receiver (NMEA RMC + GPTRA over serial).</description>
+  <maintainer email="913982779@qq.com">Winter</maintainer>
+  <license>BSD</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>common</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>usv_navigation</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

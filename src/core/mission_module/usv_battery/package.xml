@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!-- usv_battery 包清单：实船电量监控，读 Jetson 板载 INA3221 的电池电压，低电量时自动返回起航点。 -->
+<package format="3">
+  <name>usv_battery</name>
+  <version>0.1.0</version>
+  <description>Battery monitor with low battery return-to-home for the lab boat.</description>
+  <maintainer email="913982779@qq.com">Winter</maintainer>
+  <license>BSD</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>usv_navigation_interfaces</exec_depend>
+  <exec_depend>usv_navigation</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>
