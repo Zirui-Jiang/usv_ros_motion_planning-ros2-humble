@@ -128,6 +128,14 @@ void UsvDynamicsPlugin::Load(physics::ModelPtr _model, sdf::ElementPtr _sdf)
     this->paramLengthN = _sdf->GetElement("length_n")->Get<int>();
   }
 
+  // 每步调试输出默认关闭：打开后 default.log 约 8.7 GB/小时，长时间仿真会把磁盘写满。
+  this->debugOutput = _sdf->HasElement("debug") && _sdf->Get<bool>("debug");
+  if (this->debugOutput)
+  {
+    gzwarn << "usv_gazebo_dynamics_plugin: per-step debug output is on; "
+           << "~/.gazebo/server-<port>/default.log grows by several GB per hour\n";
+  }
+
   //  Wave model
   if (_sdf->HasElement("wave_model"))
   {
@@ -208,24 +216,27 @@ void UsvDynamicsPlugin::Update()
 #else
   const ignition::math::Vector3d kVelLinearBody = this->link->GetRelativeLinearVel().Ign();
 #endif
-  gzdbg << "Vel linear: " << kVelLinearBody;
 
 #if GAZEBO_MAJOR_VERSION >= 8
   const ignition::math::Vector3d kVelAngularBody = this->link->RelativeAngularVel();
 #else
   const ignition::math::Vector3d kVelAngularBody = this->link->GetRelativeAngularVel().Ign();
 #endif
-  gzdbg << "Vel angular: " << kVelAngularBody;
 
   // Estimate the linear and angular accelerations.
   // Note the the GetRelativeLinearAccel() and AngularAccel() functions
   // appear to be unreliable
   const ignition::math::Vector3d kAccelLinearBody = (kVelLinearBody - this->prevLinVel) / dt;
   this->prevLinVel = kVelLinearBody;
-  gzdbg << "Accel linear: " << kAccelLinearBody;
   const ignition::math::Vector3d kAccelAngularBody = (kVelAngularBody - this->prevAngVel) / dt;
   this->prevAngVel = kVelAngularBody;
-  gzdbg << "Accel angular: " << kAccelAngularBody;
+  if (this->debugOutput)
+  {
+    gzdbg << "Vel linear: " << kVelLinearBody;
+    gzdbg << "Vel angular: " << kVelAngularBody;
+    gzdbg << "Accel linear: " << kAccelLinearBody;
+    gzdbg << "Accel angular: " << kAccelAngularBody;
+  }
 
   // Create state and derivative of state (accelerations)
   Eigen::VectorXd stateDot = Eigen::VectorXd(6);
@@ -242,8 +253,6 @@ void UsvDynamicsPlugin::Update()
 
   // Added Mass
   const Eigen::VectorXd kAmassVec = -1.0 * this->Ma * stateDot;
-  gzdbg << "stateDot: \n" << stateDot;
-  gzdbg << "amassVec :\n" << kAmassVec;
 
   // Coriolis - added mass components
   // 此处构造部分附加质量科氏项；当前实现的 kForceSum 未使用 Cmat，不应把它计入实际施力模型。
@@ -260,10 +269,7 @@ void UsvDynamicsPlugin::Update()
   Dmat(3, 3) = this->paramKp + this->paramKpp * std::abs(kVelAngularBody.X());
   Dmat(4, 4) = this->paramMq + this->paramMqq * std::abs(kVelAngularBody.Y());
   Dmat(5, 5) = this->paramNr + this->paramNrr * std::abs(kVelAngularBody.Z());
-  gzdbg << "Cmat :\n" << Cmat;
-  gzdbg << "Dmat :\n" << Dmat;
   const Eigen::VectorXd kDvec = -1.0 * Dmat * state;
-  gzdbg << "Dvec :\n" << kDvec;
 
   // Vehicle frame transform
   tf2::Quaternion vq = tf2::Quaternion();
@@ -275,8 +281,15 @@ void UsvDynamicsPlugin::Update()
   // Sum all forces - in body frame
   const Eigen::VectorXd kForceSum = kAmassVec + kDvec;
 
-  // Forces in fixed frame
-  gzdbg << "forceSum :\n" << kForceSum;
+  if (this->debugOutput)
+  {
+    gzdbg << "stateDot: \n" << stateDot;
+    gzdbg << "amassVec :\n" << kAmassVec;
+    gzdbg << "Cmat :\n" << Cmat;
+    gzdbg << "Dmat :\n" << Dmat;
+    gzdbg << "Dvec :\n" << kDvec;
+    gzdbg << "forceSum :\n" << kForceSum;
+  }
 
   // Add dynamic forces/torques to link at CG
   this->link->AddRelativeForce(ignition::math::Vector3d(kForceSum(0), kForceSum(1), kForceSum(2)));
@@ -301,15 +314,16 @@ void UsvDynamicsPlugin::Update()
       // Transform from vessel to water/world frame
       bpntW = xformV * bpnt;
 
-      // Debug
-      gzdbg << "[" << ii << "," << jj << "] grid points" << bpnt.x() << "," << bpnt.y() << ","
-                                         << bpnt.z();
-      gzdbg << "v frame euler " << kEuler;
-      gzdbg << "in water frame" << bpntW.x() << "," << bpntW.y() << "," << bpntW.z();
-
       // Vertical location of boat grid point in world frame
       const float kDdz = kPose.Pos().Z() + bpntW.z();
-      gzdbg << "Z, pose: " << kPose.Pos().Z() << ", bpnt: " << bpntW.z() << ", dd: " << kDdz;
+      if (this->debugOutput)
+      {
+        gzdbg << "[" << ii << "," << jj << "] grid points" << bpnt.x() << "," << bpnt.y() << ","
+                                           << bpnt.z();
+        gzdbg << "v frame euler " << kEuler;
+        gzdbg << "in water frame" << bpntW.x() << "," << bpntW.y() << "," << bpntW.z();
+        gzdbg << "Z, pose: " << kPose.Pos().Z() << ", bpnt: " << bpntW.z() << ", dd: " << kDdz;
+      }
 
       // Find vertical displacement of wave field
       // World location of grid point
@@ -339,7 +353,10 @@ void UsvDynamicsPlugin::Update()
       // Buoyancy force at grid point
       const float kBuoyForce = CircleSegment(this->paramHullRadius, deltaZ) * this->paramBoatLength /
                                (static_cast<float>(this->paramLengthN)) * GRAVITY * this->waterDensity;
-      gzdbg << "buoyForce: " << kBuoyForce;
+      if (this->debugOutput)
+      {
+        gzdbg << "buoyForce: " << kBuoyForce;
+      }
 
       // Apply force at grid point
       // From web, Appears that position is in the link frame

@@ -194,6 +194,11 @@ namespace gazebo
     // 每个浮筒沿长度分段的数量，应为正；增加分段会增加每步波高查询与施力次数。
     private: int paramLengthN;
 
+    /// \brief Per-step debug output (SDF <debug>, default false).
+    // 每个物理步的速度、受力、浮力明细。Gazebo 会把 gzdbg 也写进 ~/.gazebo/server-<端口>/default.log，
+    // 每步十几行，约 8.7 GB/小时，所以默认关闭；排查姿态、受力时在 SDF 里写 <debug>true</debug> 打开。
+    private: bool debugOutput = false;
+
     /// \brief Added mass matrix, 6x6.
     private: Eigen::MatrixXd Ma;
 
