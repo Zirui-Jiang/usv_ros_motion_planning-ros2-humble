@@ -54,6 +54,29 @@ def test_pursuit_aims_ahead_along_the_trajectory():
     assert pursue(accelerating, 0.0, 0.0, 40.0).speed_mps == pytest.approx(9.0)
 
 
+# 同一条轨迹的稀疏、密集采样应给出相同导引，船位跨过原最近点切换边界时不跳一格。
+def test_pursuit_is_independent_of_straight_path_sampling():
+    def points(step):
+        return [(x / 8.0, x, x, 0.0, 0.0, 0.0, 5.0 + x / 100.0) for x in range(0, 201, step)]
+    for x in (3.9, 4.1, 39.5, 40.5, 71.2):
+        coarse = pursue(points(20), x, 20.0, 47.0)
+        fine = pursue(points(1), x, 20.0, 47.0)
+        assert coarse.target == pytest.approx((x + 47.0, 0.0))
+        assert coarse.heading == pytest.approx(fine.heading)
+        assert coarse.speed_mps == pytest.approx(fine.speed_mps)
+
+
+# 曲线路径的前视点按折线弧长走过拐点；重复点、单点和越过终点仍给出有限输出。
+def test_pursuit_interpolates_around_corner_and_handles_repeated_points():
+    points = [(0, 0, 0, 0, 0, 0, 8), (1, 10, 10, 0, 0, 0, 8),
+              (2, 10, 10, 0, 0, 0, 8), (3, 20, 10, 10, math.pi / 2, 0, 4)]
+    guidance = pursue(points, 5.0, -2.0, 10.0)
+    assert guidance.target == pytest.approx((10.0, 5.0))
+    assert guidance.speed_mps == pytest.approx(6.0)
+    assert pursue(points, 10, 10, 30).target == (10, 10)
+    assert pursue([points[-1]], 10, 10, 30).heading == pytest.approx(0.0)
+
+
 # 从 4 节重新加速到 16 节：大误差段不积分，追上后超调不到 1 节（端到端测试里曾因积分攒满冲到 19 节）。
 def test_speed_recovery_does_not_overshoot():
     telegraph = Telegraph(SPEED_TABLE)

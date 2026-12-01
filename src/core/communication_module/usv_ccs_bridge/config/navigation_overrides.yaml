@@ -21,7 +21,8 @@ trajectory:            # 叠到 trajectory_planner/trajectory_planner_params.yam
     los:
       # 参考轨迹假设的最大转艏角速度（弧度/秒）：手册 10° 舵在 37.5 节约 0.09，适配节点 1 Hz 下的舵令跟得上。
       yaw_rate_max: 0.08
-      lookahead_distance: 60.0
+      # 避让执行折线先经 LOS 再由 CCS 适配器追踪；增大横向收敛尺度，抑制误差修正把 50° 改向放大到 75°。
+      lookahead_distance: 150.0
       switch_dist: 80.0
       goal_tolerance: 20.0
       # 平台每秒才回一次船位，参考轨迹 20 秒、1 秒一个点；38 节时约 390 米，须留在下面代价地图窗口的一半以内，
@@ -29,7 +30,7 @@ trajectory:            # 叠到 trajectory_planner/trajectory_planner_params.yam
       trajectory_time: 20.0
       trajectory_time_interval: 1.0
       # 航线（0211 多航点）回航线的最大切入角，度：避让复航、转弯甩出后，按不超过此角切回"上一航点 → 下一航点"的连线再沿连线走；
-      # 偏离不到 60 × tan(此角) 米时按上面 lookahead_distance 收敛。0 为原做法：每拍从船位直连下一航点，偏出去后与原航线平行。
+      # 偏离不到 lookahead_distance × tan(此角) 米时按上面的前视距离收敛。0 为原做法：每拍从船位直连下一航点，偏出去后与原航线平行。
       route_intercept_angle_deg: 25.0
 planner:               # 叠到 path_planner/common_planner_params.yaml
   navigation:
@@ -81,6 +82,16 @@ planner:               # 叠到 path_planner/common_planner_params.yaml
     # 改向约 1.5 分钟内又反向转回的候选排在不折返的后面（30° 以上才算；推演曲线比实际干净，所以比验收看的 60 秒留余量）。
     dwa_action_lead: 60.0
     dwa_hook_gap: 90.0
+    # 偏出角不锁死：每拍按 5° 采样（先隔档再细化），另加速度障碍边界算出的“刚好避开”的角度和此刻艏向。首次改向的下限按国标常用改向角
+    # （对遇 20°、右舷交叉 30°，其余局面 20°）再加 5° 余量。横距网格相应放宽，另有“转到偏出角后保持、让清再回航线”的候选。
+    dwa_angle_step_deg: 5.0
+    apparent_course_deg: 20.0
+    apparent_margin_deg: 5.0
+    dwa_offset_scales: [0.6, 1.0, 1.55, 2.4, 3.0]
+    dwa_hold_candidates: true
+    dwa_slow_factors: [0.5, 0.4, 0.3, 0.25]
+    # 直航船按“转 20° 还来得及的最后时刻”出手（与碰撞危险临界时刻一致），不等到只有 90° 才来得及。
+    stand_on_turn_deg: 20.0
     dwa_speed_time_constant: 10.0
     deceleration: 0.25
     # 机动保持、会遇遗忘、风险迟滞与直航船出手提前量随时间尺度放大。

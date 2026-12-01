@@ -10,7 +10,8 @@
     # 收到航线任务（0211 等）之前不发舵令和车钟；任务结束后照常发停船指令。false 时没有任务也按缺省航速开船。
     wait_for_task: true
     default_speed_knots: 10.0
-    lookahead_time: 6.0
+    # 1 Hz 差速推进的转艏响应较慢；15 秒前视减少追赶短时 LOS 参考造成的反复修正，16 节约 123 米。
+    lookahead_time: 15.0
     lookahead_min: 30.0
     reference_timeout: 5.0
     # 0332 刹停：油门、方位角归零，船速降到这么多节以下算停住，向决策回报。

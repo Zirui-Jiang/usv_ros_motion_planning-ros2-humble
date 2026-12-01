@@ -6,7 +6,8 @@ import math
 import numpy as np
 
 from collision_avoidance import AvoidanceConfig, Kinematics, Memory, Polyline, Target, decide
-from collision_avoidance.dwa_planner import _Shape, _follow, _hooks, _rank_relaxed, turn_segment
+from collision_avoidance.dwa_planner import (_Shape, _economy, _follow, _hooks, _rank_relaxed, _tangent_angles,
+                                             turn_segment)
 from collision_avoidance.rules import PORT_TURN
 
 CONFIG = AvoidanceConfig.from_mapping({})
@@ -384,6 +385,61 @@ def test_relaxed_ranking_prefers_distance_over_cost():
     keep = row(280.0, 9000.0, base=1)
     assert _rank_relaxed([wide, keep, idle], required, 50.0)[0] is keep
     assert _rank_relaxed([row(400.0, 1.0), keep, idle], required, 50.0)[0] is not keep
+
+
+# CCS 配置的偏出角采样（与 navigation_overrides.yaml 相同）。
+def sampling_config(**extra):
+    return ccs_config(**{**dict(dwa_angle_step_deg=5.0, apparent_course_deg=20.0, apparent_margin_deg=5.0,
+                                dwa_offset_scales=[0.6, 1.0, 1.55, 2.4, 3.0], dwa_hold_candidates=True,
+                                dwa_slow_factors=[0.5, 0.4, 0.3, 0.25], stand_on_turn_deg=20.0), **extra})
+
+
+# 偏出角不锁死：对遇到点时选得出比固定表最小档（40°）更小的角度，又不低于“改向明显”的要求（对遇 20° + 5°）；关掉采样时还是查表。
+def test_offset_angle_is_not_limited_to_the_table():
+    t_rc = ccs_decide([target(8000.0, 0.0, -CCS_SPEED, 0.0, 50.0, "h")], ccs_config()).diagnostics["gb"]["h"]["t_rc"]
+    near = target(8000.0 - 2.0 * CCS_SPEED * (t_rc - 30.0), 0.0, -CCS_SPEED, 0.0, 50.0, "h")
+    sampled = ccs_decide([near], sampling_config()).memory.maneuver
+    assert 25.0 <= sampled.offset_deg < 40.0 and sampled.lateral < 0.0
+    fixed = ccs_decide([near], ccs_config()).memory.maneuver
+    assert fixed.offset_deg in (40.0, 55.0, 70.0, 90.0)
+
+
+# “刚好避开”的角度：沿这个航向直航，相对运动恰好与界限圆相切。
+def test_tangent_angles_are_tangent_to_the_limit():
+    position, speed, limit = (0.0, 0.0), CCS_SPEED, 500.0
+    xy, velocity = np.array([[4000.0, -200.0]]), np.array([[-CCS_SPEED, 0.0]])
+    for sign in (-1.0, 1.0):
+        angles = _tangent_angles(position, speed, 0.0, sign, xy, velocity, [limit])
+        assert angles
+        for angle in angles:
+            course = math.radians(sign * angle)
+            relative = velocity[0] - (speed * math.cos(course), speed * math.sin(course))
+            miss = abs(xy[0, 0] * relative[1] - xy[0, 1] * relative[0]) / np.hypot(*relative)
+            assert abs(miss - limit) < 1.0
+    assert _tangent_angles(position, speed, 0.0, -1.0, np.array([[300.0, 0.0]]), velocity, [limit]) == []
+
+
+# 直航船不等到只有大角度才来得及（CCS 场景 1t_scene_014 第 1040 秒的几何）：按 20° 判断时已经出手，只减速不转向；按最大偏出角时还在保向。
+def test_stand_on_acts_while_a_small_action_still_works():
+    stand_on = target(-109.5, 1054.1, 6.006, -3.278, 50.0, "s")
+    early = ccs_decide([stand_on], sampling_config())
+    assert early.diagnostics["emergencies"]["s"] and early.memory.maneuver is not None
+    assert early.memory.maneuver.speed_factor <= 0.5 and abs(early.memory.maneuver.lateral) < 0.5
+    late = ccs_decide([stand_on], sampling_config(stand_on_turn_deg=0.0))
+    assert not late.diagnostics["emergencies"]["s"] and late.memory.maneuver is None
+
+
+# 打开改向保持时，评价时域结束还没回到航线的要另计回航代价，否则保持得越久越显得便宜。
+def test_ending_off_route_costs_the_way_back():
+    route = Polyline(np.array([[0.0, 0.0], [30000.0, 0.0]]))
+    steps = np.arange(0.0, 500.0, 5.0)
+    def track(y):
+        return np.stack((CCS_SPEED * steps, np.full(steps.shape, y), np.zeros(steps.shape)), axis=1)[None]
+    def cost(y, config):
+        progress = CCS_SPEED * steps[None]
+        return float(_economy(track(y), progress, route, 0.0, progress[0], CCS_SPEED, config)[0])
+    assert cost(500.0, ccs_config(dwa_hold_candidates=True)) > cost(0.0, ccs_config(dwa_hold_candidates=True)) + 100.0
+    assert cost(500.0, ccs_config()) == cost(0.0, ccs_config())
 
 
 # 艏向记录：打开折返检查时每拍记一条、只留近期；关闭时不记。

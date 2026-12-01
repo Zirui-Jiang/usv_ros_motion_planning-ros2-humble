@@ -150,6 +150,8 @@ DEFAULTS = {
     # dwa 的直航船（GB/T 46851 7.3.1 c、g）：对直航对象到了碰撞危险临界距离（让路船本该已经行动），且按规划器自己的转弯能力
     # 最晚还剩 stand_on_lead_time 秒就来不及在 SDA 外通过时出手；按船的最大转弯能力已进入紧迫局面时立即出手。
     "stand_on_lead_time": 5.0,
+    # 直航船出手按“以这个改向角转还来得及的最后时刻”判断（度）；0 为按最大偏出角。
+    "stand_on_turn_deg": 0.0,
     # 新机动至少保持这么久（秒）才允许换成别的机动；回到原航线须在期望净距放大 resume_margin 倍后仍无冲突。
     "commit_time": 5.0,
     "resume_margin": 0.1,
@@ -186,6 +188,16 @@ DEFAULTS = {
     # dwa：偏出峰值角（度，相对原航线；最小的一档应满足“改向明显”）、偏出与平行段的航速系数、沿原航线降速的系数、
     # 横距网格（× 需避让目标中最大的“要求净距 + 跟踪余量”中心距离）与二分细化次数。
     "dwa_offset_angles_deg": [40.0, 55.0, 70.0, 90.0],
+    # dwa 偏出角采样：步长（度）> 0 时不用上面那张固定表，每拍在 [下限, dwa_angle_max_deg] 里采样，下限是 dwa_angle_min_deg，
+    # 首次行动时是“改向明显”的要求；另加速度障碍边界算出的“刚好避开”的角度（再加 dwa_tangent_margin_deg）和此刻相对航线的艏向。
+    # 先按两倍步长粗采样，再在最好的候选两边按步长细化；粗采样没有合格的才把步长上的角度全试一遍。
+    "dwa_angle_step_deg": 0.0,
+    "dwa_angle_min_deg": 10.0,
+    "dwa_angle_max_deg": 90.0,
+    "dwa_tangent_margin_deg": 3.0,
+    # dwa：另加“转到偏出角后保持，让清了再回航线”的候选（横距由让清的时刻算出，不查横距网格；评价时域内让不清的不算）；评价时域结束时
+    # 还没回到航线的候选另计回航线要多走的航程、耽误的时间和转艏，否则保持得越久越显得便宜。
+    "dwa_hold_candidates": False,
     "dwa_speed_factors": [1.0, 0.7, 0.5],
     "dwa_slow_factors": [0.5, 0.25],
     "dwa_offset_scales": [0.6, 0.8, 1.0, 1.25, 1.55, 1.9, 2.4, 3.0],
@@ -366,6 +378,12 @@ class AvoidanceConfig:
     dwa_return_angle_deg: float
     dwa_smooth: float
     dwa_hook_gap: float
+    dwa_angle_step_deg: float
+    dwa_angle_min_deg: float
+    dwa_angle_max_deg: float
+    dwa_tangent_margin_deg: float
+    dwa_hold_candidates: bool
+    stand_on_turn_deg: float
     dwa_action_lead: float
     dwa_hook_turn_deg: float
     dwa_speed_time_constant: float
@@ -438,7 +456,8 @@ class AvoidanceConfig:
                        "stand_on_action_margin", "commit_time", "resume_margin", "mask_margin",
                        "prediction_turn_rate_deg", "prediction_turn_angle_deg", "position_sigma", "speed_sigma",
                        "course_sigma_deg", "risk_hold_time", "review_sigma", "apparent_margin_deg",
-                       "safety_time", "tracking_time", "min_leg_time", "dwa_hook_gap", "dwa_hook_turn_deg",
+                       "safety_time", "tracking_time", "min_leg_time", "dwa_hook_gap", "dwa_hook_turn_deg", "dwa_angle_step_deg",
+                       "dwa_angle_min_deg", "dwa_tangent_margin_deg", "stand_on_turn_deg",
                        *(f.name for f in fields(self) if f.name.startswith("weight_")))
         if any(getattr(self, key) <= 0 for key in positive):
             raise ValueError("collision_avoidance distances, times and factors must be positive")

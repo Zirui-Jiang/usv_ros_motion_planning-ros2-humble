@@ -434,7 +434,14 @@ def _economy(tracks, progress, route, s0, nominal_progress, speed, cfg):
     last = progress.shape[1] - 1
     lost = np.where(t_reach >= 0, speed * cfg.dwa_step * np.maximum(0, t_reach - t_nominal),
                     speed * cfg.dwa_step * (last - t_nominal) + np.maximum(0.0, final - progress[:, -1]))
-    return extra + cfg.dwa_weight_time * lost + cfg.dwa_weight_turn * turn
+    total = extra + cfg.dwa_weight_time * lost + cfg.dwa_weight_turn * turn
+    if cfg.dwa_hold_candidates:
+        # 时域结束时还没回到航线：按回归角回去多走的航程、耽误的时间和转艏另算，否则保持得越久越显得便宜。
+        back = math.radians(cfg.dwa_return_angle_deg)
+        _, off = route.project(tracks[:, -1, :2])
+        away = off > cfg.dwa_return_offset
+        total = total + away * ((1.0 + cfg.dwa_weight_time) * off * math.tan(0.5 * back) + cfg.dwa_weight_turn * 2.0 * back)
+    return total
 
 
 # 急转折返：把本船近期艏向接上各候选推演的航向（相邻两步位置的方向，折线上的横向跳变也看得出来），切成一段段同向的转弯
@@ -466,6 +473,33 @@ def _hooks(history, heading, tracks, relative, turn_deg, gap):
         big = [turn for turn in turns if turn[3] >= turn_deg]
         result[k] = any(a[0] != b[0] and b[1] - a[2] < gap and b[2] > 0.0 for a, b in zip(big, big[1:]))
     return result
+
+
+# 速度障碍边界对应的偏出角：本船以 speed 沿这个航向直航时，相对运动恰好与以 limits 为半径的圆相切（“刚好避开”）。
+# 只要 sign 这一舷（左正）的，返回相对航线方向的角度（度）列表；已在圆内的目标没有边界。
+def _tangent_angles(position, speed, route_heading, sign, targets_xy, targets_v, limits):
+    angles = []
+    if speed <= 0.0:
+        return angles
+    for (tx, ty), (vx, vy), limit in zip(targets_xy, targets_v, limits):
+        rx, ry = tx - position[0], ty - position[1]
+        distance = math.hypot(rx, ry)
+        if distance <= limit:
+            continue
+        bearing, beta = math.atan2(ry, rx), math.asin(limit / distance)
+        for edge in (bearing + beta, bearing - beta):
+            ux, uy = math.cos(edge), math.sin(edge)
+            ratio = (vx * uy - vy * ux) / speed
+            if abs(ratio) > 1.0:
+                continue
+            for course in (edge - math.asin(ratio), edge - math.pi + math.asin(ratio)):
+                # 相对速度要沿切线指向目标一侧，否则是离开时的那条边界（为零是和目标同向同速，没有相对运动，也不是边界）。
+                if (speed * math.cos(course) - vx) * ux + (speed * math.sin(course) - vy) * uy <= 1e-6:
+                    continue
+                off = float(_wrap(course - route_heading))
+                if off * sign > 0.0:
+                    angles.append(abs(math.degrees(off)))
+    return angles
 
 
 # 留不够要求距离时（第 3、4 层）候选的先后：这时比的是安全，不是省不省。先看合不合规（这两层都不碰撞，不必为避碰背离方向性规则），
@@ -808,7 +842,7 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
         if standing:
             rows_s = [judged[j] for j in standing]
             t_gentle = latest_turn(position, intended[0], intended[1], tx[standing], ty[standing], relative,
-                                   required[rows_s] + cfg.tracking_margin, math.radians(max(cfg.dwa_offset_angles_deg)),
+                                   required[rows_s] + cfg.tracking_margin, math.radians(cfg.stand_on_turn_deg or max(cfg.dwa_offset_angles_deg)),
                                    gentle, [sides[j] for j in standing], step=delay_step)
             for j, gentle_time in zip(standing, t_gentle):
                 stand_on_emergencies[ids[judged[j]]] = bool(
@@ -904,11 +938,35 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
     urgent = any(stand_on_emergencies.values()) or any(gb.get(i, {}).get("level") == "CLOSE_QUARTERS" for i in need)
     rates = (gentle,) + ((cfg.dwa_urgent_turn_fraction * kinematics.yaw_rate_max,) if urgent else ())
 
-    def specs_for(lateral_signs):
+    sampling = cfg.dwa_angle_step_deg > 0.0
+
+    # 偏出角的下限和上限（度）：首次行动要满足“改向明显”。
+    def angle_range():
+        low = cfg.dwa_angle_min_deg
+        if first_action:
+            low = max(low, max(cfg.initial_turn(e.sector) for e in encounters if e.role == GIVE_WAY)
+                      + cfg.apparent_margin_deg)
+        return low, cfg.dwa_angle_max_deg
+
+    # 这一舷要试的偏出角（度）：固定表；或按 step 采样，另加“刚好避开”和“不用再转”的角度。
+    def angle_samples(sign, step_deg):
+        if not sampling:
+            return cfg.dwa_offset_angles_deg
+        low, high = angle_range()
+        values = set(np.arange(low, high + 1e-6, step_deg).tolist()) | {high}
+        rows = np.flatnonzero(encounter_mask)
+        tangents = _tangent_angles(position, speed, route_heading, sign, targets_xy[rows], targets_v[rows],
+                                   track_limits[rows])
+        values |= {a + cfg.dwa_tangent_margin_deg for a in tangents}
+        if sign * psi0 > 0.0:
+            values.add(abs(math.degrees(psi0)))
+        return tuple(sorted({round(v, 1) for v in values if low <= v <= high}))
+
+    def specs_for(lateral_signs, angles_of):
         specs, owners = [], []
         for sign in lateral_signs:
             for rate in rates:
-                for theta_deg in cfg.dwa_offset_angles_deg:
+                for theta_deg in angles_of(sign):
                     for factor in cfg.dwa_speed_factors:
                         owner = (sign, theta_deg, factor, rate)
                         for scale in cfg.dwa_offset_scales:
@@ -924,6 +982,55 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
                       + [(0.0, back, 1.0, gentle)])
         return specs
 
+    # 各推演驶过让清的那一步。
+    def pass_steps(long_tracks, long_progress):
+        need_rows = np.flatnonzero(need_mask if need_mask.any() else encounter_mask)
+        if not len(need_rows):
+            return np.zeros(len(long_tracks), dtype=int)
+        dx = mean.x[None, need_rows, 0, :] - long_tracks[:, None, :, 0]
+        dy = mean.y[None, need_rows, 0, :] - long_tracks[:, None, :, 1]
+        distance = np.hypot(dx, dy)
+        if terminal:
+            live = _active_mask(long_progress, route)
+            distance = np.where(live[:, None, :], distance, np.inf)
+        course_t = mean.course[need_rows, 0, :]
+        cosine = -(dx * np.cos(course_t)[None] + dy * np.sin(course_t)[None]) / np.maximum(distance, 1e-9)
+        limit = (track_limits[need_rows][None, :, None] + bow[need_rows][None, :, None]
+                 * (cfg.bow_domain_factor - 1.0) * cfg.safety_distance * np.maximum(cosine, 0.0))
+        return _pass_index(distance, limit)
+
+    # “转到偏出角后保持，让清了再回航线”的候选：先按一直保持推演，求让清的时刻，那时的横距就是这个候选的横距。
+    # 评价时域内让不清的不算（保持下去也解决不了，回航段又在时域之外，看不出问题）。
+    def hold_specs(lateral_signs, angles_of):
+        if not cfg.dwa_hold_candidates:
+            return []
+        specs, curves = [], []
+        for sign in lateral_signs:
+            for rate in rates:
+                radius = max(speed, 1.0) / rate
+                for theta_deg in angles_of(sign):
+                    theta = math.radians(theta_deg)
+                    for factor in cfg.dwa_speed_factors:
+                        far = sign * (abs(d0) + max(speed, start_speed) * cfg.dwa_eval_horizon * math.sin(theta) + 100.0)
+                        ox, od, _ = turn_segment(d0, psi0, far, theta, radius, cfg.dwa_smooth, coarse=coarse)
+                        s_all = s0 + ox
+                        inside = s_all <= route.length
+                        if inside.sum() < 2:
+                            continue
+                        s_all, d_all = s_all[inside], od[inside]
+                        specs.append((theta, factor, rate))
+                        curves.append((s_all, d_all, s_all[-1], s_all[-1], len(s_all)))
+        if not specs:
+            return []
+        tracks_far, progress_far, _ = glide(curves, [spec[1] for spec in specs], True)
+        result = []
+        for (theta, factor, rate), curve, progress_k, k in zip(specs, curves, progress_far,
+                                                               pass_steps(tracks_far, progress_far)):
+            D = float(np.interp(progress_k[k], curve[0], curve[1]))
+            if k < len(progress_k) - 1 and abs(D - d0) > 0.5:
+                result.append((D, theta, factor, rate))
+        return result
+
     # 评价一批候选：先按“平行到航线终点”推演求驶过让清处，再按实际的回归位置推演（都用 _glide）；与第 0、1 行一起
     # 过规则和机会约束。执行折线留到入选复核时才生成（materialize）。
     def evaluate(specs):
@@ -937,21 +1044,7 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
         if not items:
             return []
         long_tracks, long_progress, _ = glide(curves, [spec[2] for spec, _ in items], True)
-        need_rows = np.flatnonzero(need_mask if need_mask.any() else encounter_mask)
-        if len(need_rows):
-            dx = mean.x[None, need_rows, 0, :] - long_tracks[:, None, :, 0]
-            dy = mean.y[None, need_rows, 0, :] - long_tracks[:, None, :, 1]
-            distance = np.hypot(dx, dy)
-            if terminal:
-                live = _active_mask(long_progress, route)
-                distance = np.where(live[:, None, :], distance, np.inf)
-            course_t = mean.course[need_rows, 0, :]
-            cosine = -(dx * np.cos(course_t)[None] + dy * np.sin(course_t)[None]) / np.maximum(distance, 1e-9)
-            limit = (track_limits[need_rows][None, :, None] + bow[need_rows][None, :, None]
-                     * (cfg.bow_domain_factor - 1.0) * cfg.safety_distance * np.maximum(cosine, 0.0))
-            k_pass = _pass_index(distance, limit)
-        else:
-            k_pass = np.zeros(len(items), dtype=int)
+        k_pass = pass_steps(long_tracks, long_progress)
         rows, curves = [], []
         for (spec, item), track_progress, k in zip(items, long_progress, k_pass):
             s_pass = float(track_progress[k]) + cfg.dwa_pass_margin_time * speed
@@ -1040,17 +1133,17 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
             return 3
         return 4 if safe_hard else -1
 
-    def evaluate_with_refinement(lateral_signs, include_extra):
-        specs, owners = specs_for(lateral_signs)
-        if include_extra:
-            extra = extra_specs()
-            specs += extra
-            owners += [None] * len(extra)
+    # 评价一组偏出角：横距网格 + 改向保持，再在可行与不可行之间二分横距。
+    def search_angles(lateral_signs, angles_of, extra=()):
+        specs, owners = specs_for(lateral_signs, angles_of)
+        specs += list(extra)
+        owners += [None] * len(extra)
         rows = evaluate(specs)
         pool.extend(rows)
+        pool.extend(evaluate(hold_specs(lateral_signs, angles_of)))
         # 二分细化：每个（舷别, 偏出角, 航速系数）组合在“最后一个不可行”与“第一个可行（第 0 层）”的横距之间找刚好够的值。
         by_spec = {row["spec"]: row for row in rows}
-        brackets = {}
+        brackets, costs = {}, {}
         for owner in {o for o in owners if o is not None}:
             sign, theta_deg, factor, rate = owner
             scales = list(cfg.dwa_offset_scales)
@@ -1059,6 +1152,10 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
             if True in ok and ok.index(True) > 0:
                 first = ok.index(True)
                 brackets[owner] = [scales[first - 1], scales[first]]
+                costs[owner] = feasible[first]["cost"]
+        if sampling:
+            # 角度多了，只细化代价最低的几组。
+            brackets = {o: brackets[o] for o in sorted(brackets, key=costs.get)[:3]}
         for _ in range(cfg.dwa_bisect_steps):
             if not brackets:
                 break
@@ -1073,6 +1170,30 @@ def decide_dwa(position, heading, start_speed, now, nominal_path, speed, targets
                     brackets[owner][1] = middle
                 else:
                     brackets[owner][0] = middle
+
+    # 搜索一舷或两舷：不采样时就是固定表。采样时先隔档粗采样，再在最好的候选两边细化；粗采样没有合格的才把步长上的角度全试一遍。
+    def evaluate_with_refinement(lateral_signs, include_extra):
+        extra = extra_specs() if include_extra else []
+        step_deg = cfg.dwa_angle_step_deg
+        if not sampling:
+            search_angles(lateral_signs, lambda sign: angle_samples(sign, 0.0), extra)
+            return
+        tried = {sign: angle_samples(sign, 2.0 * step_deg) for sign in lateral_signs}
+        search_angles(lateral_signs, tried.get, extra)
+        feasible = [r for r in pool if r.get("spec") is not None and abs(r["spec"][0] - d0) > 0.5 and tier_of(r) == 0
+                    and math.copysign(1.0, r["spec"][0]) in tried]
+        if feasible:
+            best = min(feasible, key=lambda r: r["cost"])
+            sign, theta_deg = math.copysign(1.0, best["spec"][0]), round(math.degrees(best["spec"][1]), 1)
+            low, high = angle_range()
+            nearby = tuple(v for v in (theta_deg - step_deg, theta_deg + step_deg)
+                           if low <= v <= high and v not in tried[sign])
+            if nearby:
+                search_angles((sign,), lambda _: nearby)
+            return
+        rest = {sign: tuple(v for v in angle_samples(sign, step_deg) if v not in tried[sign]) for sign in lateral_signs}
+        if any(rest.values()):
+            search_angles(lateral_signs, rest.get)
 
     # 不需要避让、但已偏离航线或机动还没结束时：回航线、保持此刻横距平行前进、继续当前机动三者一起过规则和机会约束，
     # 取不形成新危险（GB/T 46851 7.3.1 e）中代价最小的；都不行时继续当前机动或保持平行。

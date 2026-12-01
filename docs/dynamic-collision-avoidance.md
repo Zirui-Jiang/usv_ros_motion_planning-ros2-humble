@@ -97,8 +97,14 @@ T(DCRC) 前这么久才算要避让，之前保向保速走航线；保向保速
 - **偏置平行航线**：以转艏角速度 `dwa_turn_rate` 转出到偏出角（`dwa_offset_angles_deg`）→ 沿与原航线平行的航向直航 →
   目标预测驶过让清后再走 `dwa_pass_margin_time` 秒航程 → 以 `dwa_return_angle_deg` 平滑转回原航线；艏向按
   `dwa_smooth` × 转弯半径的窗口平滑。航速为原航速 × `dwa_speed_factors`。
+- **偏出角**：默认查固定表 `dwa_offset_angles_deg`。`dwa_angle_step_deg` > 0 时（CCS 配置 5°）不查表，每拍在
+  [下限, `dwa_angle_max_deg`] 里采样：下限是 `dwa_angle_min_deg`，首次行动时是“改向明显”的要求；另加速度障碍边界算出的“刚好避开”
+  的角度（再加 `dwa_tangent_margin_deg`）和此刻相对航线的艏向（不用再转）。先隔档粗采样，再在最好的候选两边细化，粗采样没有
+  合格的才把所有档试一遍。
 - **横距**：在“需避让目标中最大的（要求距离 + 跟踪余量）”乘 `dwa_offset_scales` 的网格上找第一个可行值，再在相邻两档之间
-  二分 `dwa_bisect_steps` 次，取刚好够的横距（最小偏置）。
+  二分 `dwa_bisect_steps` 次，取刚好够的横距（最小偏置）。采样偏出角时只细化代价最低的 3 组。
+- **转到偏出角后保持**（`dwa_hold_candidates`，CCS 配置打开）：先按一直保持推演，求驶过让清的时刻，那时的横距就是这个候选的横距；
+  评价时域内让不清的不算。打开时，评价时域结束还没回到航线的候选另计回航线要多走的航程、耽误的时间和转艏。
 - **沿原航线降速**：航速系数 `dwa_slow_factors`。
 - **已偏离航线时**：保持此刻横距平行前进（原速或降速）、平滑回航线，也作为候选。
 - **紧迫时的急转**：直航船到了出手条件或已进入紧迫局面时，另加一组以 LOS 转艏角速度上限 × `dwa_urgent_turn_fraction`
@@ -219,6 +225,9 @@ T(DCRC) 前这么久才算要避让，之前保向保速走航线；保向保速
 | `dwa_breach_probability` / `dwa_keep_probability` | 0.15 / 0.3 | 机会约束；保持机动时放宽到的值 |
 | `dwa_weight_time` / `dwa_weight_turn` | 1 / 20 m/rad | 经济代价 |
 | `dwa_action_lead` | -1 s（不用） | 到 T(DCRC) 前多久才出手 |
+| `dwa_angle_step_deg` / `dwa_angle_min_deg` / `dwa_angle_max_deg` / `dwa_tangent_margin_deg` | 0（用固定表）/ 10° / 90° / 3° | 偏出角采样 |
+| `dwa_hold_candidates` | 关 | “转到偏出角后保持”的候选与回航代价 |
+| `stand_on_turn_deg` | 0（按最大偏出角）| 直航船按“以这个角度转还来得及的最后时刻”出手 |
 | `dwa_hook_gap` / `dwa_hook_turn_deg` | 0 s（不查）/ 30° | 急转折返的判定 |
 | `dwa_point_spacing` / `dwa_return_offset` / `dwa_done_distance` / `dwa_pass_margin_time` / `dwa_apparent_window` / `dwa_settle_hysteresis` | 2 m / 3 m / 5 m / 5 s / 60 s / 10 m | 执行折线点间距、偏离多少才回航线、机动结束判定、让清后再走的航程、首次改向的判定窗口、让清后改回航线的迟滞 |
 | `commit_time` / `mask_margin` / `max_static_checks` | 5 s / 4 m / 24 | 机动最短保持；抹地图余量；静态复核上限 |

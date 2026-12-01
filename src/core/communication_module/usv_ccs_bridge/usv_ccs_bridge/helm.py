@@ -49,16 +49,34 @@ class Guidance:
     target: tuple
 
 
-# 纯追踪：取离船最近的轨迹点，沿弧长向前 lookahead 米处的点作为追踪点，指向它的方位即期望艏向；
+# 纯追踪：投影到最近的轨迹线段，沿弧长向前 lookahead 米处插值得到追踪点，指向它的方位即期望艏向；
+# 连续投影和插值避免 1 Hz 参考点切换时追踪点跳动（16 节时一格约 8 米），不随参考采样密度改变导引。
 # 期望航速取追踪点的参考航速。不能取最近点：轨迹从规划时的船位和航速起步，最近点的航速就是船当时的航速，
 # 拿它当目标等于让船保持现速，参考里的加减速永远传不到车钟。points 行为 (t, s, x, y, theta, kappa, v, ...)。
 def pursue(points, x, y, lookahead):
     """Pure pursuit on a decision reference trajectory."""
-    if not points:
+    if len(points) == 0:
         return None
-    nearest = min(range(len(points)), key=lambda i: math.hypot(points[i][2] - x, points[i][3] - y))
-    goal_s = points[nearest][1] + max(lookahead, 0.0)
-    target = next((row for row in points[nearest:] if row[1] >= goal_s), points[-1])
+    nearest_s, best = points[0][1], math.inf
+    for a, b in zip(points, points[1:]):
+        dx, dy = b[2] - a[2], b[3] - a[3]
+        length2 = dx * dx + dy * dy
+        if length2 <= 1e-12:
+            continue
+        fraction = min(1.0, max(0.0, ((x - a[2]) * dx + (y - a[3]) * dy) / length2))
+        distance2 = (a[2] + fraction * dx - x) ** 2 + (a[3] + fraction * dy - y) ** 2
+        if distance2 < best:
+            best = distance2
+            nearest_s = a[1] + fraction * (b[1] - a[1])
+    goal_s = nearest_s + max(lookahead, 0.0)
+    target = points[-1]
+    for a, b in zip(points, points[1:]):
+        if b[1] >= goal_s and b[1] > a[1]:
+            fraction = min(1.0, max(0.0, (goal_s - a[1]) / (b[1] - a[1])))
+            target = [av + fraction * (bv - av) for av, bv in zip(a, b)]
+            # 艏向跨过 ±π 时沿短弧插值，终点重合时的艏向回退也保持连续。
+            target[4] = a[4] + fraction * math.atan2(math.sin(b[4] - a[4]), math.cos(b[4] - a[4]))
+            break
     dx, dy = target[2] - x, target[3] - y
     if math.hypot(dx, dy) < 1e-6:
         heading = compass_from_yaw(target[4])
