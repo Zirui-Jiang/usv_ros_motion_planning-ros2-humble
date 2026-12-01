@@ -17,6 +17,10 @@ no_sim=false
 track_target=true
 target_script="$script_dir/start_ladds_track_target.bash"
 sim_only_option=""
+# 联调默认带风浪（2026-11-23 用户要求，测随漂值守）：12 米/秒北风（阵风 ±2.4）、波浪增益 0.3（ocean 原为无风、0.1）。
+# 无推力时 WAM-V 横风漂约 0.46 米/秒、顶风或顺风约 0.3 米/秒；--wind 0 --waves 0.1 恢复原来的平静海面。
+wind="12,0"
+waves="0.3"
 
 usage() {
     cat <<EOF
@@ -37,6 +41,13 @@ Options:
                         Spawn the vessel there (HEADING: degrees clockwise from
                         true north, default 90). When the first task is an
                         unberth, give its berthCenterLat,berthCenterLon,berthHeading.
+  --wind SPEED[,FROM[,GUST]]
+                        Mean wind m/s, direction it blows from (degrees
+                        clockwise from true north) and gust amplitude m/s
+                        (default: $wind, gust 20% of SPEED). 0 turns it off.
+  --waves GAIN[,PERIOD] PMS wave gain and peak period s (default: $waves;
+                        the plain ocean world is 0.1). Waves only heave and
+                        pitch the vessel; the drift comes from the wind.
   --relay-host HOST     Windows relay address (default: IPv4 default gateway)
   --relay-port PORT     Windows relay port (default: 17880)
   --install DIR         Workspace install (default: repository install/)
@@ -65,6 +76,11 @@ while [[ $# -gt 0 ]]; do
         --headless|--world|--start-pose)
             [[ $# -ge 2 ]] || fail "$1 requires a value"
             sim_only_option="$1"; sim_options+=("$1" "$2"); shift 2 ;;
+        --wind|--waves)
+            [[ $# -ge 2 ]] || fail "$1 requires a value"
+            sim_only_option="$1"
+            if [[ "$1" == --wind ]]; then wind="$2"; else waves="$2"; fi
+            shift 2 ;;
         --base-install)
             [[ $# -ge 2 ]] || fail "$1 requires a value"
             sim_options+=("$1" "$2"); shift 2 ;;
@@ -92,6 +108,8 @@ if [[ "$no_sim" == true ]]; then
     # 没有 /clock，桥和三个业务模块都用墙钟。
     bridge_options+=(--use-sim-time false)
     half_name=navigation
+else
+    sim_options+=(--wind "$wind" --waves "$waves")
 fi
 if (( ${#launch_arguments[@]} )); then
     sim_options+=(-- "${launch_arguments[@]}")

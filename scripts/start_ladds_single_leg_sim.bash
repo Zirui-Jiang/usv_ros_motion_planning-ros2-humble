@@ -18,6 +18,11 @@ robot="${LADDS_ROBOT:-otter}"
 # 出生船位：空则用世界默认的 (23, -10)；给出 "纬度,经度[,艏向]" 时按 LaDDS 桥的坐标原点换成地图坐标，
 # 艏向为真北顺时针度、缺省 90。联调第一步是离泊时，填离泊报文的 berthCenter 和 berthHeading。
 start_pose="${LADDS_START_POSE:-}"
+# 风浪：空则保持世界文件原样（ocean 无风、小浪）。风 "风速[,来向[,阵风]]"：平均风速米/秒、风从哪来（真北顺时针度，
+# 缺省 0 北风）、阵风随机幅度米/秒（缺省风速的 20%）；浪 "增益[,周期]"：PMS 波浪增益（ocean 原为 0.1）和峰值周期秒。
+# 仿真里船随漂只靠风，波浪只让船升沉、摇晃，不推船。
+wind="${LADDS_WIND:-}"
+waves="${LADDS_WAVES:-}"
 # 默认主入口同时启动三个业务模块；分容器联调时由包装脚本改为只启动仿真支撑。
 sim_launch="${LADDS_SIM_LAUNCH:-main.launch.py}"
 launch_arguments=()
@@ -44,6 +49,15 @@ Options:
                       Spawn the vessel at this WGS84 position, converted with
                       the LaDDS bridge origin; HEADING is degrees clockwise
                       from true north (default 90). Default: map (23, -10)
+  --wind SPEED[,FROM[,GUST]]
+                      Mean wind m/s, direction it blows from (degrees
+                      clockwise from true north, default 0) and random gust
+                      amplitude m/s (default 20% of SPEED). Default: the
+                      world's own wind (none in ocean). 0 turns it off.
+  --waves GAIN[,PERIOD]
+                      PMS wave gain (ocean: 0.1) and peak period in seconds.
+                      Waves only heave/roll/pitch the vessel; drift comes
+                      from the wind. Default: the world's own waves
   -h, --help          Show this help
 
 Build the workspace install with: bash scripts/build_ladds_route.bash
@@ -66,6 +80,8 @@ while [[ $# -gt 0 ]]; do
         --headless) [[ $# -ge 2 ]] || fail '--headless requires true or false'; headless="$2"; shift 2 ;;
         --robot) [[ $# -ge 2 ]] || fail '--robot requires otter or wamv'; robot="$2"; shift 2 ;;
         --start-pose) [[ $# -ge 2 ]] || fail '--start-pose requires LAT,LON[,HEADING]'; start_pose="$2"; shift 2 ;;
+        --wind) [[ $# -ge 2 ]] || fail '--wind requires SPEED[,FROM[,GUST]]'; wind="$2"; shift 2 ;;
+        --waves) [[ $# -ge 2 ]] || fail '--waves requires GAIN[,PERIOD]'; waves="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         --) shift; launch_arguments=("$@"); break ;;
         *) fail "unknown option: $1 (put ros2 launch arguments after --)" ;;
@@ -134,8 +150,23 @@ runtime_dir="$(mktemp -d "${TMPDIR:-/tmp}/ladds-single-leg-world.XXXXXX")"
 cleanup() { rm -rf -- "$runtime_dir"; }
 trap cleanup EXIT INT TERM
 runtime_world="$runtime_dir/ladds_single_leg.world"
+weather_arguments=()
+if [[ -n "$wind" ]]; then
+    IFS=, read -r wind_speed wind_from wind_gust extra <<< "$wind"
+    [[ -n "$wind_speed" && -z "${extra:-}" ]] || fail "--wind needs SPEED[,FROM[,GUST]], got $wind"
+    weather_arguments+=(--wind-speed "$wind_speed")
+    [[ -z "${wind_from:-}" ]] || weather_arguments+=(--wind-from "$wind_from")
+    [[ -z "${wind_gust:-}" ]] || weather_arguments+=(--wind-gust "$wind_gust")
+fi
+if [[ -n "$waves" ]]; then
+    IFS=, read -r wave_gain wave_period extra <<< "$waves"
+    [[ -n "$wave_gain" && -z "${extra:-}" ]] || fail "--waves needs GAIN[,PERIOD], got $waves"
+    weather_arguments+=(--wave-gain "$wave_gain")
+    [[ -z "${wave_period:-}" ]] || weather_arguments+=(--wave-period "$wave_period")
+fi
 python3 "$profile_dir/ladds_single_leg_world.py" \
-    --source "$source_world" --output "$runtime_world"
+    --source "$source_world" --output "$runtime_world" "${weather_arguments[@]}" \
+    || fail "cannot create the runtime world (check --wind / --waves)"
 
 # sim_env appends '.world' to this argument. Strip the suffix so an arbitrary
 # absolute world path resolves to the generated independent copy exactly once.
@@ -188,6 +219,7 @@ printf '  base install: %s\n  overlay: %s\n  source world: %s\n' \
 printf '  runtime world: %s\n  ROS domain: %s\n  Gazebo master: %s\n' \
     "$runtime_world" "$ROS_DOMAIN_ID" "$GAZEBO_MASTER_URI"
 printf '  launch: sim_env %s\n  vessel: %s\n' "$sim_launch" "$robot"
+printf '  wind: %s; waves: %s\n' "${wind:-world default}" "${waves:-world default}"
 if [[ -n "$start_pose" ]]; then
     printf '  start pose: %s -> map (%s, %s), heading %s deg\n' "$start_pose" "$start_x" "$start_y" "$start_heading"
 fi
