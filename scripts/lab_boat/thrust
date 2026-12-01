@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# 导航推力开关：on = 电调节点真实输出（dry_run: false）并重启导航容器；off = 改回 dry_run、停容器断两路信号后再起容器；status = 查看。
+# 放在 ~/usv-deployment/tools/；用法：~/usv-deployment/tools/thrust on|off|status（自动 sudo）。
+set -uo pipefail
+if [[ $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
+deploy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+yaml="$deploy/thruster_pwm.yaml"
+container=usv-navigation
+
+# 读回 PCA9685 左右两路（通道 0、2）的当前输出。
+registers() {
+  python3 - <<'PY'
+import fcntl, os
+fd = os.open("/dev/i2c-7", os.O_RDWR); fcntl.ioctl(fd, 0x0703, 0x41)
+for name, ch in (("左(通道0)", 0), ("右(通道2)", 2)):
+    os.write(fd, bytes([0x06 + 4 * ch])); v = list(os.read(fd, 4))
+    ticks = ((v[3] & 0x0F) << 8 | v[2]) - ((v[1] & 0x0F) << 8 | v[0])
+    print(f"芯片 {name}: " + ("无脉冲（全关）" if v[3] & 0x10 else f"{(ticks % 4096) * 20000 / 4096:.0f} us"))
+os.close(fd)
+PY
+}
+
+# 两路置为无脉冲（电调节点不在运行时才有效，否则会被它重写）。
+cut_signal() {
+  python3 - <<'PY'
+import fcntl, os
+fd = os.open("/dev/i2c-7", os.O_RDWR); fcntl.ioctl(fd, 0x0703, 0x41)
+for ch in (0, 1, 2):   # 1 is the old left channel; cutting it too is harmless
+    os.write(fd, bytes([0x06 + 4 * ch + 3, 0x10]))
+os.close(fd)
+PY
+}
+
+# 等电调节点起来后打印它的状态（dry_run、两路脉宽）。
+node_status() {
+  docker exec -i "$container" bash -c '
+source /opt/ros/humble/setup.bash
+for i in $(seq 1 30); do ros2 node list 2>/dev/null | grep -q thruster_pwm && break; sleep 2; done
+sleep 2
+timeout 4 ros2 topic echo --once --full-length /otter/thrusters/pwm_status 2>/dev/null | head -1' \
+    | sed -e 's/^data: /电调节点: /'
+}
+
+case "${1:-status}" in
+  on)
+    if pgrep -f "[9]\.py" >/dev/null; then echo "9.py 正在运行，两边会同时写电调：请先在 9.py 里按 q 退出。"; exit 1; fi
+    sed -i 's/^    dry_run: true$/    dry_run: false/' "$yaml"
+    grep -q '^    dry_run: false$' "$yaml" || { echo "没能把 $yaml 改成 dry_run: false"; exit 1; }
+    echo "推力打开中：重启导航容器（当前任务会取消，地图原点重新取），电调先保持中位 3 秒解锁……"
+    docker restart --time 20 "$container" >/dev/null
+    node_status
+    registers
+    echo "推力已开。停：~/usv-deployment/tools/nav stop；关推力：~/usv-deployment/tools/thrust off；急停：sudo ~/usv-deployment/tools/estop"
+    ;;
+  off)
+    sed -i 's/^    dry_run: false$/    dry_run: true/' "$yaml"
+    grep -q '^    dry_run: true$' "$yaml" || { echo "没能把 $yaml 改成 dry_run: true"; exit 1; }
+    docker stop --time 5 "$container" >/dev/null
+    cut_signal
+    docker start "$container" >/dev/null
+    echo "推力已关：dry_run: true，两路无脉冲；导航容器已重新启动（只计算不输出）。"
+    registers
+    ;;
+  status)
+    grep -n '^    dry_run:' "$yaml" | sed -e 's/^[0-9]*:    /配置 /'
+    docker ps -a --filter "name=^/${container}$" --format '容器 {{.Status}}'
+    if docker ps --filter "name=^/${container}$" --format '{{.Names}}' | grep -q .; then node_status; fi
+    registers
+    ;;
+  *) echo "用法：$0 on|off|status" >&2; exit 2 ;;
+esac

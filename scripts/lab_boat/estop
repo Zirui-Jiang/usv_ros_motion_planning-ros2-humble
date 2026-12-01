@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# 紧急停桨：停掉导航容器（电调节点退出时先写回中位），再把 PCA9685 左右两路置为全关（无脉冲），最后读回寄存器确认。
+# 放在 ~/usv-deployment/tools/；用法：sudo ~/usv-deployment/tools/estop   恢复：sudo ~/usv-deployment/usvctl start
+set -uo pipefail
+if [[ $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
+deploy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+docker stop --time 2 usv-navigation >/dev/null 2>&1 && echo "导航容器已停止" || echo "导航容器停止失败或本来就没在跑"
+# The thruster node rewrites the channels at 20 Hz while it runs, so full-off only sticks once it is gone.
+python3 - <<'PY'
+import fcntl, os
+I2C_SLAVE, ADDR = 0x0703, 0x41          # PCA9685 on I2C bus 7; left = channel 0, right = channel 2 (11-26)
+fd = os.open("/dev/i2c-7", os.O_RDWR)
+fcntl.ioctl(fd, I2C_SLAVE, ADDR)
+for ch in (0, 1, 2):   # 1 is the old left channel; cutting it too is harmless
+    base = 0x06 + 4 * ch
+    os.write(fd, bytes([base + 3, 0x10]))   # LEDn_OFF_H bit 4: full off, no pulse
+    os.write(fd, bytes([base]))
+    value = list(os.read(fd, 4))
+    print(f"通道 {ch}: {'全关' if value[3] & 0x10 else '未关！'} {value}")
+os.close(fd)
+PY
+echo "恢复：sudo $deploy/usvctl start"

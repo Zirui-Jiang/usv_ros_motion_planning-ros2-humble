@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 宿主上的入口：进导航容器运行 /deployment/tools/nav.py，参数原样转发（放在 ~/usv-deployment/tools/）。
+# 用法（Windows PowerShell）：ssh -t usv@192.168.166.101 ~/usv-deployment/tools/nav status
+set -euo pipefail
+flags=(-i)
+if [[ -t 0 && -t 1 ]]; then flags=(-it); fi   # Ctrl+C reaches the tool only through a TTY
+exec sudo docker exec "${flags[@]}" usv-navigation bash -c \
+  'source /opt/ros/humble/setup.bash && source /workspace/install/setup.bash && exec python3 /deployment/tools/nav.py "$@"' \
+  nav "$@"

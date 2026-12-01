@@ -1,0 +1,14 @@
+# 开机后等时钟可信，导航容器若在错误时钟下启动就重启一次（LaDDS 授权要求正确日期）。见 /usr/local/sbin/usv-clock-guard。
+[Unit]
+Description=Restart usv-navigation once the clock is valid (LaDDS licence needs a correct date)
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/usv-clock-guard
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# 时钟看守：Jetson 没有 RTC 电池，开机时钟是旧日期，导航容器跟着开机自启时 LaDDS 授权失败、桥不启动。
+# 等时钟变可信（NTP 校时或手动 date -s）后，若导航容器是在错误时钟下启动的，就重启它一次。
+# 装在 /usr/local/sbin/，由 usv-clock-guard.service 开机启动；日志：journalctl -u usv-clock-guard
+set -uo pipefail
+container=usv-navigation
+floor=$(date -d '2026-11-19 00:00:00 +0800' +%s)   # LaDDS 授权签发日，早于它授权必失败
+step_limit=60                                      # s, a wall-clock step this large counts as "clock was fixed"
+ticks=$(getconf CLK_TCK)
+
+uptime_s() { cut -d. -f1 /proc/uptime; }
+# 墙钟减开机秒数：正常走时不变，校时一跳就变。
+offset() { echo $(( $(date +%s) - $(uptime_s) )); }
+
+# 导航容器主进程启动时的开机秒数；容器没在运行时为空。
+container_start_uptime() {
+  local pid
+  pid=$(docker inspect -f '{{if .State.Running}}{{.State.Pid}}{{end}}' "$container" 2>/dev/null) || return 0
+  [[ -n "$pid" && "$pid" != 0 && -r /proc/$pid/stat ]] || return 0
+  # Field 22 of /proc/PID/stat (start time in ticks); strip "pid (comm) " first, comm may hold spaces.
+  echo $(( $(sed 's/^.*) //' /proc/"$pid"/stat | awk '{print $20}') / ticks ))
+}
+
+# 容器启动时记下的墙钟时间（启动时时钟错，这个值也是错的旧日期）。
+container_started_wall() {
+  local started
+  started=$(docker inspect -f '{{if .State.Running}}{{.State.StartedAt}}{{end}}' "$container" 2>/dev/null) || return 0
+  [[ -n "$started" ]] && date -d "$started" +%s 2>/dev/null
+}
+
+restart() {
+  echo "$1：重启 $container（当前时间 $(date '+%F %T')）"
+  docker restart --time 20 "$container" >/dev/null && echo "已重启 $container" || echo "重启 $container 失败"
+}
+
+last_offset=$(offset)
+last_poll=$(uptime_s)
+if (( $(date +%s) < floor )); then
+  echo "时钟 $(date '+%F %T') 早于授权签发日，等待校时（NTP 或手动 date -s）"
+fi
+while :; do
+  sleep 5
+  now=$(date +%s); up=$(uptime_s); off=$(offset)
+  if (( now >= floor )); then
+    # Started while the clock was before the licence date: the bridge was skipped or failed.
+    wall=$(container_started_wall)
+    if [[ -n "$wall" ]] && (( wall < floor )); then
+      restart "导航容器是在时钟早于授权签发日时启动的（LaDDS 桥没起来）"
+    elif (( off - last_offset > step_limit || last_offset - off > step_limit )); then
+      # A large step after the container started: timestamps inside it were wrong, start it over.
+      start=$(container_start_uptime)
+      if [[ -n "$start" ]] && (( start < last_poll )); then
+        restart "时钟跳变 $(( off - last_offset )) 秒"
+      fi
+    fi
+  fi
+  last_offset=$off
+  last_poll=$up
+done

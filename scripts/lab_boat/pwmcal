@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# 脉宽—航速标定入口（宿主，放 ~/usv-deployment/tools/）：先把导航推力关成 dry_run（导航容器没在跑时顺带起起来），
+# 再进导航容器跑 pwm_speed_cal.py；不管它怎么结束（包括容器被重启、docker exec 断开），最后都由宿主再把两路写回中位，
+# 并把记录拷到 ~/usv-deployment/logs/（同步脚本会顺带拉回电脑）。参数原样转发给 pwm_speed_cal.py。
+# 用法：~/usv-deployment/tools/pwmcal [--levels 1670,1680,...] [--track 30] ...（自动 sudo）
+#       ~/usv-deployment/tools/pwmcal stop   另开终端让正在跑的标定回中位停下
+# 跑完后恢复导航推力：~/usv-deployment/tools/thrust on
+set -uo pipefail
+if [[ $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
+deploy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+yaml="$deploy/thruster_pwm.yaml"
+container=usv-navigation
+
+running() { docker ps --filter "name=^/${container}$" --format '{{.Names}}' | grep -q .; }
+
+# 宿主兜底：标定脚本在容器里被杀掉（容器重启、桥退出拖停 launch）时来不及写中位，PCA9685 会一直保持最后的脉宽。
+# 这里在芯片已按 50 Hz 初始化、两路正在出脉冲时把它们写成中位；两路本来全关就不动。逐字节读写，与 MODE1 自增位无关。
+neutral_fallback() {
+  python3 - "$yaml" <<'PY'
+import fcntl, os, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+get = lambda key, default: float((re.search(rf"^\s*{key}:\s*([-+0-9.eE]+)", text, re.M) or [None, default])[1])
+neutral, left, right = get("neutral_us", 1610), int(get("left_channel", 0)), int(get("right_channel", 2))
+fd = os.open("/dev/i2c-7", os.O_RDWR)
+fcntl.ioctl(fd, 0x0703, 0x41)
+def read(reg):
+    os.write(fd, bytes([reg]))
+    return os.read(fd, 1)[0]
+prescale = read(0xFE)
+tick_us = (prescale + 1) / 25e6 * 1e6
+if read(0x00) & 0x10:
+    print("宿主复核：PCA9685 在休眠（没有输出），不动")
+    sys.exit(0)
+for name, ch in (("左", left), ("右", right)):
+    base = 0x06 + 4 * ch
+    off_h = read(base + 3)
+    if off_h & 0x10:
+        print(f"宿主复核：{name}桨（通道 {ch}）无脉冲（全关），不动")
+        continue
+    if prescale != 121:
+        print(f"宿主复核：预分频 {prescale} 不是 50 Hz 的 121，不敢写；必要时 sudo {os.path.dirname(sys.argv[1])}/tools/estop")
+        continue
+    ticks = int(round(neutral / tick_us))
+    for reg, value in ((base, 0), (base + 1, 0), (base + 2, ticks & 0xFF), (base + 3, ticks >> 8)):
+        os.write(fd, bytes([reg, value]))
+    now = (read(base + 3) & 0x0F) << 8 | read(base + 2)
+    print(f"宿主复核：{name}桨（通道 {ch}）写中位 → 读回 {now * tick_us:.0f} us")
+os.close(fd)
+PY
+}
+
+if [[ "${1:-}" == stop ]]; then
+  if running && docker exec "$container" pkill -INT -f pwm_speed_cal.py; then echo "已让标定停下（两路回中位）"; else echo "标定没在运行"; fi
+  exit 0
+fi
+if [[ ! -f "$deploy/tools/pwm_speed_cal.py" ]]; then echo "缺 $deploy/tools/pwm_speed_cal.py"; exit 1; fi
+if pgrep -f '(^|[ /])(8|9|10)\.py( |$)' >/dev/null; then
+  echo "桌面遥控脚本（8.py/9.py/10.py）正在运行，两边会同时写电调：请先在它里面按 q 退出。"; exit 1
+fi
+if running && docker exec "$container" pgrep -f pwm_speed_cal.py >/dev/null; then
+  echo "已有一个标定在跑；要停先执行 $0 stop"; exit 1
+fi
+if ! running || grep -q '^    dry_run: false$' "$yaml"; then
+  if running; then echo "导航推力开着（dry_run: false），先关掉：重启导航容器，算法照常起来但不写电调……"
+  else echo "导航容器没在运行：改成 dry_run 后在后台启动它（GNSS 要有固定解）……"; fi
+  "$deploy/tools/thrust" off || exit 1
+fi
+grep -q '^    dry_run: true$' "$yaml" || { echo "$yaml 里没有 dry_run: true，不敢开跑"; exit 1; }
+for _ in $(seq 1 20); do running && break; sleep 1; done
+running || { echo "导航容器没能起来：sudo docker logs --tail 30 $container"; exit 1; }
+
+release="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' "$container")"
+tag="$(date +%Y%m%d_%H%M%S)"
+flags=(-i)
+if [[ -t 0 && -t 1 ]]; then flags=(-it); fi   # with a TTY, Ctrl+C and a dropped SSH session reach the script
+# Signals only print a note here: the wrapper must survive to run the neutral fallback below.
+trap 'echo "（收到信号，等标定回中位后由宿主复核）"' INT TERM HUP
+docker exec "${flags[@]}" "$container" bash -c \
+  'source /opt/ros/humble/setup.bash && source /workspace/install/setup.bash && exec python3 /deployment/tools/pwm_speed_cal.py "$@"' \
+  pwmcal --out /workspace/cal --tag "$tag" "$@"
+status=$?
+# docker exec can return while the script still runs (client killed without a TTY): stop it before touching the chip.
+if running && docker exec "$container" pgrep -f pwm_speed_cal.py >/dev/null; then
+  docker exec "$container" pkill -INT -f pwm_speed_cal.py
+  for _ in $(seq 1 10); do docker exec "$container" pgrep -f pwm_speed_cal.py >/dev/null || break; sleep 0.5; done
+fi
+neutral_fallback
+if [[ -n "$release" ]] && compgen -G "$release/cal/pwm_cal_${tag}*" >/dev/null; then
+  mkdir -p "$deploy/logs"
+  cp "$release/cal/pwm_cal_${tag}"* "$deploy/logs/"
+  echo "记录已拷到 $deploy/logs/pwm_cal_${tag}.*"
+fi
+echo "导航推力仍是关的（dry_run: true）。要恢复：$deploy/tools/thrust on"
+exit "$status"
