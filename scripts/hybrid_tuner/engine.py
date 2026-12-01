@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 for _relative in (
         "src/core/shared/common", "src/core/shared/usv_navigation",
         "src/core/control_module/controller", "src/core/decision_module/path_planner",
-        "src/core/decision_module/path_processor",
+        "src/core/decision_module/path_processor", "src/core/decision_module/collision_avoidance",
         "src/core/decision_module/trajectory_planner",
         "src/core/decision_module/usv_decision"):
     _path = str(ROOT / _relative)

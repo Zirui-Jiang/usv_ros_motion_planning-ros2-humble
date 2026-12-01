@@ -13,6 +13,7 @@ from trajectory_planner.trajectory_planner_factory import create_trajectory_plan
 from trajectory_planner.route_trajectory import RouteTrajectoryPlanner
 from usv_navigation.configuration import C, T, section
 from usv_navigation.state_rules import fresh, readiness
+from .avoidance import plan_with_avoidance
 from .guide import coarse_guide, covers, guide_is_clear, guide_rows, reusable_guide
 from .planning_window import inside_window, is_beyond, planning_gate, split_at_window
 
@@ -36,6 +37,8 @@ class PlanningRequest:
     waypoint_radius: float = 1.5
     # 已知地图降采样成的粗格图（guide.build_guide_grid）；为空时窗口外按第一阶段走直线。
     guide_grid: GridSnapshot | None = None
+    # 动态目标避碰输入（avoidance.AvoidanceInput：目标快照与避碰记忆）；为空时不做避碰，行为与原来相同。
+    avoidance: object | None = None
 
 
 # 返回同一版本的规划状态、路线、轨迹、耗时及是否实际进行了全局搜索。
@@ -49,11 +52,16 @@ class PlanningResponse:
     message: str = ''
     searched: bool = False
     expanded: int = 0
+    # 避碰结果（avoidance.AvoidanceOutcome）；请求不带避碰输入时为空。
+    avoidance: object | None = None
 
 
 # 先保证地图与状态同系；路线、终点连接和 LOS 扫掠检查逐级通过后才返回可用参考。
 def plan_navigation(request):
     """Runs in one spawned process; consumes only immutable/copy snapshots."""
+    if request.avoidance is not None:
+        # 先在抹掉运动目标的地图上照常规划（下面原流程，请求里不再带避碰输入），再由避碰层决定是否机动。
+        return plan_with_avoidance(request, plan_navigation)
     if request.waypoints:
         return plan_route_navigation(request)
     begun = time.perf_counter()
@@ -431,9 +439,15 @@ class LatestPlanWorker:
             # second search from a different cell as soon as the boat moves.
             # Keep the latest state, map and parameters: plan_navigation will
             # revalidate this route against that map before reusing it.
-            if (self.pending is not None and self.pending.version == result.version
-                    and result.status in (AlgorithmStatus.SUCCESS, AlgorithmStatus.GOAL_REACHED)):
-                self.pending = replace(self.pending, route=result.route.copy())
+            if self.pending is not None and self.pending.version == result.version:
+                updates = {}
+                if result.status in (AlgorithmStatus.SUCCESS, AlgorithmStatus.GOAL_REACHED):
+                    updates['route'] = result.route.copy()
+                # 排队中的请求是在本结果之前生成的，带的是旧避碰记忆；换成刚算出的记忆，避免下一拍按旧机动重新判断。
+                if result.avoidance is not None and self.pending.avoidance is not None:
+                    updates['avoidance'] = replace(self.pending.avoidance, memory=result.avoidance.memory)
+                if updates:
+                    self.pending = replace(self.pending, **updates)
             return result
         finally:
             self._start()

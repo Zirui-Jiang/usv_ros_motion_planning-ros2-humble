@@ -41,6 +41,12 @@ def _model_matrices(model):
     return np.linalg.inv(inertia), drag, quadratic
 
 
+# 与 step_dynamics 相同的一组矩阵（有效惯性的逆、线性阻尼、二次阻尼），供向量化的批量推演使用。
+def model_matrices(model):
+    """Return ``(inverse inertia, linear drag, quadratic drag)`` used by :func:`step_dynamics`."""
+    return _model_matrices(model)
+
+
 # 输入纵向力牛顿与偏航力矩牛顿米，分配左右桨后统一缩放以保留两路比例。
 def allocate_force(surge, yaw, model, command_limit=.4):
     """Allocate force in N and moment in N.m with uniform command scaling."""

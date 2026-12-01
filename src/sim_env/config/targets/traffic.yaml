@@ -1,0 +1,42 @@
+# 连续航行：本船从 (23, -10) 向东驶向 (1223, -10)（own_goal，约 600 秒），途中先后遇到 7 条不让路的目标，
+# 各约在触发后 60、140、220、300、380、460、540 秒与本船相遇。检查长时间连续运行与多种局面接连出现。
+own_goal: [1223.0, -10.0]
+targets:
+  - id: head_on
+    x: 257.0
+    y: -10.0
+    heading_deg: 180.0
+    speed: 2.0
+  - id: cross_starboard
+    x: 297.0
+    y: -290.0
+    heading_deg: 90.0
+    speed: 2.0
+  - id: cross_port
+    x: 457.0
+    y: 386.0
+    heading_deg: 270.0
+    speed: 1.8
+  - id: sailing
+    x: 617.0
+    y: 440.0
+    heading_deg: 270.0
+    speed: 1.5
+    length: 10.0
+    width: 3.0
+    category: sailing
+  - id: slow_ahead
+    x: 473.0
+    y: -10.0
+    heading_deg: 0.0
+    speed: 0.8
+  - id: head_on_offset
+    x: 1857.0
+    y: -5.0
+    heading_deg: 180.0
+    speed: 2.0
+  - id: cross_45
+    x: 2051.6
+    y: -964.6
+    heading_deg: 135.0
+    speed: 2.5

@@ -7,7 +7,7 @@ astar_check="$(mktemp -d /tmp/usv-astar-pruning.XXXXXX)"
 printf 'ASTAR_VERIFY_ROOT=%s\n' "$astar_check"
 mkdir "$astar_check/src"
 packages=(shared/common shared/usv_navigation_interfaces shared/usv_navigation
-          control_module/controller decision_module/path_processor
+          control_module/controller decision_module/path_processor decision_module/collision_avoidance
           decision_module/path_planner decision_module/trajectory_planner
           decision_module/usv_decision)
 for package in "${packages[@]}"; do

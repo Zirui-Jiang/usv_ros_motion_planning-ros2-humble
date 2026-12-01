@@ -5,6 +5,7 @@ from dataclasses import asdict
 import math
 from pathlib import Path
 import yaml
+from collision_avoidance.config import DEFAULTS as AVOIDANCE_DEFAULTS
 from common.models import USVModel
 from controller.controller import validate_goal_distance_tolerance
 
@@ -115,6 +116,9 @@ DEFAULTS = {
     T + "los.slowdown_distance": 3.0,
 }
 DEFAULTS.update({"dynamics." + k: v for k, v in asdict(USVModel()).items()})
+# 共享 common_planner_params.yaml 中决策专用的避碰参数（collision_avoidance 段），任务模块只接受、不使用。
+AVOIDANCE_PREFIX = "collision_avoidance."
+DEFAULTS.update({AVOIDANCE_PREFIX + k: v for k, v in AVOIDANCE_DEFAULTS.items()})
 # 在线更新限于不改变算法实例、定时器频率和几何契约的参数。
 HOT_PARAMETERS = frozenset(
     C + "pid_controller." + k for k in
@@ -165,7 +169,8 @@ def normalize_parameters(values):
                 result.pop(key)
             result[canonical] = present[0][1]
     # Original LQR YAML uses integer lists, whereas ROS declares double arrays.
-    for key in (C + "lqr_controller.Q_matrix_diag", C + "lqr_controller.R_matrix_diag"):
+    for key in (C + "lqr_controller.Q_matrix_diag", C + "lqr_controller.R_matrix_diag",
+                *(AVOIDANCE_PREFIX + k for k, v in AVOIDANCE_DEFAULTS.items() if isinstance(v, list))):
         if key in result:
             value = result[key]
             if not isinstance(value, list) or any(type(v) not in (int, float) for v in value):

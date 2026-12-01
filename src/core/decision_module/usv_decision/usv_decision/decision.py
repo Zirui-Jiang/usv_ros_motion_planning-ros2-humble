@@ -15,14 +15,16 @@ from nav_msgs.msg import OccupancyGrid, Path
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import TransformException
+from collision_avoidance import Memory, Target, mask_moving_targets
 from common.models import AlgorithmStatus
 from common.collision import footprint_path_is_clear
 from common.math_helper import translation_polyline, wrap_angle
 from common.visualizer import make_path
-from usv_navigation_interfaces.msg import NavigationReference, ControlReport
+from usv_navigation_interfaces.msg import NavigationReference, ControlReport, TrackedTargetArray
 from usv_navigation_interfaces.srv import NavigateTo, NavigateRoute, StopNavigation, Berth
 from usv_navigation.configuration import DEFAULTS, HOT_PARAMETERS, C, T, validate_update
 from trajectory_planner.trajectory import restart_trajectory_clock
+from .avoidance import AvoidanceInput, AvoidanceOutcome, avoidance_config
 from .guide import build_guide_grid
 from .runtime import LatestPlanWorker, PlanningRequest
 from .route_progress import RouteProgress
@@ -126,6 +128,16 @@ class DecisionNode(NavigationInputs):
                 OccupancyGrid, self.config['navigation.chart_topic'], self._on_chart,
                 QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                            durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        # 动态目标避碰：最近一份目标快照、跨规划周期的避碰记忆（当前机动与会遇局面）和最近一次结果；关闭时不订阅目标。
+        self.avoidance = avoidance_config(self.config)
+        self.targets = ()
+        self.avoidance_memory = Memory()
+        self.avoidance_status = {}
+        self.avoidance_polyline = None
+        self.avoidance_path_pub = self.create_publisher(Path, 'avoidance_path', 1)
+        if self.avoidance.enabled:
+            self.create_subscription(TrackedTargetArray, self.avoidance.targets_topic, self._on_targets,
+                                     QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.service_group = ReentrantCallbackGroup()
         self.create_service(NavigateTo, 'navigation/navigate_to', self._navigate,
                             callback_group=self.service_group)
@@ -164,6 +176,101 @@ class DecisionNode(NavigationInputs):
             self.counters['invalid_chart'] += 1
             self.reason = str(error)
 
+    # 收到目标快照：坐标系须是本船 map；每条消息替换上一份完整快照，测量时刻取 header.stamp。
+    def _on_targets(self, message):
+        try:
+            if message.header.frame_id != self.frame:
+                raise ValueError('target frame mismatch')
+            stamp = seconds(message.header.stamp)
+            targets = []
+            for item in message.targets:
+                radius = max(float(item.radius), .5 * math.hypot(item.length, item.width))
+                targets.append(Target(item.id or '?', float(item.x), float(item.y), float(item.vx), float(item.vy),
+                                      radius, stamp, item.source, item.category.strip().lower()))
+            self.targets = tuple(targets)
+            self.counters['target_updates'] += 1
+        except (ValueError, TypeError) as error:
+            self.counters['invalid_targets'] += 1
+            self.reason = str(error)
+
+    # 未过期的目标（相对当前时钟，超过 target_timeout 的整份快照作废）。
+    def _fresh_targets(self, now):
+        if not self.avoidance.enabled:
+            return ()
+        return tuple(t for t in self.targets if fresh(t.stamp, now, self.avoidance.target_timeout))
+
+    # 规划请求里的避碰输入：没有新鲜目标、也没有正在进行的机动和会遇记录时不带（规划与原来完全一样）。
+    def _avoidance_input(self, now):
+        targets = self._fresh_targets(now)
+        memory = self.avoidance_memory
+        if not targets and memory.maneuver is None and not memory.encounters:
+            return None
+        return AvoidanceInput(targets, memory)
+
+    # 用于验收与地图复检的代价地图：抹掉运动目标此刻的痕迹，与规划进程看到的一致。
+    def _checking_grid(self):
+        targets = self._fresh_targets(self.now_seconds())
+        if not targets or self.grid is None:
+            return self.grid
+        return mask_moving_targets(self.grid, targets, self.grid.stamp, margin=self.avoidance.mask_margin,
+                                   static_speed=self.avoidance.static_speed)
+
+    # 吸收规划结果里的避碰部分：更新记忆与状态；开始、结束机动时各记一次日志并发布机动折线。
+    def _absorb_avoidance(self, outcome):
+        before = self.avoidance_memory.maneuver
+        after = outcome.memory.maneuver
+        self.avoidance_memory = outcome.memory
+        self.avoidance_status = dict(outcome.diagnostics)
+        if 'error' in outcome.diagnostics:
+            # 避碰环节出错时这一拍沿原航线（规划进程已退回原结果），这里只计数并告警。
+            self.counters['avoidance_errors'] += 1
+            if self.counters['avoidance_errors'] in (1, 10, 100) or self.counters['avoidance_errors'] % 1000 == 0:
+                self.get_logger().error(f'Collision avoidance failed, following the route: {outcome.diagnostics["error"]}')
+        if outcome.clearance is not None:
+            self.timings['avoidance_clearance_m'].append(outcome.clearance)
+        if 'elapsed_ms' in outcome.diagnostics:
+            self.timings['avoidance_ms'].append(outcome.diagnostics['elapsed_ms'])
+        if outcome.diagnostics.get('emergency'):
+            # 没有候选通过全部门禁：规划进程已给出最小风险参考；计数并告警，状态里带人工接管请求。
+            self.counters['avoidance_emergencies'] += 1
+            if self.counters['avoidance_emergencies'] in (1, 10, 100) or self.counters['avoidance_emergencies'] % 1000 == 0:
+                self.get_logger().error('Collision avoidance EMERGENCY, takeover requested: '
+                                        f'{outcome.diagnostics.get("review")}')
+        if outcome.diagnostics.get('rule_departure'):
+            self.counters['avoidance_rule_departures'] += 1
+        if after is not None and (before is None or after.started != before.started):
+            self.counters['avoidance_maneuvers'] += 1
+            self.get_logger().info(f'Collision avoidance maneuver: {after.label()} '
+                                   f'(encounters {self.avoidance_status.get("encounters")})')
+        elif after is None and before is not None:
+            self.get_logger().info('Collision avoidance: resuming the route')
+        polyline = outcome.polyline
+        if (polyline is None) != (self.avoidance_polyline is None) or (
+                polyline is not None and not np.array_equal(polyline, self.avoidance_polyline)):
+            shown = np.empty((0, 3)) if polyline is None else np.column_stack((polyline, np.zeros(len(polyline))))
+            self.avoidance_path_pub.publish(make_path(shown, self.frame, self.get_clock().now().to_msg()))
+        self.avoidance_polyline = polyline
+
+    # 状态 JSON 里的避碰摘要。
+    def _avoidance_summary(self):
+        status = self.avoidance_status
+        maneuver = self.avoidance_memory.maneuver
+        return dict(enabled=self.avoidance.enabled, targets=len(self._fresh_targets(self.now_seconds())),
+                    active=maneuver is not None, maneuver=None if maneuver is None else maneuver.label(),
+                    maneuver_detail=None if maneuver is None else dict(
+                        offset_deg=maneuver.offset_deg, speed_factor=maneuver.speed_factor,
+                        hold_time=maneuver.hold_time, started=maneuver.started, phase=maneuver.phase),
+                    error=status.get('error'),
+                    decision=status.get('decision'), encounters=status.get('encounters', []),
+                    risky=status.get('risky', []),
+                    nominal_clearance=status.get('nominal_clearance'),
+                    trajectory_clearance=status.get('trajectory_clearance'),
+                    targets_detail=status.get('targets_detail', []),
+                    planner=status.get('planner'), risk_levels=status.get('risk_levels', {}),
+                    review=status.get('review'), emergency=bool(status.get('emergency', False)),
+                    takeover_request=bool(status.get('takeover_request', False)),
+                    rule_departure=status.get('rule_departure'))
+
     # PID 热参数随参考同步；LOS 热参数另增规划版本并使旧轨迹失效，但不更换任务号。
     def _apply_parameters(self):
         changes = {key: self.get_parameter(key).value for key in HOT_PARAMETERS
@@ -182,8 +289,9 @@ class DecisionNode(NavigationInputs):
     def _trajectory_clear(self, trajectory):
         # Preserve acceptance checks against the latest state and map. The
         # periodic current-hull execution check is owned by the control node.
+        # 扫掠检查用抹掉运动目标的地图：运动目标由避碰层按预测处理，不按它此刻的位置作废轨迹。
         return self._current_footprint_clear() and footprint_path_is_clear(
-            self.grid, trajectory.points[:, [2, 3, 4]], self.config['navigation.footprint_length'],
+            self._checking_grid(), trajectory.points[:, [2, 3, 4]], self.config['navigation.footprint_length'],
             self.config['navigation.footprint_width'])
 
     def _publish_global_path(self, stamp, *, path=None, force=False):
@@ -223,6 +331,10 @@ class DecisionNode(NavigationInputs):
         self.route = np.empty((0, 3))
         self.mode, self.reason = mode, reason
         self.control_report = None
+        # 避碰记忆属于任务：换任务时机动和会遇记录一起清掉。
+        if self.avoidance_memory.maneuver is not None or self.avoidance_polyline is not None:
+            self.avoidance_path_pub.publish(make_path(np.empty((0, 3)), self.frame, self.get_clock().now().to_msg()))
+        self.avoidance_memory, self.avoidance_status, self.avoidance_polyline = Memory(), {}, None
         if clear_inputs:
             self._clear_inputs()
         if publish:
@@ -699,7 +811,8 @@ class DecisionNode(NavigationInputs):
                                                self.desired_speed_mps,
                                                self.route_progress.remaining if self.route_progress else (),
                                                self.route_progress.radius if self.route_progress else 1.5,
-                                               guide_grid=self.guide_grid))
+                                               guide_grid=self.guide_grid,
+                                               avoidance=self._avoidance_input(now)))
         except Exception as error:
             self.trajectory = None
             self.mode, self.reason = 'PLANNING_ERROR', str(error)
@@ -724,6 +837,11 @@ class DecisionNode(NavigationInputs):
             return
         self.counters['global_searches'] += int(result.searched)
         self.reason = result.message
+        if result.avoidance is not None:
+            self._absorb_avoidance(result.avoidance)
+        elif self.avoidance_memory.maneuver is not None or self.avoidance_memory.encounters:
+            # 这一拍没带避碰输入（目标都已过期）：机动随之结束。
+            self._absorb_avoidance(AvoidanceOutcome(Memory(), {}))
         stamp = self.get_clock().now().to_msg()
         # 轨迹时间从全局搜索结束这一刻起算，不沿用搜索开始时的船位时间。
         trajectory = restart_trajectory_clock(result.trajectory, self.now_seconds())
@@ -743,8 +861,10 @@ class DecisionNode(NavigationInputs):
             self.route = result.route
             # 随参考附上艇附近的一段航线，航控的横向环据此求艇到航线的横向偏差。
             # 以轨迹起点（规划时的船位）为中心：向前取到本条轨迹的预测航程再加路点切换距离，向后留一个船长。
+            # 避碰机动期间附上的是机动折线，横向环不会把船拉回原航线。
+            lateral = self.route if self.avoidance_polyline is None else self.avoidance_polyline
             self.trajectory = trajectory.with_route(route_window(
-                self.route, trajectory.points[0, 2:4],
+                lateral, trajectory.points[0, 2:4],
                 ahead=float(trajectory.points[-1, 1]) + self.config[T + 'los.switch_dist'],
                 behind=self.config['navigation.footprint_length']))
             self.mode = 'NAVIGATING'
@@ -940,6 +1060,7 @@ class DecisionNode(NavigationInputs):
             berth=None if self.berth_task is None else dict(
                 operation=self.berth_task.operation, phase=self.berth_task.phase,
                 berth=self.berth_task.berth, approach=self.berth_task.approach),
+            avoidance=self._avoidance_summary(),
             **self.route_summary,
             controller=self.controller_name, goal=self.goal, metrics=metrics, counters=counters,
             process=process, modules={'decision': self.session, 'control': self.peers['control'].session,
